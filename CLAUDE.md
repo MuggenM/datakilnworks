@@ -143,6 +143,12 @@ docker compose exec datakilnworks-studio python scratch/test_sql_native_inferenc
   `withdraw(reason)` (admin or team; `_APPROVER_PATTERNS` lets a `release_approver` reach that one POST) drops the copy and the job.
   Routes: admin `POST /api/portal/datasets/{id}/submit`; team `GET /api/portal/review[/{id}]` (profile + diff),
   `POST /api/portal/review/{id}/approve|reject`; `POST /api/portal/datasets/{id}/withdraw`. Test: `scratch/test_portal_releases.py`.
+  **Studio screens** (`index.html`): view `portal` (admins, nav "Supplier portal": approver team, audiences + members + invite,
+  the enrolment link shown once in a `.playground-code-block` so the delegated `[data-copy-code]` listener copies it, dataset
+  form, submit, withdraw) and `portal_releases` (nav "Releases": list, source, diff, profile, approve with a required GDPR reference
+  / reject with a reason); state `portal` / `rel`, every load through `portalJson` (drops answers of an earlier session via
+  `authEpoch`), every value `x-text`. A `release_approver` gets only the Releases nav (`approver-nav`) and `onUserChanged` opens
+  that view and loads nothing else. `verify_csp_ui.py` visits both views.
 - `web/ldap_auth.py` is that module for LDAP: real service-account bind, user search (filter-escaped), bind-as-user for the
   password check, group-to-role mapping, and `sync_user`/`sync_all` to re-resolve role/active status against the directory
   later (not just at login). `/api/auth/login` in `app.py` routes to it only when there is no local account yet or the

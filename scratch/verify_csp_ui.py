@@ -75,10 +75,11 @@ try:
         page.wait_for_function("() => window.Alpine && Alpine.$data(document.body) && Alpine.$data(document.body).isAuthenticated", timeout=30000)
         print("every view renders without a violation")
         views = ["sql", "workspace", "experiments", "dashboards", "jobs", "catalog", "alerts", "queries", "lineage", "sql_warehouses", "playground",
-                 "ingest", "genie", "autoloader", "apps", "recents", "history", "governance", "dbt", "compute"]
+                 "ingest", "genie", "autoloader", "apps", "recents", "history", "governance", "dbt", "compute", "portal", "portal_releases"]
+        loaders = {"portal": "loadPortalAdmin", "portal_releases": "loadPortalReview"}      # views whose data a nav click loads
         for v in views:
             STEP[0] = f"view {v}"
-            page.evaluate(f"() => {{ Alpine.$data(document.body).currentView = '{v}'; }}"); page.wait_for_timeout(1200)
+            page.evaluate(f"() => {{ const d = Alpine.$data(document.body); d.currentView = '{v}'; {('d.' + loaders[v] + '();') if v in loaders else ''} }}"); page.wait_for_timeout(1200)
         STEP[0] = "back to sql, waiting for Monaco"; page.evaluate("() => { const d = Alpine.$data(document.body); d.currentView = 'sql'; }"); page.wait_for_timeout(1000)
         page.wait_for_function("() => window.monaco && window._monacoEditor", timeout=45000)
         check("the Monaco SQL editor loads from cdnjs", page.evaluate("() => !!document.querySelector('.monaco-editor')"))

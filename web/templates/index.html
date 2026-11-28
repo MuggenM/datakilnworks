@@ -1120,7 +1120,14 @@
 
     <!-- Left Navigation Sidebar (Structured like the screenshot) -->
     <aside class="w-56 bg-dbx-sidebar border-r border-dbx-border flex flex-col justify-between py-2 select-none shrink-0 overflow-y-auto">
-      <div class="space-y-4 px-2">
+      <!-- A release approver (supplier portal) reaches only the release review in the studio (_approver_gate in app.py) -->
+      <div x-show="currentUser?.role === 'release_approver'" class="space-y-0.5 px-2" data-testid="approver-nav">
+        <div class="px-2.5 py-1 text-[10px] font-bold tracking-wider text-slate-500 uppercase">Supplier portal</div>
+        <button @click="currentView = 'portal_releases'; loadPortalReview();" class="w-full flex items-center space-x-2.5 px-2.5 py-1.5 rounded-r text-xs transition text-left bg-slate-100 dark:bg-dbx-hover text-slate-900 dark:text-white border-l-2 border-orange-600 font-semibold">
+          <i class="ph ph-seal-check text-base text-orange-600"></i><span>Releases</span>
+        </button>
+      </div>
+      <div class="space-y-4 px-2" x-show="currentUser?.role !== 'release_approver'">
 
         <!-- Top + New Button Inside Sidebar -->
         <button @click="showNewModal = true" class="w-full flex items-center justify-center space-x-1.5 text-xs bg-dbx-orange hover:bg-dbx-orange/90 text-white py-1.5 px-3 rounded-md font-semibold transition">
@@ -1245,6 +1252,14 @@
           <button x-show="['admin','power_user'].includes(currentUser?.role)" @click="currentView = 'governance'; initGovernance();" :class="currentView === 'governance' ? 'bg-slate-100 dark:bg-dbx-hover text-slate-900 dark:text-white border-l-2 border-emerald-600 dark:border-emerald-400 font-semibold' : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 hover:text-slate-900 dark:hover:bg-dbx-panel dark:hover:text-slate-200'" class="w-full flex items-center space-x-2.5 px-2.5 py-1.5 rounded-r text-xs transition text-left">
             <i class="ph ph-shield-check text-base text-emerald-600 dark:text-emerald-400"></i>
             <span class="flex-1">Governance</span>
+          </button>
+          <button x-show="currentUser?.role === 'admin'" @click="currentView = 'portal'; loadPortalAdmin();" data-testid="nav-portal" :class="currentView === 'portal' ? 'bg-slate-100 dark:bg-dbx-hover text-slate-900 dark:text-white border-l-2 border-orange-600 font-semibold' : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 hover:text-slate-900 dark:hover:bg-dbx-panel dark:hover:text-slate-200'" class="w-full flex items-center space-x-2.5 px-2.5 py-1.5 rounded-r text-xs transition text-left">
+            <i class="ph ph-storefront text-base text-orange-600"></i>
+            <span class="flex-1">Supplier portal</span>
+          </button>
+          <button x-show="currentUser?.role === 'admin'" @click="currentView = 'portal_releases'; loadPortalReview();" data-testid="nav-releases" :class="currentView === 'portal_releases' ? 'bg-slate-100 dark:bg-dbx-hover text-slate-900 dark:text-white border-l-2 border-orange-600 font-semibold' : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 hover:text-slate-900 dark:hover:bg-dbx-panel dark:hover:text-slate-200'" class="w-full flex items-center space-x-2.5 px-2.5 py-1.5 rounded-r text-xs transition text-left">
+            <i class="ph ph-seal-check text-base text-orange-600"></i>
+            <span class="flex-1">Releases</span>
           </button>
           <!-- Admin-Only Platform Settings Navigation Button -->
           <button x-show="currentUser?.role === 'admin'" @click="openSettingsModal(); settingsTab = 'llm';" class="w-full flex items-center space-x-2.5 px-2.5 py-1.5 rounded-r text-xs transition text-left text-slate-600 dark:text-slate-400 hover:bg-slate-100 hover:text-slate-900 dark:hover:bg-dbx-panel dark:hover:text-slate-200">
@@ -6280,6 +6295,174 @@
                       </tr>
                     </tbody>
                   </table>
+                </div>
+              </div>
+            </template>
+          </div>
+        </div>
+      </div>
+
+      <!-- ================= SUPPLIER PORTAL: ADMINISTRATION (admins; web/portal_admin.py) ================= -->
+      <div x-show="currentView === 'portal'" class="flex-1 flex flex-col overflow-hidden" data-testid="portal-admin-view">
+        <div class="h-14 border-b border-slate-200 dark:border-dbx-border bg-white dark:bg-dbx-sidebar/80 px-6 flex items-center justify-between shrink-0">
+          <div class="flex items-center space-x-2">
+            <i class="ph ph-storefront text-lg text-orange-600"></i>
+            <h2 class="text-sm font-bold text-slate-900 dark:text-white">Supplier portal</h2>
+            <span class="text-[10px] text-slate-500">Audiences, supplier accounts and the datasets released to them</span>
+          </div>
+          <button @click="loadPortalAdmin()" class="px-3 py-1.5 bg-dbx-panel hover:bg-dbx-hover border border-dbx-border rounded text-xs text-slate-700 dark:text-slate-200">Refresh</button>
+        </div>
+        <div class="flex-1 overflow-y-auto p-6 space-y-6">
+          <p x-show="portal.error" class="text-xs text-rose-600" x-text="portal.error" data-testid="portal-error"></p>
+          <!-- approver team -->
+          <section class="space-y-2">
+            <h3 class="text-xs font-bold uppercase tracking-wider text-slate-500">Approver team</h3>
+            <div class="flex items-center space-x-2">
+              <select x-model="portal.teamId" data-testid="portal-team-select" class="text-xs bg-white dark:bg-dbx-panel border border-slate-300 dark:border-dbx-border rounded px-2 py-1">
+                <option value="">(none)</option>
+                <template x-for="g in portal.groups" :key="g.id"><option :value="g.id" x-text="g.name"></option></template>
+              </select>
+              <button @click="portalSetTeam()" class="px-2.5 py-1 bg-orange-600 hover:bg-orange-700 text-white rounded text-xs font-semibold">Set as approver team</button>
+            </div>
+          </section>
+          <!-- audiences -->
+          <section class="space-y-2">
+            <h3 class="text-xs font-bold uppercase tracking-wider text-slate-500">Audiences (one per supplier organisation)</h3>
+            <div class="flex items-center space-x-2">
+              <input x-model="portal.newAudience" placeholder="supplier_acme" data-testid="portal-new-audience" class="text-xs bg-white dark:bg-dbx-panel border border-slate-300 dark:border-dbx-border rounded px-2 py-1 w-56">
+              <button @click="portalCreateAudience()" :disabled="!portal.newAudience.trim()" data-testid="portal-create-audience" class="px-2.5 py-1 bg-orange-600 hover:bg-orange-700 disabled:opacity-50 text-white rounded text-xs font-semibold">Create audience</button>
+            </div>
+            <template x-for="a in portal.audiences" :key="a.id">
+              <div class="border border-slate-200 dark:border-dbx-border rounded p-3 space-y-2" :data-audience="a.name">
+                <div class="flex items-center justify-between">
+                  <div class="text-xs"><span class="font-semibold" x-text="a.name"></span> <span class="text-slate-500" x-text="'schema portal.' + (a.slug || '')"></span></div>
+                  <button @click="portalDeleteAudience(a)" class="text-[11px] text-rose-600 hover:underline">Delete audience</button>
+                </div>
+                <ul class="text-xs space-y-1">
+                  <template x-for="m in a.members" :key="m.id">
+                    <li class="flex items-center space-x-2">
+                      <span x-text="m.display_name + ' (' + m.username + ')'"></span>
+                      <span x-show="!m.is_active" class="text-rose-600">deactivated</span>
+                      <button @click="portalNewLink(m)" class="text-[11px] text-orange-700 hover:underline">New enrolment link</button>
+                      <button @click="portalRenew(m)" class="text-[11px] text-orange-700 hover:underline">Renew 12 months</button>
+                    </li>
+                  </template>
+                </ul>
+                <div class="flex items-center space-x-2">
+                  <input x-model="portal.invite[a.id]" placeholder="username of the supplier's person" :data-testid="'portal-invite-input-' + a.name" class="text-xs bg-white dark:bg-dbx-panel border border-slate-300 dark:border-dbx-border rounded px-2 py-1 w-64">
+                  <button @click="portalInvite(a)" :disabled="!(portal.invite[a.id] || '').trim()" :data-testid="'portal-invite-' + a.name" class="px-2.5 py-1 bg-slate-700 hover:bg-slate-800 disabled:opacity-50 text-white rounded text-xs">Invite</button>
+                </div>
+              </div>
+            </template>
+            <!-- the enrolment link, shown once -->
+            <div x-show="portal.link" class="playground-code-block border border-orange-300 bg-orange-50 dark:bg-orange-900/20 rounded p-3 space-y-1" data-testid="portal-link-box">
+              <div class="text-xs font-semibold">Enrolment link (shown once; send it to the person, it works once)</div>
+              <code class="block text-[11px] break-all" x-text="portal.link" data-testid="portal-link"></code>
+              <button type="button" data-copy-code class="px-2 py-0.5 rounded text-[10px] border border-slate-300 bg-white dark:bg-slate-800"><span>Copy</span></button>
+              <button type="button" @click="portal.link = ''" class="px-2 py-0.5 text-[10px] text-slate-500">Done</button>
+            </div>
+          </section>
+          <!-- datasets -->
+          <section class="space-y-2">
+            <h3 class="text-xs font-bold uppercase tracking-wider text-slate-500">Datasets</h3>
+            <div class="border border-slate-200 dark:border-dbx-border rounded p-3 space-y-2 text-xs" data-testid="portal-dataset-form">
+              <div class="font-semibold" x-text="portal.form.id ? 'Edit dataset (an edit returns it to draft)' : 'New dataset'"></div>
+              <div class="grid grid-cols-2 gap-2">
+                <label class="space-y-0.5">Name<input x-model="portal.form.name" data-testid="portal-ds-name" :disabled="!!portal.form.id" class="w-full bg-white dark:bg-dbx-panel border border-slate-300 dark:border-dbx-border rounded px-2 py-1"></label>
+                <label class="space-y-0.5">Audience
+                  <select x-model="portal.form.audience_group_id" data-testid="portal-ds-audience" :disabled="!!portal.form.id" class="w-full bg-white dark:bg-dbx-panel border border-slate-300 dark:border-dbx-border rounded px-2 py-1">
+                    <template x-for="a in portal.audiences" :key="a.id"><option :value="a.id" x-text="a.name"></option></template>
+                  </select></label>
+                <label class="space-y-0.5 col-span-2">Source SQL (one SELECT, columns listed explicitly)<textarea x-model="portal.form.source_sql" rows="3" data-testid="portal-ds-sql" class="w-full font-mono bg-white dark:bg-dbx-panel border border-slate-300 dark:border-dbx-border rounded px-2 py-1"></textarea></label>
+                <label class="space-y-0.5">Columns (comma-separated, as the SQL returns them)<input x-model="portal.form.columns" data-testid="portal-ds-columns" class="w-full bg-white dark:bg-dbx-panel border border-slate-300 dark:border-dbx-border rounded px-2 py-1"></label>
+                <label class="space-y-0.5">Schedule (cron)<input x-model="portal.form.schedule" class="w-full bg-white dark:bg-dbx-panel border border-slate-300 dark:border-dbx-border rounded px-2 py-1"></label>
+                <label class="space-y-0.5">Row cap<input type="number" x-model.number="portal.form.row_cap" class="w-full bg-white dark:bg-dbx-panel border border-slate-300 dark:border-dbx-border rounded px-2 py-1"></label>
+                <label class="flex items-center space-x-2 pt-4"><input type="checkbox" x-model="portal.form.downloadable" data-testid="portal-ds-downloadable"><span>Downloadable</span></label>
+              </div>
+              <div class="flex items-center space-x-2">
+                <button @click="portalSaveDataset()" data-testid="portal-ds-save" class="px-2.5 py-1 bg-orange-600 hover:bg-orange-700 text-white rounded font-semibold">Save</button>
+                <button x-show="portal.form.id" @click="portalNewForm()" class="px-2.5 py-1 text-slate-500">Cancel</button>
+              </div>
+            </div>
+            <table class="w-full text-xs">
+              <thead><tr class="text-left text-slate-500"><th class="py-1">Dataset</th><th>Audience</th><th>State</th><th></th></tr></thead>
+              <tbody>
+                <template x-for="d in portal.datasets" :key="d.id">
+                  <tr class="border-t border-slate-200 dark:border-dbx-border" :data-dataset="d.name">
+                    <td class="py-1.5" x-text="d.name"></td>
+                    <td x-text="portalAudienceName(d.audience_group_id)"></td>
+                    <td><span class="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-dbx-panel" x-text="d.state" data-testid="portal-ds-state"></span></td>
+                    <td class="text-right space-x-2">
+                      <button x-show="d.state !== 'withdrawn'" @click="portalEdit(d)" class="text-orange-700 hover:underline">Edit</button>
+                      <button x-show="d.state === 'draft'" @click="portalSubmit(d)" data-testid="portal-ds-submit" class="text-orange-700 hover:underline">Submit for review</button>
+                      <button x-show="['published','approved','needs_reapproval'].includes(d.state)" @click="portalWithdraw(d)" data-testid="portal-ds-withdraw" class="text-rose-600 hover:underline">Withdraw</button>
+                    </td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+          </section>
+        </div>
+      </div>
+
+      <!-- ================= SUPPLIER PORTAL: RELEASE REVIEW (approver team; four-eyes) ================= -->
+      <div x-show="currentView === 'portal_releases'" class="flex-1 flex flex-col overflow-hidden" data-testid="portal-releases-view">
+        <div class="h-14 border-b border-slate-200 dark:border-dbx-border bg-white dark:bg-dbx-sidebar/80 px-6 flex items-center justify-between shrink-0">
+          <div class="flex items-center space-x-2">
+            <i class="ph ph-seal-check text-lg text-orange-600"></i>
+            <h2 class="text-sm font-bold text-slate-900 dark:text-white">Releases to review</h2>
+            <span class="text-[10px] text-slate-500">Data prepared for outside suppliers: approve exactly this profile, or reject it</span>
+          </div>
+          <button @click="loadPortalReview()" class="px-3 py-1.5 bg-dbx-panel hover:bg-dbx-hover border border-dbx-border rounded text-xs text-slate-700 dark:text-slate-200">Refresh</button>
+        </div>
+        <div class="flex-1 overflow-hidden flex">
+          <div class="w-72 border-r border-slate-200 dark:border-dbx-border overflow-y-auto p-3 space-y-1">
+            <p x-show="!rel.list.length" class="text-xs text-slate-500">Nothing waits for a decision.</p>
+            <template x-for="r in rel.list" :key="r.id">
+              <button @click="openRelease(r.id)" :data-release="r.name" class="w-full text-left px-2 py-1.5 rounded text-xs hover:bg-slate-100 dark:hover:bg-dbx-hover" :class="rel.detail?.dataset?.id === r.id ? 'bg-slate-100 dark:bg-dbx-hover' : ''">
+                <div class="font-semibold" x-text="r.name"></div>
+                <div class="text-slate-500" x-text="r.audience + ' · ' + (r.state === 'needs_reapproval' ? 'needs re-approval' : 'submitted by ' + r.submitted_by)"></div>
+              </button>
+            </template>
+          </div>
+          <div class="flex-1 overflow-y-auto p-5 space-y-4 text-xs">
+            <p x-show="rel.error" class="text-rose-600" x-text="rel.error" data-testid="release-error"></p>
+            <template x-if="rel.detail">
+              <div class="space-y-4" data-testid="release-detail">
+                <div>
+                  <div class="text-sm font-bold" x-text="rel.detail.dataset.name"></div>
+                  <div class="text-slate-500" x-text="'for ' + rel.detail.audience + ' · prepared by ' + (rel.detail.dataset.submitted_by || '') + ' · ' + rel.detail.dataset.state"></div>
+                </div>
+                <div>
+                  <div class="font-semibold mb-1">Source</div>
+                  <pre class="font-mono bg-slate-50 dark:bg-dbx-panel p-2 rounded whitespace-pre-wrap" x-text="rel.detail.dataset.source_sql"></pre>
+                </div>
+                <div x-show="rel.detail.diff.length" data-testid="release-diff">
+                  <div class="font-semibold mb-1 text-amber-700">Changed since the last approval</div>
+                  <ul class="list-disc pl-5"><template x-for="e in rel.detail.diff"><li x-text="e.kind.replace('_', ' ') + (e.column ? ' · ' + e.column : '') + (e.before ? ' · was ' + JSON.stringify(e.before) : '') + (e.after ? ' · now ' + JSON.stringify(e.after) : '')"></li></template></ul>
+                </div>
+                <div>
+                  <div class="font-semibold mb-1">Profile</div>
+                  <table class="w-full" data-testid="release-profile">
+                    <thead><tr class="text-left text-slate-500"><th>Column</th><th>Type</th><th>Tags</th></tr></thead>
+                    <tbody>
+                      <template x-for="c in (rel.detail.profile?.columns || [])" :key="c.name">
+                        <tr class="border-t border-slate-200 dark:border-dbx-border"><td class="py-1" x-text="c.name"></td><td x-text="c.type"></td>
+                          <td x-text="Object.entries((rel.detail.profile.tags || {})[c.name] || {}).map(([k, v]) => k + '=' + v).join(', ')"></td></tr>
+                      </template>
+                    </tbody>
+                  </table>
+                  <div class="mt-2" x-text="'Masks: ' + ((rel.detail.profile?.masks || []).map(m => m.column + ' (' + m.mask + ')').join(', ') || 'none')"></div>
+                  <div x-text="'Row filters: ' + ((rel.detail.profile?.row_filters || []).map(r => r.table + ' by ' + r.column).join(', ') || 'none')"></div>
+                  <div x-text="'Rows: ' + (rel.detail.profile?.rows ?? '') + ' · downloadable: ' + (rel.detail.profile?.downloadable ? 'yes' : 'no') + ' · schedule: ' + (rel.detail.profile?.schedule || '')"></div>
+                </div>
+                <div class="border-t border-slate-200 dark:border-dbx-border pt-3 space-y-2">
+                  <label class="block">GDPR reference (required to approve)
+                    <input x-model="rel.gdprRef" maxlength="200" data-testid="release-gdpr" class="w-full bg-white dark:bg-dbx-panel border border-slate-300 dark:border-dbx-border rounded px-2 py-1"></label>
+                  <button @click="approveRelease()" :disabled="!rel.gdprRef.trim() || rel.gdprRef.length > 200 || rel.busy" data-testid="release-approve" class="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded font-semibold">Approve this profile</button>
+                  <label class="block pt-2">Reason (required to reject)
+                    <input x-model="rel.rejectReason" maxlength="500" data-testid="release-reason" class="w-full bg-white dark:bg-dbx-panel border border-slate-300 dark:border-dbx-border rounded px-2 py-1"></label>
+                  <button @click="rejectRelease()" :disabled="!rel.rejectReason.trim() || rel.busy" data-testid="release-reject" class="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white rounded font-semibold">Reject</button>
                 </div>
               </div>
             </template>
@@ -18881,6 +19064,10 @@
         // Bumped when a sign-out starts and on every sign-in (onUserChanged): a load compares it after its fetch and drops an answer
         // that belongs to an earlier session (a 401 from the revoked session, or the previous user's data). Not shown in the UI.
         authEpoch: 0,
+        // Supplier portal (web/portal_admin.py, web/portal_release.py): the admin view and the approver team's review.
+        portal: { audiences: [], datasets: [], groups: [], teamId: '', newAudience: '', invite: {}, link: '', error: '',
+                  form: { id: '', name: '', audience_group_id: '', source_sql: '', columns: '', schedule: '0 6 * * *', row_cap: 100000, downloadable: false } },
+        rel: { list: [], detail: null, error: '', gdprRef: '', rejectReason: '', busy: false },
         showLoginModal: false,
         loginForm: { username: '', password: '', error: null, loading: false, mfaToken: null, mfaCode: '', mfaMethods: [] },
         passkeyLoginAvailable: false,
@@ -21068,7 +21255,7 @@
         async onUserChanged() {
           const epoch = ++this.authEpoch;   // loads started for the previous session drop their answers
           // A release approver reaches only the release review in the studio (_approver_gate in app.py): none of the loads below.
-          if (this.isAuthenticated && this.currentUser?.role === 'release_approver') return;
+          if (this.isAuthenticated && this.currentUser?.role === 'release_approver') { this.currentView = 'portal_releases'; this.loadPortalReview(); return; }
           if (this.isAuthenticated) await this.refreshNotebookAccess();
           // A sign-out (or the next sign-in) while this call was waiting: its own onUserChanged loads what is needed now. Going on
           // would start this session's loads AFTER it ended (run 46166376198: the tree request went out with the new epoch and
@@ -21240,6 +21427,96 @@
         },
 
         // ---------------------------------------------------------------- Embedded HTML apps (web/apps.py)
+        // ---------------- supplier portal (admins: audiences, invitations, datasets; approver team: the review) ----------------
+        async portalJson(url, opts = {}) {
+          const epoch = this.authEpoch;
+          const res = await fetch(url, opts.body !== undefined ? { method: opts.method || 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(opts.body) } : { method: opts.method || 'GET' });
+          const data = await res.json().catch(() => ({}));
+          if (epoch !== this.authEpoch) return null;     // an answer for an earlier session
+          if (!res.ok) throw new Error(typeof data.detail === 'string' ? data.detail : ('HTTP ' + res.status));
+          return data;
+        },
+        async loadPortalAdmin() {
+          this.portal.error = '';
+          try {
+            const [a, d, g] = await Promise.all([this.portalJson('/api/portal/audiences'), this.portalJson('/api/portal/datasets'), this.portalJson('/api/groups')]);
+            if (!a || !d || !g) return;
+            this.portal.audiences = a.audiences || [];
+            this.portal.datasets = d.datasets || [];
+            this.portal.groups = (g.groups || []).filter(x => x.kind !== 'audience');
+            const team = (g.groups || []).find(x => x.kind === 'approver_team');
+            this.portal.teamId = team ? team.id : '';
+            if (!this.portal.form.audience_group_id && this.portal.audiences.length) this.portal.form.audience_group_id = this.portal.audiences[0].id;
+          } catch (e) { this.portal.error = e.message; }
+        },
+        portalAudienceName(gid) { const a = this.portal.audiences.find(x => x.id === gid); return a ? a.name : gid; },
+        async portalAct(fn) { this.portal.error = ''; try { await fn(); await this.loadPortalAdmin(); } catch (e) { this.portal.error = e.message; } },
+        portalSetTeam() { return this.portalAct(() => this.portalJson('/api/portal/approver-team', { method: 'PUT', body: { group_id: this.portal.teamId } })); },
+        portalCreateAudience() {
+          return this.portalAct(async () => { await this.portalJson('/api/portal/audiences', { body: { name: this.portal.newAudience.trim() } }); this.portal.newAudience = ''; });
+        },
+        portalDeleteAudience(a) {
+          if (!confirm(`Delete the audience ${a.name}? Every copy released to it is dropped and its people are deactivated.`)) return;
+          return this.portalAct(() => this.portalJson(`/api/portal/audiences/${encodeURIComponent(a.id)}`, { method: 'DELETE' }));
+        },
+        portalInvite(a) {
+          return this.portalAct(async () => {
+            const r = await this.portalJson(`/api/portal/audiences/${encodeURIComponent(a.id)}/invite`, { body: { username: (this.portal.invite[a.id] || '').trim(), display_name: '' } });
+            if (r) { this.portal.link = r.enroll_url; this.portal.invite[a.id] = ''; }
+          });
+        },
+        portalNewLink(m) {
+          return this.portalAct(async () => { const r = await this.portalJson(`/api/portal/users/${encodeURIComponent(m.id)}/link`, { body: {} }); if (r) this.portal.link = r.enroll_url; });
+        },
+        portalRenew(m) { return this.portalAct(() => this.portalJson(`/api/portal/users/${encodeURIComponent(m.id)}/renew`, { body: {} })); },
+        portalNewForm() {
+          this.portal.form = { id: '', name: '', audience_group_id: this.portal.audiences[0]?.id || '', source_sql: '', columns: '', schedule: '0 6 * * *', row_cap: 100000, downloadable: false };
+        },
+        portalEdit(d) {
+          this.portal.form = { id: d.id, name: d.name, audience_group_id: d.audience_group_id, source_sql: d.source_sql, columns: (d.columns || []).join(', '),
+                               schedule: d.schedule, row_cap: d.row_cap, downloadable: !!d.downloadable };
+        },
+        portalSaveDataset() {
+          const f = this.portal.form;
+          const body = { name: f.name.trim(), audience_group_id: f.audience_group_id, source_sql: f.source_sql, columns: f.columns.split(',').map(c => c.trim()).filter(Boolean),
+                         schedule: f.schedule.trim(), row_cap: Number(f.row_cap), downloadable: !!f.downloadable };
+          return this.portalAct(async () => {
+            await this.portalJson(f.id ? `/api/portal/datasets/${encodeURIComponent(f.id)}` : '/api/portal/datasets', { method: f.id ? 'PUT' : 'POST', body });
+            this.portalNewForm();
+          });
+        },
+        portalSubmit(d) { return this.portalAct(() => this.portalJson(`/api/portal/datasets/${encodeURIComponent(d.id)}/submit`, { body: {} })); },
+        portalWithdraw(d) {
+          const reason = prompt(`Withdraw ${d.name}? The supplier loses it at once. Reason (audited):`, '');
+          if (!reason || !reason.trim()) return;
+          return this.portalAct(() => this.portalJson(`/api/portal/datasets/${encodeURIComponent(d.id)}/withdraw`, { body: { reason: reason.trim() } }));
+        },
+        async loadPortalReview() {
+          this.rel.error = '';
+          try {
+            const r = await this.portalJson('/api/portal/review');
+            if (!r) return;
+            this.rel.list = r.releases || [];
+            if (this.rel.detail && !this.rel.list.some(x => x.id === this.rel.detail.dataset.id)) this.rel.detail = null;
+          } catch (e) { this.rel.error = e.message; }
+        },
+        async openRelease(id) {
+          this.rel.error = ''; this.rel.gdprRef = ''; this.rel.rejectReason = '';
+          try { const r = await this.portalJson(`/api/portal/review/${encodeURIComponent(id)}`); if (r) this.rel.detail = r; } catch (e) { this.rel.error = e.message; }
+        },
+        async releaseDecide(kind, body) {
+          if (!this.rel.detail) return;
+          this.rel.busy = true; this.rel.error = '';
+          try {
+            await this.portalJson(`/api/portal/review/${encodeURIComponent(this.rel.detail.dataset.id)}/${kind}`, { body });
+            this.rel.detail = null; this.rel.gdprRef = ''; this.rel.rejectReason = '';
+            await this.loadPortalReview();
+          } catch (e) { this.rel.error = e.message; }
+          finally { this.rel.busy = false; }
+        },
+        approveRelease() { return this.releaseDecide('approve', { gdpr_ref: this.rel.gdprRef.trim() }); },
+        rejectRelease() { return this.releaseDecide('reject', { reason: this.rel.rejectReason.trim() }); },
+
         async loadApps() {
           const res = await fetch('/api/apps');
           if (res.ok) {
