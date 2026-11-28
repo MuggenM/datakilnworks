@@ -119,6 +119,14 @@ try:
             if (!h || h.taken || s.indexOf('/api/workspace/tree') < 0) return f.apply(this, arguments);
             h.taken = true;
             return new Promise((r) => { h.send = r; }).then(() => f.call(window, u, o)).then((res) => { h.status = res.status; return new Promise((r) => { h.deliver = () => r(res); }); }); }; })();""")
+        # __dkwHolds = { '<url part>': {} } holds the next matching request until .send(), then its answer until .deliver();
+        # { sendNow: true } sends at once and holds only the answer (the server has acted, the page does not know yet)
+        ctx.add_init_script("""(() => { const f = window.fetch; window.fetch = function (u, o) { const s = String(u && u.url || u); const hs = window.__dkwHolds || {};
+            const k = Object.keys(hs).find((p) => s.indexOf(p) >= 0 && !hs[p].taken);
+            if (!k) return f.apply(this, arguments);
+            const h = hs[k]; h.taken = true;
+            const go = h.sendNow ? Promise.resolve() : new Promise((r) => { h.send = r; });
+            return go.then(() => f.call(window, u, o)).then((res) => { h.status = res.status; return new Promise((r) => { h.deliver = () => r(res); }); }); }; })();""")
         cdp = ctx.new_cdp_session(page); cdp.send("WebAuthn.enable")
         auth = cdp.send("WebAuthn.addVirtualAuthenticator", {"options": {"protocol": "ctap2", "transport": "internal", "hasResidentKey": True, "hasUserVerification": True, "isUserVerified": True, "automaticPresenceSimulation": True}})["authenticatorId"]
         page.goto(BASE, wait_until="networkidle"); time.sleep(1)
@@ -272,6 +280,28 @@ try:
         status, new_errs, state = admin_after_held_alice_load(send_before_logout=True)
         check("alice's tree answered (200) only after admin signed in does not replace admin's workspace with alice's",
               status == 200 and not new_errs and state["home"] == "Users/admin" and not state["alice"], (status, new_errs, state))
+        print("a sign-out while the sign-in is still loading")
+        # the CI failure of run 46166376198: alice's onUserChanged was still running when the sign-out started; it then sent the
+        # tree request (with the NEW authEpoch), the server had already revoked the session (401) while isAuthenticated was
+        # still true (the logout answer had not arrived), and the 401 was reported as an error.
+        ev("() => { Alpine.$data(document.body).showIamModal = false; }"); logout()
+        ev("() => { window.__dkwHolds = { '/api/notebooks/access': {} }; }")
+        ui_login("alice", "alicepassword1")
+        page.wait_for_function("() => Alpine.$data(document.body).isAuthenticated && window.__dkwHolds['/api/notebooks/access'].send", timeout=20000)
+        before = len(errors); trees = sum(1 for t in TIMELINE if "sent GET /api/workspace/tree" in t)
+        tree_before = ev("() => JSON.stringify(Alpine.$data(document.body).workspaceTree || [])")
+        ev("() => { window.__dkwHolds['/api/auth/logout'] = { sendNow: true }; Alpine.$data(document.body).logout(); }")
+        page.wait_for_function("() => window.__dkwHolds['/api/auth/logout'].deliver", timeout=20000)      # the session is revoked
+        ev("() => window.__dkwHolds['/api/notebooks/access'].send()")
+        page.wait_for_function("() => window.__dkwHolds['/api/notebooks/access'].deliver", timeout=20000)
+        ev("() => window.__dkwHolds['/api/notebooks/access'].deliver()"); page.wait_for_timeout(1500)   # alice's load resumes
+        ev("() => window.__dkwHolds['/api/auth/logout'].deliver()")
+        page.wait_for_function("() => !Alpine.$data(document.body).isAuthenticated", timeout=20000); page.wait_for_timeout(1000)
+        new_errs = [e for e in errors[before:] if "dialog" not in e]
+        sent = sum(1 for t in TIMELINE if "sent GET /api/workspace/tree" in t) - trees
+        check("a sign-in's loads stop once a sign-out has started: no error, and no load of the ended session is sent",
+              not new_errs and sent == 0 and ev("() => JSON.stringify(Alpine.$data(document.body).workspaceTree || [])") == tree_before, (new_errs, sent))
+        ev("() => { window.__dkwHolds = {}; }")
         errs = [e for e in errors if "dialog" not in e]
         check("no JS errors", not errs, errs)
         if errs: print_error_windows()  # which sign-in/out, and which test step, a failing request belonged to

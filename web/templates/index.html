@@ -21066,8 +21066,12 @@
         },
 
         async onUserChanged() {
-          this.authEpoch++;   // loads started for the previous session drop their answers
+          const epoch = ++this.authEpoch;   // loads started for the previous session drop their answers
           if (this.isAuthenticated) await this.refreshNotebookAccess();
+          // A sign-out (or the next sign-in) while this call was waiting: its own onUserChanged loads what is needed now. Going on
+          // would start this session's loads AFTER it ended (run 46166376198: the tree request went out with the new epoch and
+          // got the gate's 401 while isAuthenticated was still true, the intermittent "Failed to load workspace tree").
+          if (epoch !== this.authEpoch) return;
           const username = this.currentUser?.username || 'admin';
           console.log(`[MultiUser] Scoping studio state to user: ${username}`);
 
@@ -21107,6 +21111,7 @@
           if (typeof this.fetchSavedQueries === 'function') tasks.push(this.fetchSavedQueries());
 
           await Promise.allSettled(tasks);
+          if (epoch !== this.authEpoch) return;   // the session changed meanwhile (see above)
           await this.loadCoreData();
         },
 
