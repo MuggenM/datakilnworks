@@ -431,6 +431,24 @@ def csrf_verdict(method: str, path: str, headers: Dict[str, str], has_session_co
     return None
 
 
+_VOLUME_UPLOAD_PATH = re.compile(r"^/api/volumes/[^/]+/[^/]+/[^/]+/upload$")
+
+
+@app.middleware("http")
+async def _volume_upload_size_gate(request: Request, call_next):
+    """A volume upload larger than VOLUME_UPLOAD_MAX_MB is refused from its Content-Length, before Starlette spools the
+    multipart body to a temporary file (the route's own streaming cap comes after that spooling)."""
+    if request.method == "POST" and _VOLUME_UPLOAD_PATH.match(request.url.path):
+        from web.volumes import max_upload_bytes
+        try:
+            length = int(request.headers.get("content-length") or 0)
+        except ValueError:
+            length = 0
+        if length > max_upload_bytes() + 1024 * 1024:          # 1 MB for the multipart framing and form fields
+            return JSONResponse(status_code=413, content={"detail": f"The file is larger than the upload limit of {max_upload_bytes() // (1024 * 1024)} MB."})
+    return await call_next(request)
+
+
 @app.middleware("http")
 async def _csrf_origin_gate(request: Request, call_next):
     """Refuses cross-site state-changing requests made with the session cookie (CSRF), beyond what SameSite=Lax already blocks:
@@ -3621,10 +3639,17 @@ async def execute_sql(payload: QueryRequest, request: Request):
                     elif "compute-node-03" in wh["endpoint"]:
                         endpoints_to_try.append("http://localhost:8003")
 
+                    from web import compute_reachability
                     for ep in endpoints_to_try:
+                        if compute_reachability.is_skipped(ep):     # connect failed < COMPUTE_UNREACHABLE_TTL s ago
+                            continue
                         try:
                             active_entry["endpoint"] = ep
-                            with httpx.Client(timeout=45.0, headers=compute_headers()) as client:
+                            # 45 s for the query, but only 3 s to connect: a compute node on the compose network connects in
+                            # milliseconds, and a node that is not there (every test studio) must not hold each query for the
+                            # full 45 s before the Ray / local fallback (an unresolvable name can resolve to an address that drops
+                            # packets: a wildcard search domain does that).
+                            with httpx.Client(timeout=httpx.Timeout(45.0, connect=3.0), headers=compute_headers()) as client:
                                 resp = client.post(
                                     f"{ep}/api/compute/execute",
                                     json={
@@ -3634,9 +3659,12 @@ async def execute_sql(payload: QueryRequest, request: Request):
                                         "execution_id": execution_id
                                     }
                                 )
+                            compute_reachability.mark_reachable(ep)
                             if resp.status_code == 200:
                                 return ("remote", resp.json())
-                        except Exception:
+                        except Exception as e_ep:
+                            if compute_reachability.is_connect_failure(e_ep):
+                                compute_reachability.mark_unreachable(ep)
                             continue
                 except Exception as e_rem:
                     logger.warning(f"Remote compute node dispatch failed for {wh.get('endpoint')}: {e_rem}")
@@ -3646,10 +3674,15 @@ async def execute_sql(payload: QueryRequest, request: Request):
                 try:
                     ray_res = ray_manager.execute_query(wh["id"], run_sql)
                     if ray_res and ray_res.get("success"):
+                        # A Ray actor answers with column NAMES and row LISTS; the in-process and compute-node paths (and the SQL editor's
+                        # grid, which reads row[col.name]) use [{"name", "type"}] and row dicts. Without this the grid's x-for got an
+                        # undefined :key and Alpine threw "reading 'after'" (the intermittent verify_csp_ui.py failure).
+                        ray_cols = [c if isinstance(c, dict) else {"name": str(c), "type": ""} for c in (ray_res.get("columns") or [])]
+                        ray_names = [c["name"] for c in ray_cols]
                         return ("remote", {
                             "success": True,
-                            "columns": ray_res.get("columns", []),
-                            "rows": ray_res.get("rows", []),
+                            "columns": ray_cols,
+                            "rows": [dict(zip(ray_names, r)) if isinstance(r, (list, tuple)) else r for r in (ray_res.get("rows") or [])],
                             "row_count": ray_res.get("row_count", 0),
                             "elapsed_ms": ray_res.get("duration_ms", round((time.perf_counter() - start_time) * 1000, 2)),
                             "executed_by": ray_res.get("actor_id", f"ray-worker-{wh['id']}"),
@@ -4456,7 +4489,7 @@ def analyze_partition_suitability(df: pd.DataFrame, conn, source_sql: Optional[s
         try:
             exprs = [f'approx_count_distinct("{c}")' for c in df.columns]
             agg_sql = f"SELECT {', '.join(exprs)} FROM {source_sql}"
-            agg_res = conn.sql(agg_sql).fetchone()
+            agg_res = conn.sql(agg_sql).fetchall()[0]
             if agg_res and len(agg_res) == len(df.columns):
                 approx_distinct_map = {col: int(agg_res[i]) for i, col in enumerate(df.columns)}
         except Exception as e:
@@ -4619,7 +4652,7 @@ async def ingest_preview(file: UploadFile = File(...)):
         df = res.df()
 
         # Get total row count estimate
-        count_res = conn.sql(f"SELECT COUNT(*) FROM {source_sql}").fetchone()
+        count_res = conn.sql(f"SELECT COUNT(*) FROM {source_sql}").fetchall()[0]
         total_rows = int(count_res[0]) if count_res else int(len(df))
 
         # Analyze partition suitability with true dataset cardinality
@@ -4717,7 +4750,7 @@ async def ingest_create(payload: IngestCommitRequest, request: Request):
         if valid_partition_cols:
             parts_expr = ", ".join(f'"{c}"' for c in valid_partition_cols)
             try:
-                distinct_comb_count = int(conn.sql(f"SELECT COUNT(DISTINCT ({parts_expr})) FROM {source_sql}").fetchone()[0])
+                distinct_comb_count = int(conn.sql(f"SELECT COUNT(DISTINCT ({parts_expr})) FROM {source_sql}").fetchall()[0][0])
             except Exception:
                 distinct_comb_count = None
 
@@ -4759,7 +4792,7 @@ async def ingest_create(payload: IngestCommitRequest, request: Request):
                 target_rel = f"{cat['id']}.{schema_clean}.{table_clean}"
 
                 # Compute row count first, then open streaming Arrow reader so cursor is not invalidated
-                row_count = int(conn.sql(f"SELECT COUNT(*) FROM {source_sql}").fetchone()[0])
+                row_count = int(conn.sql(f"SELECT COUNT(*) FROM {source_sql}").fetchall()[0][0])
                 arrow_reader = conn.sql(f"SELECT * FROM {source_sql}").arrow()
 
                 mode = "append" if payload.mode.lower() == "append" else "overwrite"
@@ -4921,7 +4954,7 @@ async def ingest_create(payload: IngestCommitRequest, request: Request):
         dt = DeltaTable(dt_path)
         version = dt.version()
         actual_partitions = list(dt.metadata().partition_columns or []) if hasattr(dt, "metadata") else valid_partition_cols
-        row_count = conn.sql(f"SELECT COUNT(*) FROM delta_scan('{dt_path}')").fetchone()[0]
+        row_count = conn.sql(f"SELECT COUNT(*) FROM delta_scan('{dt_path}')").fetchall()[0][0]
         elapsed_ms = round((time.perf_counter() - start_time) * 1000, 2)
 
         # Remove temp uploaded file
@@ -9362,22 +9395,60 @@ async def mlflow_delete_model_alias(payload: Optional[Dict[str, Any]] = None, na
 # UNITY CATALOG VOLUMES & AUTO-LOADER PIPELINES
 # ==============================================================================
 
-@app.get("/api/volumes")
-async def get_volumes_endpoint(catalog: Optional[str] = None, schema: Optional[str] = None):
-    from web.volumes import list_volumes
+def _volume_errors(exc: Exception, what: str):
+    """Maps the volume module's refusals to HTTP; anything else is logged and answered without internals."""
+    from web.volumes import VolumePathError, VolumeFileExists, VolumeFileTooLarge
+    if isinstance(exc, HTTPException):
+        raise exc
+    if isinstance(exc, VolumeFileTooLarge):
+        raise HTTPException(status_code=413, detail=str(exc))
+    if isinstance(exc, VolumeFileExists):
+        raise HTTPException(status_code=409, detail=str(exc))
+    if isinstance(exc, (VolumePathError, ValueError)):
+        raise HTTPException(status_code=400, detail=str(exc))
+    if isinstance(exc, FileNotFoundError):
+        raise HTTPException(status_code=404, detail="File not found in volume.")
+    logger.error(f"Error {what}: {exc}")
+    raise HTTPException(status_code=500, detail=f"Error {what}.")
+
+
+def _volume_for(user: Dict[str, Any], catalog: str, schema: str, volume_name: str, action: str) -> Dict[str, Any]:
+    """The registered volume, after the caller's catalog check (READ to look, WRITE to change). Names are validated
+    first; an unknown volume or one in a catalog the caller cannot read is 404, so neither can be probed."""
+    from web.volumes import clean_ident, load_volumes_metadata, VolumePathError
+    from web.permissions import can_user_access_catalog
     try:
-        vols = list_volumes(catalog, schema)
-        return {"volumes": vols}
+        cat, sch, vol = clean_ident(catalog, "catalog"), clean_ident(schema, "schema"), clean_ident(volume_name)
+    except VolumePathError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    rec = next((v for v in load_volumes_metadata() if v.get("catalog") == cat and v.get("schema") == sch and v.get("name") == vol), None)
+    if rec is None or not can_user_access_catalog(user, cat, "READ"):
+        raise HTTPException(status_code=404, detail="Volume not found.")
+    if action != "READ" and not can_user_access_catalog(user, cat, action):
+        raise HTTPException(status_code=403, detail=f"You need {action} access to catalog '{cat}' for this.")
+    return rec
+
+
+@app.get("/api/volumes")
+async def get_volumes_endpoint(request: Request, catalog: Optional[str] = None, schema: Optional[str] = None):
+    from web.volumes import list_volumes
+    from web.permissions import can_user_access_catalog
+    current_user = await resolve_principal(request)
+    try:
+        vols = await asyncio.to_thread(list_volumes, catalog, schema)
     except Exception as e:
-        logger.error(f"Error listing volumes: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        _volume_errors(e, "listing volumes")
+    vols = [{k: v for k, v in vol.items() if k != "storage_location"} for vol in vols
+            if can_user_access_catalog(current_user, vol.get("catalog", ""), "READ")]
+    return {"volumes": vols}
 
 
 @app.post("/api/volumes")
 async def create_volume_endpoint(payload: Dict[str, Any], request: Request):
     from web.volumes import create_volume
+    from web.permissions import can_user_access_catalog
     current_user = await resolve_principal(request)
-    
+
     if current_user.get("role") not in ("admin", "power_user"):
         raise HTTPException(status_code=403, detail="Only admins and power users can create volumes.")
 
@@ -9386,6 +9457,8 @@ async def create_volume_endpoint(payload: Dict[str, Any], request: Request):
     name = payload.get("name")
     if not name:
         raise HTTPException(status_code=400, detail="Volume name is required.")
+    if not can_user_access_catalog(current_user, str(cat).strip().lower(), "WRITE"):
+        raise HTTPException(status_code=403, detail=f"You need WRITE access to catalog '{cat}' to create a volume in it.")
 
     try:
         vol = create_volume(
@@ -9397,12 +9470,9 @@ async def create_volume_endpoint(payload: Dict[str, Any], request: Request):
             external_location=payload.get("external_location"),
             owner=current_user.get("username", "admin")
         )
-        return vol
-    except ValueError as ve:
-        raise HTTPException(status_code=400, detail=str(ve))
+        return {k: v for k, v in vol.items() if k != "storage_location"}
     except Exception as e:
-        logger.error(f"Error creating volume: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        _volume_errors(e, "creating the volume")
 
 
 @app.delete("/api/volumes/{catalog}/{schema}/{volume_name}")
@@ -9412,29 +9482,29 @@ async def delete_volume_endpoint(catalog: str, schema: str, volume_name: str, re
 
     if current_user.get("role") not in ("admin", "power_user"):
         raise HTTPException(status_code=403, detail="Only admins and power users can delete volumes.")
-
-    ok = delete_volume(catalog, schema, volume_name)
+    rec = _volume_for(current_user, catalog, schema, volume_name, "WRITE")
+    ok = await asyncio.to_thread(delete_volume, rec["catalog"], rec["schema"], rec["name"])
     if not ok:
         raise HTTPException(status_code=404, detail="Volume not found.")
-    return {"success": True, "message": f"Volume '{catalog}.{schema}.{volume_name}' deleted."}
+    return {"success": True, "message": f"Volume '{rec['catalog']}.{rec['schema']}.{rec['name']}' deleted."}
 
 
 @app.get("/api/volumes/{catalog}/{schema}/{volume_name}/files")
-async def get_volume_files_endpoint(catalog: str, schema: str, volume_name: str, subpath: str = ""):
+async def get_volume_files_endpoint(catalog: str, schema: str, volume_name: str, request: Request, subpath: str = ""):
     from web.volumes import list_volume_files
+    rec = _volume_for(await resolve_principal(request), catalog, schema, volume_name, "READ")
     try:
-        files = list_volume_files(catalog, schema, volume_name, subpath=subpath)
-        return {
-            "catalog": catalog,
-            "schema": schema,
-            "volume_name": volume_name,
-            "volume_path": f"/Volumes/{catalog}/{schema}/{volume_name}",
-            "subpath": subpath,
-            "files": files
-        }
+        files = await asyncio.to_thread(list_volume_files, rec["catalog"], rec["schema"], rec["name"], subpath)
     except Exception as e:
-        logger.error(f"Error listing volume files: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        _volume_errors(e, "listing volume files")
+    return {
+        "catalog": rec["catalog"],
+        "schema": rec["schema"],
+        "volume_name": rec["name"],
+        "volume_path": f"/Volumes/{rec['catalog']}/{rec['schema']}/{rec['name']}",
+        "subpath": subpath,
+        "files": files
+    }
 
 
 @app.post("/api/volumes/{catalog}/{schema}/{volume_name}/upload")
@@ -9442,17 +9512,23 @@ async def upload_volume_file_endpoint(
     catalog: str,
     schema: str,
     volume_name: str,
+    request: Request,
     file: UploadFile = File(...),
-    subpath: str = Form("")
+    subpath: str = Form(""),
+    overwrite: str = Form("")
 ):
+    """Streams the upload into the volume (VOLUME_UPLOAD_MAX_MB, default 1024). An existing name is 409 unless
+    `overwrite` is true; the catalog needs WRITE access (the default `warehouse` catalog is writable for every user)."""
     from web.volumes import upload_file_to_volume
+    rec = _volume_for(await resolve_principal(request), catalog, schema, volume_name, "WRITE")
     try:
-        content = await file.read()
-        res = upload_file_to_volume(catalog, schema, volume_name, file.filename, content, subpath=subpath)
-        return res
+        return await asyncio.to_thread(
+            upload_file_to_volume, rec["catalog"], rec["schema"], rec["name"], file.filename or "", None, subpath,
+            file.file, str(overwrite).strip().lower() in ("1", "true", "yes", "on"))
     except Exception as e:
-        logger.error(f"Error uploading file to volume: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        _volume_errors(e, "uploading the file")
+    finally:
+        await file.close()
 
 
 @app.delete("/api/volumes/{catalog}/{schema}/{volume_name}/files")
@@ -9468,15 +9544,14 @@ async def delete_volume_file_endpoint(
 
     if current_user.get("role") not in ("admin", "power_user"):
         raise HTTPException(status_code=403, detail="Only admins and power users can delete files from volumes.")
-
+    rec = _volume_for(current_user, catalog, schema, volume_name, "WRITE")
     try:
-        ok = delete_file_from_volume(catalog, schema, volume_name, path)
-        if not ok:
-            raise HTTPException(status_code=404, detail="File not found in volume.")
-        return {"success": True, "message": f"Deleted '{path}'"}
+        ok = await asyncio.to_thread(delete_file_from_volume, rec["catalog"], rec["schema"], rec["name"], path)
     except Exception as e:
-        logger.error(f"Error deleting volume file: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        _volume_errors(e, "deleting the volume file")
+    if not ok:
+        raise HTTPException(status_code=404, detail="File not found in volume.")
+    return {"success": True, "message": f"Deleted '{path}'"}
 
 
 @app.get("/api/volumes/{catalog}/{schema}/{volume_name}/preview")
@@ -9485,17 +9560,15 @@ async def preview_volume_file_endpoint(
     schema: str,
     volume_name: str,
     path: str,
+    request: Request,
     limit: int = 10
 ):
     from web.volumes import preview_volume_file
+    rec = _volume_for(await resolve_principal(request), catalog, schema, volume_name, "READ")
     try:
-        res = preview_volume_file(catalog, schema, volume_name, path, limit=limit)
-        return res
-    except FileNotFoundError:
-        raise HTTPException(status_code=404, detail="File not found")
+        return await asyncio.to_thread(preview_volume_file, rec["catalog"], rec["schema"], rec["name"], path, limit)
     except Exception as e:
-        logger.error(f"Error previewing volume file: {e}")
-        raise HTTPException(status_code=400, detail=str(e))
+        _volume_errors(e, "previewing the volume file")
 
 
 # ------------------------------------------------------------------------------

@@ -4,15 +4,64 @@
 
 | Job | What it checks | Locally |
 | --- | --- | --- |
-| **Static checks** | Python compiles; every place that runs SQL is governed (`scratch/test_governance_coverage.py`); `shellcheck` on `ci/*.sh`; both Compose files are valid (default and `proxy` profile); `helm lint` and `helm template` (default values, the smoke-test values, ingress + network policy); the rendered manifests validate against Kubernetes 1.30 schemas (kubeconform) | `python scratch/test_governance_coverage.py`, `docker compose config -q`, `helm lint deploy/helm/datakilnworks --set-string secrets.initAdminPasswordHash=x` |
-| **test_\*** (one job each) | A self-contained test script in the **freshly built image** (`scratch/test_<name>.py`), in a throwaway container with a throwaway warehouse | `docker build -t localspark-lakehouse-notebook . && ci/run_test.sh <name>` (add `CI_MOUNT_SOURCES=1` to use your working tree instead of the image's copy) |
+| **Static checks** | Python compiles; every place that runs SQL is governed (`scratch/test_governance_coverage.py`); `shellcheck` on `ci/*.sh` and `ci/services/` scripts; both Compose files are valid (default and `proxy` profile); `helm lint` and `helm template` (default values, the smoke-test values, ingress + network policy); the rendered manifests validate against Kubernetes 1.30 schemas (kubeconform) | `python scratch/test_governance_coverage.py`, `docker compose config -q`, `helm lint deploy/helm/datakilnworks --set-string secrets.initAdminPasswordHash=x` |
+| **test_\*** (one job each) | A test script in the **freshly built image** (`scratch/test_<name>.py`), in a throwaway container with a throwaway warehouse; an entry with `"services"` runs on the services stack below (`CI_SERVICES`) | `docker build -t localspark-lakehouse-notebook . && ci/run_test.sh <name>` (add `CI_MOUNT_SOURCES=1` to use your working tree instead of the image's copy) |
 | **browser \<name\>** | A Playwright script that starts its own throwaway studio (and MinIO / Traefik where needed) and drives the UI with Chromium | `pip install playwright && playwright install chromium && python scratch/verify_<name>.py` |
+| **host test_\<name\>** | A test entry with `"host": true` (`test_ldap_tls`): runs on the runner with `/usr/bin/python3`, starts and removes its own containers | `/usr/bin/python3 scratch/test_<name>.py` |
 | **kind** | The Helm chart on a real Kubernetes cluster, see below | `ci/kind-smoke.sh` |
 | **Supply chain** (own workflow, `supply-chain.yml`; also weekly with a cache-less rebuild) | Known vulnerabilities in the built image: Python packages with pip-audit, OS and other packages with Trivy (HIGH/CRITICAL that have a fix). Fails on anything not listed, with a reason, in `ci/pip-audit-ignore.txt` / `ci/trivyignore`. Dependabot (`.github/dependabot.yml`) proposes the updates weekly | `ci/pip_audit.sh`, `ci/trivy_scan.sh` (env `IMAGE`, `DOCKER_NETWORK`, `DOCKER_SOCKET_PATH` for rootless Docker) |
 
 The lists live in `ci/plan.json` (`tests` with optional extra pip packages, `ui`). Add a test there and it runs in its own job. A test script must exit
-non-zero on failure and must not need anything outside the container: tests that need real services (Gitea, Redpanda, a real S3 server, Azurite, lldap,
-Keycloak, SFTP, the Docker socket) stay out of CI; each says how to run it in its docstring.
+non-zero on failure and must not need anything outside the container, except services of the stack below (named in the entry's
+`"services"`). Tests that need the Docker socket stay out of CI for now; each says how to run it in its docstring.
+
+## Backend services for tests (`ci/services/`)
+
+Tests that need a real outside service get it from one compose stack, `ci/services/docker-compose.yml` (design:
+`proposals/ci-services.md`), with one profile per service. Only test data lives there: every login is a dummy value;
+generated values (tokens, keys) go to the gitignored `ci/services/out/<profile>.env`.
+
+```bash
+ci/services/up.sh ldap            # start profiles from empty volumes, wait for health + seeds; refuses while already up
+CI_SERVICES=ldap ci/run_test.sh ldap_auth   # starts them, runs the test on network dkwci_default with their env files, stops them
+ci/services/down.sh               # remove everything of project dkwci (idempotent)
+bash ci/services/test_services_harness.sh   # tests the stack itself
+```
+
+- Project `dkwci`, no published ports: it never touches other containers, networks or ports on the machine.
+- `CI_SERVICES` sets `REQUIRE_SERVICES=1` in the test: a service the test cannot reach is a failure, not a skip. Tests
+  check reachability with `scratch/_services.require_or_skip` and have no default host for a service they modify.
+- A `ci/plan.json` entry names its profiles in `"services"`; CI starts them, and `test_ci_services_wiring` checks the wiring.
+- Every service and every test container on the stack runs with **no DNS search domain** (`dns_search: .`,
+  `--dns-search .`): Docker copies the host's, and where that domain resolves unknown names (this dev machine's does, to
+  an outside host), curl tried `lldap.<domain>` first and connected there instead of to the stack's lldap.
+- **Browser scripts on the stack** (`ui` entries with `"services"`): the job starts the profiles (with `"publish"` if
+  given), loads their env files and sets `REQUIRE_SERVICES=1`; the script starts its own studio on `dkwci_default`
+  through `scratch/_ui_studio.py` (127.0.0.1:8117) and checks a service from INSIDE it (`Studio.require`: the host cannot
+  resolve the stack's names). Locally: `ci/services/up.sh git; set -a; . ci/services/out/git.env; set +a;
+  /usr/bin/python3 scratch/verify_git_sync_ui.py; ci/services/down.sh`.
+- **Start times** (`up.sh` prints them: `dkwci up: <profiles> (<n> s)`), measured on the dev machine with the images
+  cached: ldap 5 s, git 9 s, kafka 5 s, azure 4 s, s3 4 s, sftp 4 s, idp 19 s (Keycloak), fabric 12 s, mail 3 s. On
+  GitHub's runners add the image pulls; the default limit `CI_SERVICES_TIMEOUT` is 180 s per wait.
+- **Dependabot** watches the stack's images (`docker-compose` ecosystem, `/ci/services`, one grouped weekly PR against
+  `development`); its PR runs every service test, so merge it only when green.
+- `CI_SERVICES_PUBLISH="keycloak:8180:8080" ci/services/up.sh idp` publishes a port for a browser on the host: on 127.0.0.1
+  only (the entry format leaves no room for a bind address), the only published port of the stack; a `ui` entry of
+  `ci/plan.json` names it in `"publish"`, and the browser job loads the services' env files and sets `REQUIRE_SERVICES=1`.
+- `ci/services/out` is mounted read-only at `/services` in the test (the sftp key pair). `CI_TEST_ENV="NAME=value ..."`
+  overrides a value of the env files for one run (the harness points `GIT_HOST` at a dead address that way).
+
+| Profile | Services (host names on `dkwci_default`) | Env file | Tests |
+| --- | --- | --- | --- |
+| `ldap` | `lldap` `v0.6.2-alpine`: users jdoe / asmith / bjones in dkw_engineers / dkw_admins / dkw_analysts, u1 in dkw_analysts, u2 and u3 in no group, group dkw_ops, password `Password123!`, bind `uid=admin,ou=people,dc=example,dc=com` / `adminpassword` | `LLDAP_*` | `ldap_auth`, `group_sync_ldap` |
+| `git` | `gitea` 1.22 (rootless): user `ga`, an all-scopes token, empty repos `ga/{dbt-project,notebooks,dbt-pr,nb-pr,dbt-rv,nb-rv,dbt-fg}` | `GIT_HOST`, `TOK` | `git_sync`, `git_pr_mode`, `git_review`, `git_forges` |
+| `kafka` | `redpanda`, `redpanda2` (a second cluster), `redpanda-sasl` (SCRAM-SHA-256 user `dkwci`); Schema Registry on `redpanda:8081` | `KAFKA`, `KAFKA2`, `REGISTRY`, `SASL_*` | `streaming`, `stream_ops` |
+| `azure` | `azurite` 3.35 (blob, `--skipApiVersionCheck`), the well-known dev account | `AZURITE_HOST` | `autoloader_azure` |
+| `s3` | `garage` (Deuxfleurs Garage v1.0.1, region `garage`): key `test`, may create buckets; stands in for GCS too | `TEST_S3_*`, `S3_*`, `GARAGE_ENDPOINT` | `autoloader_gcs`, `autoloader_preview`, `autoloader_target`, `delta_sharing` |
+| `mail` | `mailpit` (v1.31.2): SMTP on 1025 (any login, no TLS), HTTP API on 8025 | `SMTP_HOST`, `SMTP_PORT`, `MAILPIT_API` | `notifications_delivery` |
+| `fabric` | `entra` (Entra emulator 0.9.0, alias `entra.localhost`), `fabric` (fabric-emulator 0.40.0, lite), `onelake-proxy` (aliases `onelake.dfs/blob.fabric.microsoft.com`); workspace `dkwci`, Lakehouse `lake`, table `orders` | `ENTRA_AUTHORITY`, `FABRIC_*`, `FABRIC_CA_PEM_FILE=/services/fabric/ca.pem` | `onelake_emulator` |
+| `idp` | `keycloak` 26.6 (realm `dkw` from `seed/keycloak-realm.json`): alice/alicepw in LakehouseAdmins, bob/bobpw; SAML client `urn:dkw:keycloak-test`, OIDC client `dkw-oidc` (PKCE S256 required) | `KC_URL`, `KC_REALM`, `KC_DESCRIPTOR`, `KC_OIDC_*` | `oidc_keycloak`, browser `saml_keycloak` |
+| `sftp` | `sftp` (atmoz/sftp): `user`/`pass`, folder `/upload`, an ed25519 key pair made at every start | `SFTP_HOST`, `SFTP_KEY=/services/sftp/id` | `connections` |
 
 ## The cluster smoke test (`ci/kind-smoke.sh`)
 

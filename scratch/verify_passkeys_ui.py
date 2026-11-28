@@ -2,30 +2,80 @@
 """Passkeys in a REAL browser (Playwright + Chromium's virtual authenticator over CDP; host /usr/bin/python3): register a passkey in the security dialog, sign in
 with it (passwordless), sign in with password + passkey as the second factor, the refusal without user verification, both methods offered together,
 removal with the password. Builds a throwaway studio `pkui` on port 8117 (installs the webauthn package into that container) and removes it."""
-import base64, os, subprocess, sys, time
+import base64, os, re, subprocess, sys, time
 from playwright.sync_api import sync_playwright
 import _ui_slow
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); BASE = "http://localhost:8117"
 HASH = "pbkdf2_sha256$100000$d08ef6c2826b1edc9dc90b321eea092d$e5fe10db63818165f3fef39c3d8bfb37a2ad54a29c96b4de42ca5605f964d73d"
 FAIL = []
 PENDING = {}   # url -> start time of every request the page has open (printed when a wait times out)
+AUTH_LOG = []  # every /api/auth/ request the page sent, with its outcome (printed when a wait times out)
+TIMELINE = []  # sign-in/out and workspace-tree requests and console errors of the main page, with times (printed when "no JS errors" fails)
+T0 = time.monotonic()
+def _tl(what): TIMELINE.append(f"{time.monotonic() - T0:7.2f}s {what}")
+# sign-in/out, the workspace tree, and everything that can end or change a session on the server side (session revoke, account
+# changes such as passkey-only conversion or a password reset, passkey add/remove), so a 401 can be tied to what caused it
+_TL_PATHS = ("/api/auth/login", "/api/auth/logout", "/api/auth/passkey/login", "/api/auth/login/webauthn", "/api/workspace/tree",
+             "/api/auth/sessions", "/api/auth/webauthn/", "/api/auth/enroll/", "/api/auth/me", "/api/users", "/api/notebooks/access")
 def check(n, c, d=""):
     print(f"  [{'PASS' if c else 'FAIL'}] {n}" + (f" -> {str(d)[:300]}" if d and not c else ""))
+    _tl(f"check {'PASS' if c else 'FAIL'}: {n[:100]}")     # what the test was doing at that moment
     if not c: FAIL.append(n)
+
+
+def print_error_windows(before=8.0, after=2.0, max_lines=160):
+    """The timeline around each error (BEFORE seconds before it, AFTER after it), overlapping windows merged: the last 40
+    entries used to be printed, and an error early in the run fell outside them (CI run 46086935122)."""
+    times = [float(line.split("s", 1)[0]) for line in TIMELINE]
+    marks = [t for t, line in zip(times, TIMELINE) if "console error:" in line or "page error:" in line]
+    windows = []
+    for t in marks:
+        if windows and t - before <= windows[-1][1]:
+            windows[-1][1] = t + after
+        else:
+            windows.append([t - before, t + after])
+    printed = 0
+    for i, (lo, hi) in enumerate(windows):
+        print(f"  [FAIL] | --- timeline {lo:.2f}s .. {hi:.2f}s (error window {i + 1} of {len(windows)}) ---")
+        for t, line in zip(times, TIMELINE):
+            if lo <= t <= hi:
+                if printed >= max_lines:
+                    print("  [FAIL] | ... (more in passkeys_timeline.txt under ARTIFACT_DIR)"); return
+                print("  [FAIL] | " + line); printed += 1
 sh = lambda *a: subprocess.run(a, capture_output=True, text=True)
-def wait_or_explain(page, selector, what, timeout=10000):
-    """wait_for_selector, but a timeout prints what the page and the studio said (the on-page error, a screenshot, the studio log) first."""
+ERRORS = []   # page errors and console errors of the main page, printed by wait_or_explain
+
+def wait_or_explain(page, selector, what, timeout=10000, function=None):
+    """wait_for_selector (or wait_for_function when `function` is given), but a timeout prints what the page and the studio said
+    (the open requests, the sign-in and passkey state, page errors, a screenshot, the studio log) first. The diagnostic lines carry
+    "[FAIL] |" because ci/annotate.py puts [FAIL] lines into the CI annotation first; anything else is crowded out by the traceback."""
     try:
-        page.wait_for_selector(selector, timeout=timeout)
+        if function: page.wait_for_function(function, timeout=timeout)
+        else: page.wait_for_selector(selector, timeout=timeout)
     except Exception:
         err = page.locator("[data-testid=passkey-error]")
         now = time.monotonic(); busy = sorted(((now - t, u) for u, t in PENDING.items()), reverse=True)
-        print(f"  requests still open in the browser ({len(busy)}): " + "; ".join(u[:120] for _, u in busy[:12]))
-        try: print("  pk state: " + str(page.evaluate("() => { const p = Alpine.$data(document.body).pk; return { busy: p.busy, addOpen: p.addOpen, creds: (p.creds || []).length, error: p.error }; }")))
-        except Exception as e: print(f"  pk state: unreadable ({e})")
-        print(f"  [FAIL] {what}: {selector} did not appear; on-page error: {err.inner_text()[:300] if err.count() and err.first.is_visible() else '(none shown)'}")
+        print(f"  [FAIL] | requests still open in the browser ({len(busy)}): " + "; ".join(u[:120] for _, u in busy[:12]))
+        try: print("  [FAIL] | pk state: " + str(page.evaluate("() => { const p = Alpine.$data(document.body).pk; return { busy: p.busy, addOpen: p.addOpen, creds: (p.creds || []).length, error: p.error }; }")))
+        except Exception as e: print(f"  [FAIL] | pk state: unreadable ({e})")
+        try: print("  [FAIL] | sign-in state: " + str(page.evaluate("() => { const d = Alpine.$data(document.body); const f = d.loginForm || {}; return { authenticated: d.isAuthenticated, user: d.currentUser && d.currentUser.username, loginModal: d.showLoginModal, loading: f.loading, error: f.error, mfaToken: !!f.mfaToken, mfaMethods: f.mfaMethods, username: f.username }; }")))
+        except Exception as e: print(f"  [FAIL] | sign-in state: unreadable ({e})")
+        # why an Enter in the password field would not submit: an empty/invalid required field, a disabled submit button, focus elsewhere
+        try: print("  [FAIL] | sign-in form: " + str(page.evaluate("""() => { const pw = document.querySelector("input[placeholder='Enter password']"); const f = pw && pw.form; const b = f && f.querySelector("button[type=submit]");
+            return { pwModelLen: (Alpine.$data(document.body).loginForm.password || '').length, pwInputLen: pw ? pw.value.length : null, pwVisible: !!(pw && pw.offsetParent), formValid: f ? f.checkValidity() : null,
+                     submitDisabled: b ? b.disabled : null, active: document.activeElement ? (document.activeElement.tagName + ' ' + (document.activeElement.getAttribute('placeholder') || document.activeElement.getAttribute('data-testid') || '')) : null }; }""")))
+        except Exception as e: print(f"  [FAIL] | sign-in form: unreadable ({e})")
+        print(f"  [FAIL] | /api/auth responses the page got: {len(AUTH_LOG)}, the last ones:"); [print("  [FAIL] |   " + a[:110]) for a in AUTH_LOG[-6:]]
+        # what the page saw of the attempt: Enter keydowns (target, cancelled?), submit events, the page's own fetch() calls to /api/auth/login
+        try: [print("  [FAIL] | page trace: " + t[:160]) for t in page.evaluate("() => (window.__dkwTrace || []).slice(-10)")]
+        except Exception as e: print(f"  [FAIL] | page trace: unreadable ({e})")
+        print(f"  [FAIL] | page/console errors so far ({len(ERRORS)}): " + " | ".join(e[:200] for e in ERRORS[-8:]))
+        print(f"  [FAIL] {what}: {function or selector} did not {'become true' if function else 'appear'}; on-page error: {err.inner_text()[:300] if err.count() and err.first.is_visible() else '(none shown)'}")
         shot = os.path.join(os.getenv("ARTIFACT_DIR", "/tmp"), "passkeys_failure.png"); page.screenshot(path=shot); print(f"    screenshot: {shot}")
         r = sh("docker", "logs", "--tail", "40", "pkui"); print("    studio log (last 40 lines):"); [print("      " + ln[:300]) for ln in (r.stdout + r.stderr).splitlines()[-40:]]
+        notable = [ln for ln in (r.stdout + r.stderr).splitlines() if re.search(r"ERROR|Traceback|Exception| [45]\d\d ", ln)]
+        [print("  [FAIL] | studio: " + ln[:300]) for ln in notable[-6:]]
+        r = sh("docker", "logs", "pkui"); [print("  [FAIL] | studio auth: " + ln[:150]) for ln in [ln for ln in (r.stdout + r.stderr).splitlines() if "/api/auth/" in ln][-4:]]
         raise
 sh("docker", "rm", "-f", "pkui")
 sh("docker", "run", "-d", *(["--network", os.environ["DOCKER_NETWORK"]] if os.getenv("DOCKER_NETWORK") else []), "--name", "pkui", "-p", "8117:8891", "-v", f"{ROOT}/web:/workspace/web", "-v", f"{ROOT}/docs:/workspace/docs", "-w", "/workspace", "-e", "WAREHOUSE_DIR=/workspace/warehouse",
@@ -39,12 +89,25 @@ try:
     r = sh("docker", "exec", "-w", "/workspace", "pkui", "python", "-c", "import sys;sys.path.insert(0,'/workspace');from web import auth\nauth.create_user('alice','alicepassword1','Alice','user')\nwith auth.get_db_connection() as c: c.execute('UPDATE users SET must_change_password=0')")
     check("seeded a user", r.returncode == 0, r.stderr[-300:])
     with sync_playwright() as p:
-        b = p.chromium.launch(); ctx = b.new_context(viewport={"width": 1400, "height": 1000}); page = _ui_slow.apply(ctx.new_page()); errors = []
-        page.on("pageerror", lambda e: errors.append(str(e) + " @ " + str(getattr(e, "stack", ""))[:500])); page.on("dialog", lambda d: d.accept())
+        b = p.chromium.launch(); ctx = b.new_context(viewport={"width": 1400, "height": 1000}); page = _ui_slow.apply(ctx.new_page()); errors = ERRORS
+        page.on("pageerror", lambda e: (errors.append(str(e) + " @ " + str(getattr(e, "stack", ""))[:500]), _tl("page error: " + str(e)[:120]))); page.on("dialog", lambda d: d.accept())
         page.on("request", lambda r: PENDING.__setitem__(r.method + " " + r.url.replace(BASE, ""), time.monotonic()))
         for ev_name in ("requestfinished", "requestfailed"): page.on(ev_name, lambda r: PENDING.pop(r.method + " " + r.url.replace(BASE, ""), None))
+        page.on("response", lambda r: AUTH_LOG.append(f"{r.request.method} {r.url.replace(BASE, '')} {r.status}") if "/api/auth/" in r.url else None)
+        page.on("requestfailed", lambda r: AUTH_LOG.append(f"{r.method} {r.url.replace(BASE, '')} failed") if "/api/auth/" in r.url else None)
         page.on("console", lambda m: errors.append(m.text[:200]) if m.type == "error" and "Failed to load resource" not in m.text else None)
+        page.on("request", lambda r: _tl(f"sent {r.method} {r.url.replace(BASE, '')}") if any(x in r.url for x in _TL_PATHS) else None)
+        page.on("response", lambda r: _tl(f"answer {r.status} {r.request.method} {r.url.replace(BASE, '')}") if any(x in r.url for x in _TL_PATHS) else None)
+        page.on("console", lambda m: _tl("console error: " + m.text[:120]) if m.type == "error" and "Failed to load resource" not in m.text else None)
         # Chromium cannot operate the autofill dropdown in automation: a wrapper records every conditional (autofill) request and lets the test "pick the passkey"
+        # trace for a sign-in that does not happen: Enter keys, form submits and the page's fetch() of /api/auth/login (printed by wait_or_explain)
+        ctx.add_init_script("""(() => { const T = window.__dkwTrace = []; const t0 = performance.now(); const at = () => Math.round(performance.now() - t0) + 'ms';
+          const who = (el) => el ? (el.tagName + ' ' + (el.getAttribute('placeholder') || el.getAttribute('data-testid') || '')) : 'none';
+          window.addEventListener('keydown', (e) => { if (e.key === 'Enter') T.push(at() + ' keydown Enter on ' + who(e.target)); }, true);
+          window.addEventListener('keydown', (e) => { if (e.key === 'Enter') T.push(at() + ' keydown Enter after handlers: defaultPrevented=' + e.defaultPrevented); });
+          document.addEventListener('submit', (e) => T.push(at() + ' submit event (form shown: ' + !!e.target.offsetParent + ')'), true);
+          const f = window.fetch; window.fetch = function (u, o) { const s = String(u && u.url || u); if (s.indexOf('/api/auth/login') >= 0 || s.indexOf('/api/auth/logout') >= 0) T.push(at() + ' fetch ' + s);
+            return f.apply(this, arguments); }; })();""")
         ctx.add_init_script("""(() => { const orig = navigator.credentials.get.bind(navigator.credentials); window.__condCalls = [];
           navigator.credentials.get = function (opts) { if (opts && opts.mediation === 'conditional') { const rec = { aborted: false, signal: !!opts.signal };
             window.__condCalls.push(rec);
@@ -52,6 +115,18 @@ try:
               if (opts.signal) opts.signal.addEventListener('abort', () => { rec.aborted = true; reject(new DOMException('aborted', 'AbortError')); }); }); }
             return orig(opts); };
           try { PublicKeyCredential.isConditionalMediationAvailable = async () => true; } catch (e) {} })();""")
+        ctx.add_init_script("""(() => { const f = window.fetch; window.fetch = function (u, o) { const s = String(u && u.url || u); const h = window.__dkwHoldTree;
+            if (!h || h.taken || s.indexOf('/api/workspace/tree') < 0) return f.apply(this, arguments);
+            h.taken = true;
+            return new Promise((r) => { h.send = r; }).then(() => f.call(window, u, o)).then((res) => { h.status = res.status; return new Promise((r) => { h.deliver = () => r(res); }); }); }; })();""")
+        # __dkwHolds = { '<url part>': {} } holds the next matching request until .send(), then its answer until .deliver();
+        # { sendNow: true } sends at once and holds only the answer (the server has acted, the page does not know yet)
+        ctx.add_init_script("""(() => { const f = window.fetch; window.fetch = function (u, o) { const s = String(u && u.url || u); const hs = window.__dkwHolds || {};
+            const k = Object.keys(hs).find((p) => s.indexOf(p) >= 0 && !hs[p].taken);
+            if (!k) return f.apply(this, arguments);
+            const h = hs[k]; h.taken = true;
+            const go = h.sendNow ? Promise.resolve() : new Promise((r) => { h.send = r; });
+            return go.then(() => f.call(window, u, o)).then((res) => { h.status = res.status; return new Promise((r) => { h.deliver = () => r(res); }); }); }; })();""")
         cdp = ctx.new_cdp_session(page); cdp.send("WebAuthn.enable")
         auth = cdp.send("WebAuthn.addVirtualAuthenticator", {"options": {"protocol": "ctap2", "transport": "internal", "hasResidentKey": True, "hasUserVerification": True, "isUserVerified": True, "automaticPresenceSimulation": True}})["authenticatorId"]
         page.goto(BASE, wait_until="networkidle"); time.sleep(1)
@@ -60,7 +135,9 @@ try:
             page.fill("input[placeholder='Enter username']", user); page.fill("input[placeholder='Enter password']", pw); page.press("input[placeholder='Enter password']", "Enter")
         who = lambda: ev("() => { const d = Alpine.$data(document.body); return d.isAuthenticated ? d.currentUser.username : null; }")
         def logout():
-            ev("() => { Alpine.$data(document.body).logout(); }"); page.wait_for_timeout(800)
+            # logout() is async (POST /api/auth/logout, then the form reset and onUserChanged): wait for it to finish, not a fixed time
+            ev("() => { window.__dkwLogoutDone = false; Alpine.$data(document.body).logout().finally(() => { window.__dkwLogoutDone = true; }); }")
+            wait_or_explain(page, None, "signing out", timeout=20000, function="() => window.__dkwLogoutDone === true && !Alpine.$data(document.body).isAuthenticated"); page.wait_for_timeout(300)
 
         print("registration")
         check("the sign-in page offers a passkey button", page.locator("[data-testid=passkey-login]").is_visible())
@@ -129,7 +206,9 @@ try:
         check("with the right password it is removed", page.locator("[data-testid=passkey-row]").count() == 0)
         print("passkey policy (administrator)")
         ev("() => Alpine.$data(document.body).mfa.open = false"); logout()
-        ui_login("admin", "adminpassword123"); page.wait_for_function("() => Alpine.$data(document.body).isAuthenticated", timeout=10000); page.wait_for_timeout(800)
+        check("right after signing out the Sign In button is usable (it stayed disabled until the previous user's data had loaded, so Enter did nothing)",
+              ev("() => !document.querySelector(\"input[placeholder='Enter password']\").form.querySelector('[type=submit]').disabled && !Alpine.$data(document.body).loginForm.loading"))
+        ui_login("admin", "adminpassword123"); wait_or_explain(page, None, "the administrator signing in after alice signed out", function="() => Alpine.$data(document.body).isAuthenticated"); page.wait_for_timeout(800)
         # wait for the policy load itself: it overwrites the form when it answers, and after a sign-in the page is busy loading its data
         with page.expect_response(lambda r: r.url.endswith("/api/webauthn/policy") and r.request.method == "GET", timeout=20000):
             ev("() => { const d = Alpine.$data(document.body); d.showIamModal = true; d.iamTab = 'mfa'; d.loadMfaPolicy(); }")
@@ -180,8 +259,54 @@ try:
         pg2.screenshot(path="/tmp/passkey_only_dialog.png")
         check("no JS errors on the invited user's side", not [e for e in errors2 if "dialog" not in e], errors2)
         ctx2.close()
+        print("a load of the previous session answering after the next sign-in")
+        # the CI failure "Failed to load workspace tree" (run #75): a tree load started at alice's sign-in is answered only after the
+        # next user signed in. Its answer belongs to alice's session and must be dropped, whatever it is.
+        ws = lambda: ev("() => { const d = Alpine.$data(document.body); return { home: d.userHomePath, alice: !!d.workspaceExpandedDirs['Users/alice'], tree: (d.workspaceTree || []).length }; }")
+        def admin_after_held_alice_load(send_before_logout):
+            ev("() => { Alpine.$data(document.body).showIamModal = false; }"); logout()
+            ev("() => { window.__dkwHoldTree = {}; }")
+            ui_login("alice", "alicepassword1"); page.wait_for_function("() => Alpine.$data(document.body).isAuthenticated && window.__dkwHoldTree.send", timeout=20000)
+            if send_before_logout: ev("() => window.__dkwHoldTree.send()"); page.wait_for_function("() => window.__dkwHoldTree.deliver", timeout=20000)
+            logout()
+            if not send_before_logout: ev("() => window.__dkwHoldTree.send()"); page.wait_for_function("() => window.__dkwHoldTree.deliver", timeout=20000)
+            ui_login("admin", "adminpassword123")
+            page.wait_for_function("() => { const d = Alpine.$data(document.body); return d.isAuthenticated && d.currentUser.username === 'admin' && d.userHomePath === 'Users/admin' && (d.workspaceTree || []).length > 0; }", timeout=30000)
+            before = len(errors); ev("() => window.__dkwHoldTree.deliver()"); page.wait_for_timeout(1500)
+            return ev("() => window.__dkwHoldTree.status"), [e for e in errors[before:] if "dialog" not in e], ws()
+        status, new_errs, state = admin_after_held_alice_load(send_before_logout=False)
+        check("alice's tree request sent after her sign-out gets the 401, and answered after admin signed in it is dropped without an error",
+              status == 401 and not new_errs and state["home"] == "Users/admin", (status, new_errs, state))
+        status, new_errs, state = admin_after_held_alice_load(send_before_logout=True)
+        check("alice's tree answered (200) only after admin signed in does not replace admin's workspace with alice's",
+              status == 200 and not new_errs and state["home"] == "Users/admin" and not state["alice"], (status, new_errs, state))
+        print("a sign-out while the sign-in is still loading")
+        # the CI failure of run 46166376198: alice's onUserChanged was still running when the sign-out started; it then sent the
+        # tree request (with the NEW authEpoch), the server had already revoked the session (401) while isAuthenticated was
+        # still true (the logout answer had not arrived), and the 401 was reported as an error.
+        ev("() => { Alpine.$data(document.body).showIamModal = false; }"); logout()
+        ev("() => { window.__dkwHolds = { '/api/notebooks/access': {} }; }")
+        ui_login("alice", "alicepassword1")
+        page.wait_for_function("() => Alpine.$data(document.body).isAuthenticated && window.__dkwHolds['/api/notebooks/access'].send", timeout=20000)
+        before = len(errors); trees = sum(1 for t in TIMELINE if "sent GET /api/workspace/tree" in t)
+        tree_before = ev("() => JSON.stringify(Alpine.$data(document.body).workspaceTree || [])")
+        ev("() => { window.__dkwHolds['/api/auth/logout'] = { sendNow: true }; Alpine.$data(document.body).logout(); }")
+        page.wait_for_function("() => window.__dkwHolds['/api/auth/logout'].deliver", timeout=20000)      # the session is revoked
+        ev("() => window.__dkwHolds['/api/notebooks/access'].send()")
+        page.wait_for_function("() => window.__dkwHolds['/api/notebooks/access'].deliver", timeout=20000)
+        ev("() => window.__dkwHolds['/api/notebooks/access'].deliver()"); page.wait_for_timeout(1500)   # alice's load resumes
+        ev("() => window.__dkwHolds['/api/auth/logout'].deliver()")
+        page.wait_for_function("() => !Alpine.$data(document.body).isAuthenticated", timeout=20000); page.wait_for_timeout(1000)
+        new_errs = [e for e in errors[before:] if "dialog" not in e]
+        sent = sum(1 for t in TIMELINE if "sent GET /api/workspace/tree" in t) - trees
+        check("a sign-in's loads stop once a sign-out has started: no error, and no load of the ended session is sent",
+              not new_errs and sent == 0 and ev("() => JSON.stringify(Alpine.$data(document.body).workspaceTree || [])") == tree_before, (new_errs, sent))
+        ev("() => { window.__dkwHolds = {}; }")
         errs = [e for e in errors if "dialog" not in e]
         check("no JS errors", not errs, errs)
+        if errs: print_error_windows()  # which sign-in/out, and which test step, a failing request belonged to
+        if os.environ.get("ARTIFACT_DIR"):
+            with open(os.path.join(os.environ["ARTIFACT_DIR"], "passkeys_timeline.txt"), "w") as f: f.write("\n".join(TIMELINE) + "\n")
         b.close()
 finally:
     if FAIL: print(sh("docker", "logs", "--tail", "25", "pkui").stderr[-1500:])

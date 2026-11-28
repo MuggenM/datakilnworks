@@ -16093,11 +16093,11 @@
                         <i class="ph ph-key"></i>
                       </button>
                       <button x-show="u.passwordless" @click="issueEnrollmentLink(u)" data-testid="user-enroll-link" class="px-2 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/60 dark:text-indigo-300 dark:border-indigo-800 rounded transition" title="Issue a new enrolment link (first sign-in, or recovery after every passkey was lost)"><i class="ph ph-link"></i></button>
-                      <button x-show="!u.passwordless && ['local','ldap'].includes(u.auth_source || 'local') && u.passkey_count >= 2 && u.id !== currentUser.id" @click="removeUserPassword(u)" data-testid="user-remove-password" class="px-2 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/60 dark:text-indigo-300 dark:border-indigo-800 rounded transition" title="Remove the password: the account signs in with passkeys only"><i class="ph ph-password"></i></button>
-                      <button x-show="u.id !== currentUser.id" @click="endUserSessions(u)" data-testid="user-end-sessions" class="px-2 py-1 bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 dark:bg-slate-900 dark:hover:bg-dbx-hover dark:text-slate-300 dark:border-dbx-border rounded transition text-[11px] font-medium" title="End every session of this account (they must sign in again)">
+                      <button x-show="!u.passwordless && ['local','ldap'].includes(u.auth_source || 'local') && u.passkey_count >= 2 && u.id !== currentUser?.id" @click="removeUserPassword(u)" data-testid="user-remove-password" class="px-2 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/60 dark:text-indigo-300 dark:border-indigo-800 rounded transition" title="Remove the password: the account signs in with passkeys only"><i class="ph ph-password"></i></button>
+                      <button x-show="u.id !== currentUser?.id" @click="endUserSessions(u)" data-testid="user-end-sessions" class="px-2 py-1 bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 dark:bg-slate-900 dark:hover:bg-dbx-hover dark:text-slate-300 dark:border-dbx-border rounded transition text-[11px] font-medium" title="End every session of this account (they must sign in again)">
                         <i class="ph ph-sign-out"></i>
                       </button>
-                      <button x-show="u.mfa_enabled && u.id !== currentUser.id" @click="resetUserMfa(u)" class="px-2 py-1 bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 dark:bg-sky-950/60 dark:hover:bg-sky-900 dark:text-sky-300 dark:border-sky-800 rounded transition text-[11px] font-medium" title="Turn off two-factor authentication and remove passkeys (lost device)">
+                      <button x-show="u.mfa_enabled && u.id !== currentUser?.id" @click="resetUserMfa(u)" class="px-2 py-1 bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 dark:bg-sky-950/60 dark:hover:bg-sky-900 dark:text-sky-300 dark:border-sky-800 rounded transition text-[11px] font-medium" title="Turn off two-factor authentication and remove passkeys (lost device)">
                         <i class="ph ph-shield-slash"></i>
                       </button>
                       <button x-show="u.username !== 'admin'" @click="toggleUserActive(u)" class="px-2 py-1 rounded transition text-[11px] font-medium border"
@@ -18878,6 +18878,9 @@
         // RBAC & Authentication State
         currentUser: null,
         isAuthenticated: false,
+        // Bumped when a sign-out starts and on every sign-in (onUserChanged): a load compares it after its fetch and drops an answer
+        // that belongs to an earlier session (a 401 from the revoked session, or the previous user's data). Not shown in the UI.
+        authEpoch: 0,
         showLoginModal: false,
         loginForm: { username: '', password: '', error: null, loading: false, mfaToken: null, mfaCode: '', mfaMethods: [] },
         passkeyLoginAvailable: false,
@@ -20278,6 +20281,9 @@
           this.loginForm.mfaMethods = [];
           this.loginForm.mfaCode = '';
           this.loginForm.error = null;
+          // the sign-in is complete here: the callers' finally runs only after onUserChanged() has loaded every view's data, and until then
+          // a sign-out reopened the dialog with Sign In disabled (and loginWithPasskey refusing), so clear it now
+          this.loginForm.loading = false;
           this.showToast(`Logged in as ${this.currentUser.full_name || this.currentUser.username} (${this.currentUser.role.toUpperCase()})`, 'success');
           if (this.currentUser.must_change_password) { this.openChangePassword(true); return; }   // the server refuses everything else until then; data loads after the change
           if (this.mfaEnrollmentRequired()) { this.openMfa(true); return; }                      // same for a required second factor whose deadline has passed
@@ -21028,6 +21034,7 @@
             window.location.href = '/api/auth/saml/logout';
             return;
           }
+          this.authEpoch++;   // from here on every answer to a request of this session is stale (the POST revokes it)
           try {
             await fetch('/api/auth/logout', { method: 'POST' });
           } catch (e) {}
@@ -21059,7 +21066,12 @@
         },
 
         async onUserChanged() {
+          const epoch = ++this.authEpoch;   // loads started for the previous session drop their answers
           if (this.isAuthenticated) await this.refreshNotebookAccess();
+          // A sign-out (or the next sign-in) while this call was waiting: its own onUserChanged loads what is needed now. Going on
+          // would start this session's loads AFTER it ended (run 46166376198: the tree request went out with the new epoch and
+          // got the gate's 401 while isAuthenticated was still true, the intermittent "Failed to load workspace tree").
+          if (epoch !== this.authEpoch) return;
           const username = this.currentUser?.username || 'admin';
           console.log(`[MultiUser] Scoping studio state to user: ${username}`);
 
@@ -21099,6 +21111,7 @@
           if (typeof this.fetchSavedQueries === 'function') tasks.push(this.fetchSavedQueries());
 
           await Promise.allSettled(tasks);
+          if (epoch !== this.authEpoch) return;   // the session changed meanwhile (see above)
           await this.loadCoreData();
         },
 
@@ -23205,9 +23218,15 @@
         // ==================== WORKSPACE BROWSER METHODS ====================
         async fetchWorkspaceTree(preserveSelection = true) {
           try {
+            const epoch = this.authEpoch;
             const res = await fetch('/api/workspace/tree');
-            if (!res.ok) throw new Error('Failed to load workspace tree');
+            // started for an earlier session (the user signed out, or another one signed in meanwhile): neither its 401 nor its
+            // tree belongs to the current session, drop it (onUserChanged loads the tree for the new one)
+            if (epoch !== this.authEpoch) return;
+            if (res.status === 401 && !this.isAuthenticated) return;
+            if (!res.ok) throw new Error('Failed to load workspace tree (HTTP ' + res.status + ')');
             const data = await res.json();
+            if (epoch !== this.authEpoch) return;
             this.workspaceTree = data.tree || [];
             this.userHomePath = data.user_home || ('Users/' + (this.currentUser?.username || 'admin'));
 
@@ -23307,10 +23326,13 @@
           if (!this.isAuthenticated) { this.workspaceFileDetail = null; return; }
           this.workspaceFileLoading = true;
           try {
+            const epoch = this.authEpoch;
             const res = await fetch(`/api/workspace/file?path=${encodeURIComponent(relPath)}`);
+            if (epoch !== this.authEpoch) return;   // answer for an earlier session (see fetchWorkspaceTree)
             if (res.status === 401) { this.workspaceFileDetail = null; return; }
             if (!res.ok) throw new Error('Failed to fetch file details');
             const data = await res.json();
+            if (epoch !== this.authEpoch) return;
             this.workspaceFileDetail = data;
             if (this.workspaceFileDetail?.cells) {
               this.initNotebookCells(this.workspaceFileDetail.cells);
@@ -30101,17 +30123,21 @@
         async uploadVolumeFile(event) {
           const file = event.target.files?.[0];
           if (!file || !this.selectedVolume) return;
-          const formData = new FormData();
-          formData.append('file', file);
+          const url = `/api/volumes/${this.selectedVolume.catalog}/${this.selectedVolume.schema}/${this.selectedVolume.name}/upload`;
+          const send = (overwrite) => {
+            const formData = new FormData();
+            formData.append('file', file);
+            if (overwrite) formData.append('overwrite', 'true');
+            return fetch(url, { method: 'POST', body: formData });
+          };
           this.isUploadingVolumeFile = true;
           try {
-            const res = await fetch(`/api/volumes/${this.selectedVolume.catalog}/${this.selectedVolume.schema}/${this.selectedVolume.name}/upload`, {
-              method: 'POST',
-              body: formData
-            });
-            const data = await res.json();
+            let res = await send(false);
+            // an existing name is refused (409) unless the user confirms replacing it
+            if (res.status === 409 && confirm(`'${file.name}' already exists in this volume. Replace it?`)) res = await send(true);
+            const data = await res.json().catch(() => ({}));
             if (res.ok) {
-              this.showToast(`Uploaded '${file.name}' to volume.`, 'success');
+              this.showToast(`${data.replaced ? 'Replaced' : 'Uploaded'} '${file.name}' in the volume.`, 'success');
               await this.fetchVolumeFiles(this.selectedVolume);
               await this.fetchVolumes();
             } else {

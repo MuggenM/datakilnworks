@@ -1,8 +1,16 @@
 {
- "_comment": "tests run inside the built image (ci/run_test.sh); ui = scratch/verify_<name>.py (Playwright, starts its own throwaway containers). Keep out: tests that need real services or a running studio.",
+ "_comment": "tests run inside the built image (ci/run_test.sh); ui = scratch/verify_<name>.py (Playwright, starts its own throwaway containers). \"services\" = profiles of ci/services the test runs against (ci/run_test.sh CI_SERVICES). Keep out: tests that need a running studio. \"host\": true = runs on the runner itself with /usr/bin/python3 (it starts its own containers), not in the image.",
  "tests": [
   {
    "name": "autoloader",
+   "extras": ""
+  },
+  {
+   "name": "autoloader_links",
+   "extras": ""
+  },
+  {
+   "name": "ci_services_wiring",
    "extras": ""
   },
   {
@@ -11,6 +19,10 @@
   },
   {
    "name": "change_password",
+   "extras": ""
+  },
+  {
+   "name": "compute_reachability",
    "extras": ""
   },
   {
@@ -27,7 +39,8 @@
   },
   {
    "name": "delta_sharing",
-   "extras": "delta-sharing"
+   "extras": "delta-sharing",
+   "services": "s3"
   },
   {
    "name": "governance_groups",
@@ -76,6 +89,16 @@
   {
    "name": "group_sync",
    "extras": ""
+  },
+  {
+   "name": "group_sync_ldap",
+   "extras": "",
+   "services": "ldap"
+  },
+  {
+   "name": "ldap_auth",
+   "extras": "",
+   "services": "ldap"
   },
   {
    "name": "init",
@@ -142,6 +165,10 @@
    "extras": ""
   },
   {
+   "name": "volume_routes",
+   "extras": ""
+  },
+  {
    "name": "warm_start",
    "extras": ""
   },
@@ -204,6 +231,81 @@
   {
    "name": "llm_off_loop",
    "extras": ""
+  },
+  {
+   "name": "autoloader_azure",
+   "extras": "",
+   "services": "azure"
+  },
+  {
+   "name": "autoloader_gcs",
+   "extras": "",
+   "services": "s3"
+  },
+  {
+   "name": "autoloader_preview",
+   "extras": "",
+   "services": "s3"
+  },
+  {
+   "name": "autoloader_target",
+   "extras": "",
+   "services": "s3"
+  },
+  {
+   "name": "connections",
+   "extras": "",
+   "services": "sftp"
+  },
+  {
+   "name": "git_forges",
+   "extras": "",
+   "services": "git"
+  },
+  {
+   "name": "git_pr_mode",
+   "extras": "",
+   "services": "git"
+  },
+  {
+   "name": "git_review",
+   "extras": "",
+   "services": "git"
+  },
+  {
+   "name": "git_sync",
+   "extras": "",
+   "services": "git"
+  },
+  {
+   "name": "stream_ops",
+   "extras": "",
+   "services": "kafka"
+  },
+  {
+   "name": "streaming",
+   "extras": "",
+   "services": "kafka"
+  },
+  {
+   "name": "oidc_keycloak",
+   "extras": "",
+   "services": "idp"
+  },
+  {
+   "name": "onelake_emulator",
+   "extras": "",
+   "services": "fabric"
+  },
+  {
+   "name": "notifications_delivery",
+   "extras": "",
+   "services": "mail"
+  },
+  {
+   "name": "ldap_tls",
+   "extras": "",
+   "host": true
   }
  ],
  "ui": [
@@ -233,6 +335,27 @@
   },
   {
    "name": "csp_ui"
+  },
+  {
+   "name": "saml_keycloak",
+   "services": "idp",
+   "publish": "keycloak:8180:8080"
+  },
+  {
+   "name": "git_sync_ui",
+   "services": "git"
+  },
+  {
+   "name": "git_pr_ui",
+   "services": "git"
+  },
+  {
+   "name": "notebook_git_ui",
+   "services": "git"
+  },
+  {
+   "name": "group_sync_ui",
+   "services": "ldap"
   }
  ]
 }

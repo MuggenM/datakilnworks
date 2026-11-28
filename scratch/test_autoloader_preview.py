@@ -8,6 +8,7 @@ MinIO. Container names must not use underscores: botocore's endpoint validation 
 import io, json, os, shutil, sys, tempfile, time
 TMP = tempfile.mkdtemp(prefix="alpv_"); os.environ["WAREHOUSE_DIR"] = TMP
 sys.path.insert(0, "/workspace")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import _services  # noqa: E402
 import pyarrow as pa, pyarrow.parquet as pq
 from web import autoloader_preview as pv, autoloader, mounts
 FAIL = []
@@ -56,7 +57,7 @@ check("a path outside the volumes / warehouse is refused", "Invalid volume path"
 write(".metadata/storage_mounts.json", json.dumps([{"config": {"secret": "TOPSECRET"}}])); write(".metadata/x.csv", csv(2))
 e = err(pv.preview, os.path.join(TMP, ".metadata"), "*"); check("a hidden folder (.metadata holds credentials) can never be previewed", e and "Hidden folders" in e, e)
 e = err(pv.preview, os.path.join(TMP, "landing", "..", ".metadata"), "*"); check("...also not through .. or a symlink", e is not None and "TOPSECRET" not in e)
-os.symlink(os.path.join(TMP, ".metadata"), os.path.join(TMP, "landing", "link")); e = err(pv.preview, os.path.join(TMP, "landing", "link"), "*"); check("a symlink into a hidden folder is refused", e and "Hidden" in e, e)
+os.symlink(os.path.join(TMP, ".metadata"), os.path.join(TMP, "landing", "link")); e = err(pv.preview, os.path.join(TMP, "landing", "link"), "*"); check("a symlink into a hidden folder is refused", e and ("Hidden" in e or "symbolic links are not followed" in e) and "TOPSECRET" not in e, e)
 check("an empty path and a mount on a local path are refused", "Enter the source path" in (err(pv.preview, "  ") or "") and "only applies to s3://" in (err(pv.preview, D, "*", "m1") or ""))
 try: autoloader._validate_source(os.path.join(TMP, ".metadata"), 0, None); ok = False
 except ValueError as ex: ok = "Hidden" in str(ex)
@@ -66,9 +67,9 @@ r = pv.preview(os.path.join(TMP, "many"), "*.csv"); check("a huge folder is scan
 check("the listing is capped", len(pv.preview(D, "*")["files"]) <= pv.LISTED_FILES)
 check("no pipeline, checkpoint or table exists after all of this", not os.path.exists(missing) and not os.path.exists(os.path.join(TMP, ".metadata", "autoloader.db")))
 
-EP = os.environ.get("S3_ENDPOINT")
-if not EP:
-    print("no S3_ENDPOINT: skipping the S3 section")
+EP = os.environ.get("S3_ENDPOINT", "")
+if not _services.require_or_skip("S3 (Garage) for the s3:// section", *_services.host_port(EP, 3900)):
+    pass                                  # the helper printed why (under REQUIRE_SERVICES=1 it fails instead)
 else:
     print("s3:// (Garage)")
     AK = os.environ.get("S3_ACCESS_KEY", "minioadmin"); SK = os.environ.get("S3_SECRET_KEY", "minioadmin")  # defaults kept for an old MinIO-based run
