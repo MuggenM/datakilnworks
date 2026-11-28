@@ -232,6 +232,13 @@ try:
     check("the first successful build publishes", portal_store.get_dataset(d2["id"])["state"] == "published")
     ev = [a["event"] for a in portal_store.audit_rows(dataset=d2["id"])]
     check("build_ok then published are audited", "build_ok" in ev and ev.index("published") > ev.index("build_ok"), ev)
+    check("the copy is ok right after its first build (setting its own tags does not make it stale)",
+          portal_build.copy_state(portal_store.get_dataset(d2["id"])) == "ok", portal_build.copy_state(portal_store.get_dataset(d2["id"])))
+    tags.set_tag(catalog="portal", schema_name="supplier_acme", table_name="another_copy", column_name="c", tag_key="pii",
+                 tag_value="email", actor="portal-build", source="propagated")
+    check("another copy's tags (portal catalog) leave this copy ok", portal_build.copy_state(portal_store.get_dataset(d2["id"])) == "ok")
+    tags.drop_object("portal", "supplier_acme", "another_copy", actor="portal-build")
+    check("...and so does dropping them", portal_build.copy_state(portal_store.get_dataset(d2["id"])) == "ok")
     v_before = __import__("web.governance.store", fromlist=["x"]).get_version()
     portal_build.run_task(d2["id"], conn())
     check("a rebuild with the same tags does not bump the governance version", __import__("web.governance.store", fromlist=["x"]).get_version() == v_before)

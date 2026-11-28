@@ -506,7 +506,8 @@ def issue_enrollment(user_id: str, actor: str) -> Dict[str, Any]:
 
 
 def enrollment_user(token: str) -> Dict[str, Any]:
-    """The account an unused, unexpired enrolment token belongs to (it must still be an active passkey-only account), else WebAuthnError."""
+    """The account an unused, unexpired enrolment token belongs to (it must still be an active passkey-only account, and a supplier
+    account must not be past its expiry), else WebAuthnError."""
     c = _conn()
     try:
         r = c.execute("SELECT user_id, expires, used_at FROM webauthn_enrollments WHERE id = ?", (_hash_token(token),)).fetchone()
@@ -515,9 +516,11 @@ def enrollment_user(token: str) -> Dict[str, Any]:
     bad = WebAuthnError("This link is not valid any more (used, expired or replaced). Ask an administrator for a new one.")
     if not r or r["used_at"] or r["expires"] < _now():
         raise bad
-    from web.auth import get_user_by_id
+    from web.auth import account_expired, get_user_by_id
     u = get_user_by_id(r["user_id"])
     if not u or not u.get("passwordless") or u.get("is_active", 1) != 1 or u.get("deleted_at") or (u.get("auth_source") or "local") not in ("local", "ldap"):
+        raise bad
+    if account_expired(u):                                  # a supplier past expires_at: renew first (an unused link then works again)
         raise bad
     return u
 

@@ -209,8 +209,13 @@ try:
     t = pq.read_table(io.BytesIO(r.content)) if r.status_code == 200 else None
     check("Parquet is untouched", t is not None and t.column("note").to_pylist() == ["=1+1", "+cmd", "-2", "@SUM(A1)", "\tlead", "\rret"], t and t.column("note").to_pylist())
     check("an unknown format is 400", J.get(f"/portal/api/apps/{appA['id']}/widgets/w_tab/export?format=json").status_code == 400)
+    xurl = f"/portal/api/apps/{appA['id']}/widgets/w_tab/export?format=csv"
+    check("a cross-site export (a link on another site) is 403", J.get(xurl, headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403)
+    check("...and so is one from a sibling subdomain", J.get(xurl, headers={"Sec-Fetch-Site": "same-site"}).status_code == 403)
+    check("...and one with a foreign Referer and no Fetch Metadata", J.get(xurl, headers={"Referer": "https://evil.example/x"}).status_code == 403)
+    check("a same-origin download (the portal's own button) passes", J.get(xurl, headers={"Sec-Fetch-Site": "same-origin"}).status_code == 200)
     ex = [a for a in portal_store.audit_rows(audience=acme["id"]) if a["event"] == "export"]
-    check("each download is audited with dataset, format and row count", len(ex) == 3 and ex[0]["dataset"] == d_orders["id"] and ex[0]["detail"].get("format") == "csv"
+    check("each download is audited with dataset, format and row count (refused cross-site ones never)", len(ex) == 4 and ex[0]["dataset"] == d_orders["id"] and ex[0]["detail"].get("format") == "csv"
           and ex[0]["detail"].get("rows") == 6, ex[:1])
     portal_apps.EXPORT_LIMITER.reset()
     codes = [J.get(f"/portal/api/apps/{appA['id']}/widgets/w_tab/export?format=parquet").status_code for _ in range(21)]
