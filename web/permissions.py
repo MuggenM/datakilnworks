@@ -129,8 +129,9 @@ def can_user_access_catalog(user: Dict[str, Any], catalog_id: str, action: str =
     if role == "admin":
         return True
 
-    # Primary warehouse catalog is public
-    if catalog_id == "warehouse":
+    # Primary warehouse catalog is public -- to internal working roles only. A supplier account (`external`, and the synthetic
+    # audience principal that builds their copies) and a `release_approver` read only what they were explicitly granted.
+    if catalog_id == "warehouse" and role in ("power_user", "user"):
         return True
 
     # Owner always has full access

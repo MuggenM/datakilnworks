@@ -59,6 +59,20 @@ docker compose exec datakilnworks-studio python scratch/test_sql_native_inferenc
   password: `local` (default) or an external provider (`ldap`, and later `oidc`/`saml`). `web/auth.py::upsert_external_user`
   is the only way to create/update a non-local account — it writes a random, never-checked password hash, so that account
   can only ever authenticate through its provider's own module.
+- **Roles and surfaces** (`auth.ROLES` = admin, power_user, user, `release_approver`, `external`; `auth.INTERNAL_ROLES` = all but
+  external): `external` is a supplier's account for the supplier portal (`proposals/supplier-portal.md`), `release_approver` a member
+  of the approver team who reviews portal releases. `auth.session_user(token, surface="studio")` refuses an `external` account, and
+  `surface="portal"` refuses every other one, so every existing caller (the gates, `get_current_user`) is closed to suppliers
+  untouched. A switch to or from `external` is refused (`update_user`), and the studio's `POST /api/users` and
+  `/api/users/passkey-only` refuse that role (suppliers come only from a portal invitation). The default `warehouse` catalog is
+  implicitly open to admin, power_user and user only (`permissions.can_user_access_catalog`): an audience and an approver read what
+  they were granted. An auth.db from before these roles is migrated by `auth._migrate_role_check` (SQLite cannot alter a CHECK: the
+  `users` table is rebuilt from its own stored DDL inside a savepoint, indexes recreated, integrity-checked). Test:
+  `scratch/test_portal_roles.py`.
+- **Shared HTTP security** (`web/http_security.py`): the network-policy, CSRF, IP-allowlist and security-header (CSP) middlewares,
+  registered by `install(app, surface, cookie_name=...)` after an app's own gates (the studio's `_api_auth_gate`,
+  `_must_change_password_gate`, `_mfa_policy_gate`, `_volume_upload_size_gate` stay in app.py; `app._cookie_secure`,
+  `app.csrf_verdict` etc. are aliases). `csp.policy_for(path, nonce, surface)`: the portal gets `script-src 'self'` only.
 - `web/ldap_auth.py` is that module for LDAP: real service-account bind, user search (filter-escaped), bind-as-user for the
   password check, group-to-role mapping, and `sync_user`/`sync_all` to re-resolve role/active status against the directory
   later (not just at login). `/api/auth/login` in `app.py` routes to it only when there is no local account yet or the

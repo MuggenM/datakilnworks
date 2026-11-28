@@ -77,6 +77,50 @@ def _init_admin_from_env() -> "tuple[str, str, str]":
     return username, pw_hash, display_name or "Administrator"
 
 
+# Every role an account can have. `external` = a supplier's account: it signs in to the supplier portal (web/portal.py) only, and the
+# studio refuses its sessions (session_user's surface). `release_approver` = a member of the approver team who reviews portal
+# releases in the studio and reaches nothing else there (the approver gate in app.py). Switching an account to or from `external`
+# is refused: an internal account with grants must never become an outside one, nor the reverse.
+ROLES = ("admin", "power_user", "user", "release_approver", "external")
+INTERNAL_ROLES = tuple(r for r in ROLES if r != "external")
+SURFACES = ("studio", "portal")
+_ROLE_CHECK = "CHECK(role IN (" + ", ".join(f"'{r}'" for r in ROLES) + "))"
+
+
+def _migrate_role_check(conn) -> None:
+    """An auth.db made before the portal roles existed has CHECK(role IN ('admin', 'power_user', 'user')) on users. SQLite cannot
+    alter a CHECK, so the table is rebuilt from its own stored DDL with only that list replaced (every column, as later ALTERs left
+    it), the rows copied, the table's indexes recreated, inside one savepoint, and checked with PRAGMA integrity_check."""
+    import re as _re
+    ddl = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='users'").fetchone()[0]
+    if "'external'" in ddl:
+        return
+    new_ddl, n = _re.subn(r"CHECK\s*\(\s*role\s+IN\s*\([^)]*\)\s*\)", _ROLE_CHECK, ddl, count=1)
+    if n != 1:
+        raise RuntimeError("auth.db: the users table has no recognisable role CHECK; refusing to rebuild it")
+    new_ddl = _re.sub(r"^\s*CREATE TABLE\s+(IF NOT EXISTS\s+)?\"?users\"?", "CREATE TABLE users_new", new_ddl, count=1)
+    indexes = [r[0] for r in conn.execute("SELECT sql FROM sqlite_master WHERE type='index' AND tbl_name='users' AND sql IS NOT NULL")]
+    before = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+    conn.execute("SAVEPOINT dkw_role_check")
+    try:
+        conn.execute(new_ddl)
+        conn.execute("INSERT INTO users_new SELECT * FROM users")
+        conn.execute("DROP TABLE users")
+        conn.execute("ALTER TABLE users_new RENAME TO users")
+        for sql in indexes:
+            conn.execute(sql)
+        ok = conn.execute("PRAGMA integrity_check").fetchone()[0]
+        after = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+        if ok != "ok" or after != before:
+            raise RuntimeError(f"auth.db: role CHECK migration failed its check ({ok}, {before} -> {after} rows)")
+    except Exception:
+        conn.execute("ROLLBACK TO dkw_role_check")
+        conn.execute("RELEASE dkw_role_check")
+        raise
+    conn.execute("RELEASE dkw_role_check")
+    logger.info(f"auth.db: users.role now admits {', '.join(ROLES)} ({before} accounts kept)")
+
+
 def init_auth_db():
     """Initializes auth.db tables and seeds default users if empty."""
     os.makedirs(METADATA_DIR, exist_ok=True)
@@ -89,7 +133,7 @@ def init_auth_db():
                 username TEXT UNIQUE NOT NULL,
                 password_hash TEXT NOT NULL,
                 display_name TEXT NOT NULL,
-                role TEXT NOT NULL CHECK(role IN ('admin', 'power_user', 'user')),
+                role TEXT NOT NULL CHECK(role IN ('admin', 'power_user', 'user', 'release_approver', 'external')),
                 is_active INTEGER NOT NULL DEFAULT 1,
                 created_at TEXT NOT NULL,
                 last_login_at TEXT
@@ -148,6 +192,7 @@ def init_auth_db():
             # they successfully change it themselves (see reset_user_password).
             if "must_change_password" not in existing:
                 conn.execute("ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0")
+            _migrate_role_check(conn)              # after every ALTER above: the rebuild copies the table as they left it
 
             conn.execute("""
             CREATE TABLE IF NOT EXISTS catalog_permissions (
@@ -284,11 +329,15 @@ def decode_access_token(token: str) -> Optional[Dict[str, Any]]:
         return None
 
 
-def session_user(token: Optional[str]) -> Optional[Dict[str, Any]]:
+def session_user(token: Optional[str], surface: str = "studio") -> Optional[Dict[str, Any]]:
     """The live user behind a session token, or None. The ONE check every caller uses (get_current_user and the gate middlewares
     in app.py): valid signature and expiry, not a single-purpose token, a live server-side session (web/sessions.py) that belongs to
     the token's subject, an active and not deleted account, and not issued before the account's last password change. A token
-    without a `sid` (minted before server-side sessions existed) is refused: signing in again issues one."""
+    without a `sid` (minted before server-side sessions existed) is refused: signing in again issues one.
+    `surface`: the studio (default) never accepts an `external` account, the supplier portal accepts nothing else, so each process
+    only ever serves its own kind of account and every existing caller is closed to suppliers without being touched."""
+    if surface not in SURFACES:
+        raise ValueError(f"unknown surface {surface!r}")
     if not token:
         return None
     payload = decode_access_token(token)
@@ -302,6 +351,8 @@ def session_user(token: Optional[str]) -> Optional[Dict[str, Any]]:
         return None
     changed = user.get("password_changed_at")
     if changed and int(payload.get("iat", 0)) < int(changed):
+        return None
+    if (user.get("role") == "external") != (surface == "portal"):
         return None
     return user
 
@@ -414,8 +465,8 @@ def create_user(username: str, password: str, display_name: str, role: str = "us
     clean_username = username.strip().lower()
     if not clean_username:
         raise ValueError("Username cannot be empty")
-    if role not in ('admin', 'power_user', 'user'):
-        raise ValueError(f"Invalid role '{role}'. Allowed roles: admin, power_user, user")
+    if role not in ROLES:
+        raise ValueError(f"Invalid role '{role}'. Allowed roles: {', '.join(ROLES)}")
     if len(password) < 4:
         raise ValueError("Password must be at least 4 characters long")
 
@@ -462,8 +513,10 @@ def update_user(user_id: str, display_name: Optional[str] = None, role: Optional
             fields.append("display_name = ?")
             params.append(display_name.strip())
         if role is not None:
-            if role not in ('admin', 'power_user', 'user'):
+            if role not in ROLES:
                 raise ValueError(f"Invalid role '{role}'")
+            if role != existing["role"] and "external" in (role, existing["role"]):
+                raise ValueError("An account cannot be switched to or from the external (supplier) role.")
             fields.append("role = ?")
             params.append(role)
         if is_active is not None:
@@ -493,8 +546,8 @@ def create_passwordless_user(username: str, display_name: str, role: str = "user
     clean_username = username.strip().lower()
     if not clean_username or not all(ch.isalnum() or ch in "._-@" for ch in clean_username):
         raise ValueError("A username has letters, digits and . _ - @ only.")
-    if role not in ("admin", "power_user", "user"):
-        raise ValueError(f"Invalid role '{role}'. Allowed roles: admin, power_user, user")
+    if role not in ROLES:
+        raise ValueError(f"Invalid role '{role}'. Allowed roles: {', '.join(ROLES)}")
     conn = get_db_connection()
     try:
         if conn.execute("SELECT id FROM users WHERE username = ?", (clean_username,)).fetchone():

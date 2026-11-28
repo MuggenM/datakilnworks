@@ -201,6 +201,10 @@
    "extras": ""
   },
   {
+   "name": "portal_roles",
+   "extras": ""
+  },
+  {
    "name": "kernel_isolation",
    "extras": ""
   },

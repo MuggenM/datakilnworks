@@ -971,6 +971,8 @@ async def create_passkey_only_user(payload: PasskeyOnlyUserPayload, current_user
     from web.auth import create_passwordless_user
     if not webauthn_auth.available():
         raise HTTPException(status_code=400, detail="Passkeys are not available on this server (the webauthn package is not installed).")
+    if payload.role == "external":
+        raise HTTPException(status_code=400, detail="Supplier (external) accounts are created by inviting them to a portal audience.")
     try:
         u = await asyncio.to_thread(create_passwordless_user, payload.username, payload.display_name or "", payload.role)
         enr = await asyncio.to_thread(webauthn_auth.issue_enrollment, u["id"], current_user["username"])
@@ -1883,6 +1885,8 @@ async def create_user_endpoint(
     payload: UserCreateRequest,
     current_user: Dict[str, Any] = Depends(require_role(["admin"]))
 ):
+    if payload.role == "external":
+        raise HTTPException(status_code=400, detail="Supplier (external) accounts are created by inviting them to a portal audience.")
     try:
         name = payload.display_name or payload.full_name or payload.username
         new_u = create_user(
