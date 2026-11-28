@@ -5,20 +5,17 @@ mapping, group sync and replay. Keycloak = profile `idp` (realm dkw, users alice
 client urn:dkw:keycloak-test with ACS http://localhost:8117/api/auth/saml/acs), published on 127.0.0.1:8180 for the browser:
     CI_SERVICES_PUBLISH=keycloak:8180:8080 ci/services/up.sh idp
     set -a; . ci/services/out/idp.env; set +a; /usr/bin/python3 scratch/verify_saml_keycloak.py; ci/services/down.sh
-The script starts its own throwaway studio `kcui` on the stack's network (dkwci_default, no DNS search domain) with
-127.0.0.1:8117 published, and removes it at the end. The studio fetches the descriptor as `keycloak:8080` on that network;
+The script starts its own throwaway studio `kcui` on the stack's network (scratch/_ui_studio.py: dkwci_default, no DNS
+search domain, 127.0.0.1:8117 published) and removes it at the end. The studio fetches the descriptor as `keycloak:8080` on that network;
 the browser goes to Keycloak's login page at localhost:8180 (KC_HOSTNAME)."""
-import json, os, subprocess, sys, time
+import json, os, sys, time
 import _ui_slow
 from playwright.sync_api import sync_playwright
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import _services  # noqa: E402
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BASE = "http://localhost:8117"; UI = "kcui"; NET = os.getenv("CI_SERVICES_NETWORK", "dkwci_default")
+import _services, _ui_studio  # noqa: E402
+BASE = _ui_studio.BASE
 DESC = os.getenv("KC_DESCRIPTOR", "http://keycloak:8080/realms/dkw/protocol/saml/descriptor")     # as the STUDIO sees it
 KC_BROWSER = os.getenv("KC_BROWSER_URL", "http://localhost:8180")                                  # as the browser sees it
-IMAGE = os.getenv("CI_IMAGE", "localspark-lakehouse-notebook")
-HASH = "pbkdf2_sha256$100000$d08ef6c2826b1edc9dc90b321eea092d$e5fe10db63818165f3fef39c3d8bfb37a2ad54a29c96b4de42ca5605f964d73d"
 if not _services.require_or_skip("Keycloak (published for the browser)", *_services.host_port(KC_BROWSER, 8180)):
     sys.exit(0)
 KC_HOSTPORT = KC_BROWSER.split("://", 1)[1].rstrip("/")
@@ -26,23 +23,10 @@ FAIL = []
 def check(n, c, d=""):
     print(f"  [{'PASS' if c else 'FAIL'}] {n}" + (f" -> {str(d)[:300]}" if d and not c else ""))
     if not c: FAIL.append(n)
-def sh(*a): return subprocess.run(a, capture_output=True, text=True)
 
-sh("docker", "rm", "-f", UI)
-r = sh("docker", "run", "-d", "--name", UI, "--network", NET, "--dns-search", ".", "-p", "127.0.0.1:8117:8891",
-       "-v", f"{ROOT}/web:/workspace/web", "-v", f"{ROOT}/docs:/workspace/docs", "-w", "/workspace",
-       "-e", "WAREHOUSE_DIR=/workspace/warehouse", "-e", "INIT_ADMIN_USERNAME=admin", "-e", f"INIT_ADMIN_PASSWORD_HASH={HASH}",
-       IMAGE, "python", "-m", "uvicorn", "web.app:app", "--host", "0.0.0.0", "--port", "8891", "--no-proxy-headers")
-if r.returncode != 0:
-    sys.exit(f"could not start the studio: {r.stderr[-500:]}")
-ready = False
-for _ in range(90):
-    if sh("curl", "-sf", "-o", "/dev/null", f"{BASE}/healthz").returncode == 0:
-        ready = True; break
-    time.sleep(1)
-if ready:
-    sh("docker", "exec", UI, "python", "-c", "import sqlite3; c = sqlite3.connect('/workspace/warehouse/.metadata/auth.db'); c.execute('UPDATE users SET must_change_password = 0'); c.commit()")
-check("the throwaway studio started", ready, sh("docker", "logs", "--tail", "30", UI).stderr[-1500:])
+ST = _ui_studio.Studio("kcui")
+ready = ST.start()
+check("the throwaway studio started", ready, "" if ready else ST.logs())
 try:
   if ready:
     with sync_playwright() as p:
@@ -115,6 +99,6 @@ try:
         check("no page errors", not errs, errs)
         b.close()
 finally:
-    if FAIL: print(sh("docker", "logs", "--tail", "40", UI).stderr[-2500:])
-    sh("docker", "rm", "-f", UI)
+    if FAIL: print(ST.logs())
+    ST.stop()
 print("FAILED: " + ", ".join(FAIL) if FAIL else "ALL PASS"); sys.exit(1 if FAIL else 0)

@@ -65,12 +65,14 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       tests: ${{ steps.p.outputs.tests }}
+      host: ${{ steps.p.outputs.host }}
       ui: ${{ steps.p.outputs.ui }}
     steps:
       - uses: actions/checkout@v7
       - id: p
         run: |
-          echo "tests=$(jq -c '.tests' ci/plan.json)" >> "$GITHUB_OUTPUT"
+          echo "tests=$(jq -c '[.tests[] | select(.host != true)]' ci/plan.json)" >> "$GITHUB_OUTPUT"
+          echo "host=$(jq -c '[.tests[] | select(.host == true)]' ci/plan.json)" >> "$GITHUB_OUTPUT"
           echo "ui=$(jq -c '.ui' ci/plan.json)" >> "$GITHUB_OUTPUT"
 
   tests:
@@ -109,6 +111,32 @@ jobs:
       - name: Stop the backend services
         if: always() && matrix.test.services
         run: ci/services/down.sh
+
+  host:
+    name: host test_${{ matrix.test.name }}
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        test: ${{ fromJson(needs.plan.outputs.host) }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v3
+      - name: Build the studio image (layers cached)
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          tags: ${{ env.IMAGE }}:latest
+          cache-from: type=gha,scope=image
+          cache-to: type=gha,scope=image,mode=max
+      - name: Run the test on the runner (it starts and removes its own containers)
+        run: /usr/bin/python3 "scratch/test_${{ matrix.test.name }}.py" 2>&1 | tee /tmp/out.txt
+      - name: Show why it failed
+        if: failure()
+        run: python3 ci/annotate.py /tmp/out.txt "host test_${{ matrix.test.name }}"
 
   ui:
     name: browser ${{ matrix.ui.name }}

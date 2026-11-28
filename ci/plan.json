@@ -1,5 +1,5 @@
 {
- "_comment": "tests run inside the built image (ci/run_test.sh); ui = scratch/verify_<name>.py (Playwright, starts its own throwaway containers). \"services\" = profiles of ci/services the test runs against (ci/run_test.sh CI_SERVICES). Keep out: tests that need a running studio.",
+ "_comment": "tests run inside the built image (ci/run_test.sh); ui = scratch/verify_<name>.py (Playwright, starts its own throwaway containers). \"services\" = profiles of ci/services the test runs against (ci/run_test.sh CI_SERVICES). Keep out: tests that need a running studio. \"host\": true = runs on the runner itself with /usr/bin/python3 (it starts its own containers), not in the image.",
  "tests": [
   {
    "name": "autoloader",
@@ -301,6 +301,11 @@
    "name": "notifications_delivery",
    "extras": "",
    "services": "mail"
+  },
+  {
+   "name": "ldap_tls",
+   "extras": "",
+   "host": true
   }
  ],
  "ui": [
@@ -335,6 +340,22 @@
    "name": "saml_keycloak",
    "services": "idp",
    "publish": "keycloak:8180:8080"
+  },
+  {
+   "name": "git_sync_ui",
+   "services": "git"
+  },
+  {
+   "name": "git_pr_ui",
+   "services": "git"
+  },
+  {
+   "name": "notebook_git_ui",
+   "services": "git"
+  },
+  {
+   "name": "group_sync_ui",
+   "services": "ldap"
   }
  ]
 }

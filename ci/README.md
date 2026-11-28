@@ -5,8 +5,9 @@
 | Job | What it checks | Locally |
 | --- | --- | --- |
 | **Static checks** | Python compiles; every place that runs SQL is governed (`scratch/test_governance_coverage.py`); `shellcheck` on `ci/*.sh` and `ci/services/` scripts; both Compose files are valid (default and `proxy` profile); `helm lint` and `helm template` (default values, the smoke-test values, ingress + network policy); the rendered manifests validate against Kubernetes 1.30 schemas (kubeconform) | `python scratch/test_governance_coverage.py`, `docker compose config -q`, `helm lint deploy/helm/datakilnworks --set-string secrets.initAdminPasswordHash=x` |
-| **test_\*** (one job each) | A self-contained test script in the **freshly built image** (`scratch/test_<name>.py`), in a throwaway container with a throwaway warehouse | `docker build -t localspark-lakehouse-notebook . && ci/run_test.sh <name>` (add `CI_MOUNT_SOURCES=1` to use your working tree instead of the image's copy) |
+| **test_\*** (one job each) | A test script in the **freshly built image** (`scratch/test_<name>.py`), in a throwaway container with a throwaway warehouse; an entry with `"services"` runs on the services stack below (`CI_SERVICES`) | `docker build -t localspark-lakehouse-notebook . && ci/run_test.sh <name>` (add `CI_MOUNT_SOURCES=1` to use your working tree instead of the image's copy) |
 | **browser \<name\>** | A Playwright script that starts its own throwaway studio (and MinIO / Traefik where needed) and drives the UI with Chromium | `pip install playwright && playwright install chromium && python scratch/verify_<name>.py` |
+| **host test_\<name\>** | A test entry with `"host": true` (`test_ldap_tls`): runs on the runner with `/usr/bin/python3`, starts and removes its own containers | `/usr/bin/python3 scratch/test_<name>.py` |
 | **kind** | The Helm chart on a real Kubernetes cluster, see below | `ci/kind-smoke.sh` |
 | **Supply chain** (own workflow, `supply-chain.yml`; also weekly with a cache-less rebuild) | Known vulnerabilities in the built image: Python packages with pip-audit, OS and other packages with Trivy (HIGH/CRITICAL that have a fix). Fails on anything not listed, with a reason, in `ci/pip-audit-ignore.txt` / `ci/trivyignore`. Dependabot (`.github/dependabot.yml`) proposes the updates weekly | `ci/pip_audit.sh`, `ci/trivy_scan.sh` (env `IMAGE`, `DOCKER_NETWORK`, `DOCKER_SOCKET_PATH` for rootless Docker) |
 
@@ -34,6 +35,16 @@ bash ci/services/test_services_harness.sh   # tests the stack itself
 - Every service and every test container on the stack runs with **no DNS search domain** (`dns_search: .`,
   `--dns-search .`): Docker copies the host's, and where that domain resolves unknown names (this dev machine's does, to
   an outside host), curl tried `lldap.<domain>` first and connected there instead of to the stack's lldap.
+- **Browser scripts on the stack** (`ui` entries with `"services"`): the job starts the profiles (with `"publish"` if
+  given), loads their env files and sets `REQUIRE_SERVICES=1`; the script starts its own studio on `dkwci_default`
+  through `scratch/_ui_studio.py` (127.0.0.1:8117) and checks a service from INSIDE it (`Studio.require`: the host cannot
+  resolve the stack's names). Locally: `ci/services/up.sh git; set -a; . ci/services/out/git.env; set +a;
+  /usr/bin/python3 scratch/verify_git_sync_ui.py; ci/services/down.sh`.
+- **Start times** (`up.sh` prints them: `dkwci up: <profiles> (<n> s)`), measured on the dev machine with the images
+  cached: ldap 5 s, git 9 s, kafka 5 s, azure 4 s, s3 4 s, sftp 4 s, idp 19 s (Keycloak), fabric 12 s, mail 3 s. On
+  GitHub's runners add the image pulls; the default limit `CI_SERVICES_TIMEOUT` is 180 s per wait.
+- **Dependabot** watches the stack's images (`docker-compose` ecosystem, `/ci/services`, one grouped weekly PR against
+  `development`); its PR runs every service test, so merge it only when green.
 - `CI_SERVICES_PUBLISH="keycloak:8180:8080" ci/services/up.sh idp` publishes a port for a browser on the host: on 127.0.0.1
   only (the entry format leaves no room for a bind address), the only published port of the stack; a `ui` entry of
   `ci/plan.json` names it in `"publish"`, and the browser job loads the services' env files and sets `REQUIRE_SERVICES=1`.

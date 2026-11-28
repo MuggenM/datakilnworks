@@ -68,6 +68,11 @@ empty = (f"import sys; sys.path.insert(0, {HERE!r}); import _services; "
 e = subprocess.run([sys.executable, "-c", empty], capture_output=True, text=True, env={**os.environ, "REQUIRE_SERVICES": ""})
 check("an unset host is a skip without any connection attempt (never a default name that may reach someone's own server)",
       e.returncode == 0 and "returned False" in e.stdout and "not set" in e.stdout, e.stdout + e.stderr)
+check("a probe replaces the local connect: True = reachable", _services.require_or_skip("p", "gitea", 3000, probe=lambda h, p, t: True) is True)
+pr = subprocess.run([sys.executable, "-c", f"import sys; sys.path.insert(0, {HERE!r}); import _services; "
+                     "print('returned', _services.require_or_skip('p', 'gitea', 3000, probe=lambda h, p, t: False))"],
+                    capture_output=True, text=True, env={**os.environ, "REQUIRE_SERVICES": "1"})
+check("...and a failing probe is a failure under REQUIRE_SERVICES=1", pr.returncode == 1 and "[FAIL] p not reachable at gitea:3000" in pr.stdout, pr.stdout + pr.stderr)
 check("host_port: host:port", _services.host_port("redpanda:9092", 1) == ("redpanda", 9092))
 check("host_port: a bare host gets the default port", _services.host_port("azurite", 10000) == ("azurite", 10000))
 check("host_port: a URL", _services.host_port("http://redpanda:8081", 1) == ("redpanda", 8081) and _services.host_port("https://x", 1) == ("x", 443))

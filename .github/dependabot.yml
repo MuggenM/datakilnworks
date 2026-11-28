@@ -67,3 +67,12 @@ updates:
     target-branch: development
     schedule:
       interval: weekly
+
+  - package-ecosystem: docker-compose     # the images of the test services stack (ci/services/docker-compose.yml): a bump runs
+    directory: "/ci/services"             # every service test in CI on its PR; merge only when green, like the pip PRs
+    target-branch: development
+    schedule:
+      interval: weekly
+    groups:
+      ci-services:
+        patterns: ["*"]

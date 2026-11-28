@@ -12,7 +12,7 @@ BEFORE the bind (it used to bind first, sending the password in cleartext).
 import os, subprocess, sys, tempfile, textwrap, time
 
 HERE = os.path.dirname(os.path.abspath(__file__)); REPO = os.path.dirname(HERE)
-IMAGE = os.getenv("CI_IMAGE", "localspark-lakehouse-notebook"); LLDAP = os.getenv("LLDAP_IMAGE", "nitnelave/lldap:latest")
+IMAGE = os.getenv("CI_IMAGE", "localspark-lakehouse-notebook"); LLDAP = os.getenv("LLDAP_IMAGE", "lldap/lldap:v0.6.2-alpine")   # the services stack's pinned lldap
 NET, SRV = "ldtls_net", "ldtls_lldap"
 work = tempfile.mkdtemp(prefix="ldtls_"); os.chmod(work, 0o755)
 

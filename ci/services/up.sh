@@ -8,6 +8,7 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 [ $# -gt 0 ] || { echo "usage: ci/services/up.sh <profile>..." >&2; exit 2; }
 timeout="${CI_SERVICES_TIMEOUT:-180}"
+started=$SECONDS
 files=(-f "$here/docker-compose.yml")
 [ -n "${CI_SERVICES_EXTRA_COMPOSE:-}" ] && files+=(-f "$CI_SERVICES_EXTRA_COMPOSE")
 profiles=(); for p in "$@"; do profiles+=(--profile "$p"); done
@@ -58,4 +59,4 @@ for s in "${seeds[@]}"; do
   [ "$st" -eq 0 ] || fail "could not wait for seed $s: $code"
   [ "$code" = 0 ] || fail "seed $s exited with $code ($(docker inspect -f '{{.State.Status}} {{.State.Error}}' "$cid" 2>&1))"
 done
-echo "dkwci up: $*"
+echo "dkwci up: $* ($((SECONDS - started)) s)"
