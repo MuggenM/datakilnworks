@@ -88,7 +88,8 @@ def submit(dataset_id: str, actor: Dict[str, Any]) -> Dict[str, Any]:
     if result.error:
         raise ValueError(f"The dry build failed, so there is nothing to review: {result.error}")
     _transition(dataset_id, ("draft",), {"state": "pending_review", "pending_profile": json.dumps(result.profile),
-                                         "pending_hash": result.profile_hash, "submitted_by": actor.get("username"), "submitted_at": int(time.time())})
+                                         "pending_hash": result.profile_hash, "submitted_by": actor.get("username"), "submitted_at": int(time.time()),
+                                         "reminded_at": None})
     portal_store.audit(actor, "submitted", audience=d["audience_group_id"], dataset=dataset_id, profile_hash=result.profile_hash)
     _notify("submitted", dataset_id, actor)
     return _get(dataset_id)
@@ -169,13 +170,10 @@ def needs_reapproval(dataset: Dict[str, Any], result) -> None:
 
 
 def _notify(event: str, dataset_id: str, actor: Any) -> None:
-    """Signpost notification to the approver team / preparer (web/portal_notify.py, once it exists). Never changes a state."""
+    """Signpost notification to the approver team / preparer (web/portal_notify.py), on its own thread. Never changes a state."""
     try:
         from web import portal_notify
-    except ImportError:
-        return
-    try:
-        portal_notify.notify(event, _get(dataset_id), actor)
+        portal_notify.notify_async(event, dataset_id, actor)
     except Exception as exc:
         logger.warning(f"portal notification {event} for {dataset_id} failed: {exc}")
 

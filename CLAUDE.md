@@ -149,6 +149,15 @@ docker compose exec datakilnworks-studio python scratch/test_sql_native_inferenc
   / reject with a reason); state `portal` / `rel`, every load through `portalJson` (drops answers of an earlier session via
   `authEpoch`), every value `x-text`. A `release_approver` gets only the Releases nav (`approver-nav`) and `onUserChanged` opens
   that view and loads nothing else. `verify_csp_ui.py` visits both views.
+  **Notifications** (`web/portal_notify.py`): one channel per approver team (`portal_channels`; admin `GET/PUT /api/portal/channel`):
+  `email` (team mailbox via the SMTP settings), `slack` (a slack_integration webhook id), `teams` / `webhook` (a webhook_alerts id;
+  Teams in the existing MessageCard format). `signpost()` = exactly event, release, audience, preparer, link
+  (`STUDIO_PUBLIC_URL/?portal_review=<id>`): never a column name, data, SQL, profile hash or GDPR reference (third-party services).
+  approved/rejected go to the preparer's own address (SCIM email or an address-like username) on an email channel, otherwise to the
+  team; withdrawn to the team (+ preparer on email). Each delivery audited `notification_sent` / `notification_failed` with the
+  error class only; never changes a state; the release flow sends on its own thread (`notify_async`). Reminders:
+  `send_reminders()` from `portal_watch_tick`, once a day per release pending longer than `PORTAL_REMINDER_DAYS` (3), tracked in
+  `reminded_at` (cleared on submit). Test: `scratch/test_portal_notifications.py` (the three send functions recorded).
 - `web/ldap_auth.py` is that module for LDAP: real service-account bind, user search (filter-escaped), bind-as-user for the
   password check, group-to-role mapping, and `sync_user`/`sync_all` to re-resolve role/active status against the directory
   later (not just at login). `/api/auth/login` in `app.py` routes to it only when there is no local account yet or the

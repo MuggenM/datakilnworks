@@ -66,6 +66,8 @@ def init_portal_db() -> None:
                 submitted_by TEXT, submitted_at INTEGER, decided_by TEXT, decided_at INTEGER, gdpr_ref TEXT,
                 approved_profile TEXT, approved_hash TEXT, pending_profile TEXT, pending_hash TEXT,
                 created_by TEXT, created_at INTEGER NOT NULL, updated_at INTEGER, UNIQUE(audience_group_id, name))""")
+            if "reminded_at" not in {r[1] for r in c.execute("PRAGMA table_info(portal_datasets)")}:   # last review reminder (web/portal_notify.py)
+                c.execute("ALTER TABLE portal_datasets ADD COLUMN reminded_at INTEGER")
             c.execute("""CREATE TABLE IF NOT EXISTS portal_builds (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, dataset_id TEXT NOT NULL, started_at INTEGER NOT NULL, finished_at INTEGER,
                 status TEXT NOT NULL, rows INTEGER, delta_version INTEGER, gov_version INTEGER, state_hash TEXT, source_hash TEXT,

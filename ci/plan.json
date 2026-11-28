@@ -221,6 +221,10 @@
    "extras": ""
   },
   {
+   "name": "portal_notifications",
+   "extras": ""
+  },
+  {
    "name": "kernel_isolation",
    "extras": ""
   },

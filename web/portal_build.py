@@ -374,6 +374,11 @@ def portal_watch_tick() -> List[str]:
     last attempt was made under exactly these rules and failed or was blocked (a failing rebuild is not retried every tick).
     Returns the dataset ids it started."""
     from web import workflow
+    try:
+        from web import portal_notify
+        portal_notify.send_reminders()                      # releases pending longer than PORTAL_REMINDER_DAYS: once a day
+    except Exception as exc:
+        logger.warning(f"portal review reminders failed: {exc}")
     started = []
     for ds in portal_store.list_datasets():
         if ds["state"] not in ("approved", "published"):

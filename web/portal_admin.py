@@ -382,3 +382,23 @@ async def update_dataset_endpoint(dataset_id: str, payload: DatasetPayload, curr
 async def delete_audience_endpoint(gid: str, current_user: Dict[str, Any] = Depends(_admin)):
     await asyncio.to_thread(_call, delete_audience, gid, current_user)
     return {"success": True}
+
+
+# ---------------------------------------------------------------- the approver team's notification channel
+
+class ChannelPayload(BaseModel):
+    kind: str
+    target: str
+    enabled: bool = True
+
+
+@router.get("/api/portal/channel")
+async def get_channel_endpoint(current_user: Dict[str, Any] = Depends(_admin)):
+    from web import portal_notify
+    return {"channel": await asyncio.to_thread(portal_notify.get_channel)}
+
+
+@router.put("/api/portal/channel")
+async def set_channel_endpoint(payload: ChannelPayload, current_user: Dict[str, Any] = Depends(_admin)):
+    from web import portal_notify
+    return {"channel": await asyncio.to_thread(_call, portal_notify.set_channel, payload.kind, payload.target, payload.enabled, current_user)}
