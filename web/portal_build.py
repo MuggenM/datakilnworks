@@ -278,10 +278,14 @@ def run_task(dataset_id: str, conn) -> Dict[str, Any]:
         portal_store.audit("system", "build_failed", audience=aud, dataset=dataset_id, outcome="failed", detail={"error": result.error[:300]})
         return {"status": "failed", "error": result.error}
     if result.profile_hash != ds.get("approved_hash"):
+        # Drift: a new column type, a tag added, a mask gone, ... The approval does not cover this: nothing is published, the previous
+        # copy stays blocked (the state is no longer published) and the approver team sees the difference.
         _record(dataset_id, started, "blocked", result, error="profile drift", source=source_hash(ds))
         portal_store.audit("system", "build_blocked", audience=aud, dataset=dataset_id, profile_hash=result.profile_hash, outcome="blocked",
                            detail={"reason": "the profile differs from the approved one"})
-        return {"status": "blocked", "reason": "The data profile differs from the approved one."}
+        from web import portal_release
+        portal_release.needs_reapproval(ds, result)
+        return {"status": "blocked", "reason": "The data profile differs from the approved one; it waits for re-approval."}
     try:
         version = write_copy(ds, result)
     except Exception as exc:

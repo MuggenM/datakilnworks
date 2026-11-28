@@ -269,11 +269,72 @@ async def renew_endpoint(user_id: str, current_user: Dict[str, Any] = Depends(_a
 
 # ---------------------------------------------------------------- the approver team's review (filled in by the release flow)
 
+def _release_call(fn, *args):
+    from web import portal_release
+    try:
+        return fn(*args)
+    except portal_release.ReleaseForbidden as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except portal_release.ReleaseConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+async def _team_only(user: Dict[str, Any]) -> None:
+    if not await asyncio.to_thread(in_approver_team, user):
+        raise HTTPException(status_code=403, detail="Only members of the approver team review releases.")
+
+
+class GdprPayload(BaseModel):
+    gdpr_ref: str = ""
+
+
+class ReasonPayload(BaseModel):
+    reason: str = ""
+
+
 @router.get("/api/portal/review")
 async def review_list_endpoint(current_user: Dict[str, Any] = Depends(auth.get_current_user)):
-    if not await asyncio.to_thread(in_approver_team, current_user):
-        raise HTTPException(status_code=403, detail="Only members of the approver team review releases.")
-    return {"releases": []}
+    from web import portal_release
+    await _team_only(current_user)
+    return {"releases": await asyncio.to_thread(portal_release.review_list)}
+
+
+@router.get("/api/portal/review/{dataset_id}")
+async def review_detail_endpoint(dataset_id: str, current_user: Dict[str, Any] = Depends(auth.get_current_user)):
+    from web import portal_release
+    await _team_only(current_user)
+    return await asyncio.to_thread(_release_call, portal_release.review_detail, dataset_id)
+
+
+@router.post("/api/portal/review/{dataset_id}/approve")
+async def approve_endpoint(dataset_id: str, payload: GdprPayload, current_user: Dict[str, Any] = Depends(auth.get_current_user)):
+    from web import portal_release
+    return {"dataset": await asyncio.to_thread(_release_call, portal_release.approve, dataset_id, current_user, payload.gdpr_ref)}
+
+
+@router.post("/api/portal/review/{dataset_id}/reject")
+async def reject_endpoint(dataset_id: str, payload: ReasonPayload, current_user: Dict[str, Any] = Depends(auth.get_current_user)):
+    from web import portal_release
+    return {"dataset": await asyncio.to_thread(_release_call, portal_release.reject, dataset_id, current_user, payload.reason)}
+
+
+@router.post("/api/portal/datasets/{dataset_id}/submit")
+async def submit_endpoint(dataset_id: str, current_user: Dict[str, Any] = Depends(_admin)):
+    from web import portal_release
+    return {"dataset": await asyncio.to_thread(_release_call, portal_release.submit, dataset_id, current_user)}
+
+
+@router.post("/api/portal/datasets/{dataset_id}/withdraw")
+async def withdraw_endpoint(dataset_id: str, payload: ReasonPayload, current_user: Dict[str, Any] = Depends(auth.get_current_user)):
+    """Admins and members of the approver team (portal_release.withdraw checks)."""
+    from web import portal_release
+    if current_user.get("role") not in ("admin", "release_approver") and not await asyncio.to_thread(in_approver_team, current_user):
+        raise HTTPException(status_code=403, detail="Only administrators and the approver team withdraw releases.")
+    return {"dataset": await asyncio.to_thread(_release_call, portal_release.withdraw, dataset_id, current_user, payload.reason)}
 
 
 # ---------------------------------------------------------------- datasets (admins prepare them)

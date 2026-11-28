@@ -133,6 +133,16 @@ docker compose exec datakilnworks-studio python scratch/test_sql_native_inferenc
   and not again for the same rules after a failed or blocked attempt. `drop_copy` deletes the copy's files and tags (audited with
   the reason). `DELETE /api/portal/audiences/{gid}` (`portal_admin.delete_audience`) withdraws and drops every copy, removes the
   managed jobs, deactivates the members (sessions revoked, accounts kept), deletes the group and its schema.
+  **Release flow** (`web/portal_release.py`): `submit` (admin; draft -> pending_review) freezes a dry build's profile + hash;
+  `approve(gdpr_ref)` / `reject(reason)` by a member of the approver team AT DECISION TIME, never the preparer (`submitted_by`),
+  GDPR reference 1-200 chars; every transition is one conditional `UPDATE ... WHERE state IN (...)` (rowcount 0 =
+  `ReleaseConflict`, 409: of two simultaneous decisions one wins); approving moves pending -> approved, syncs the managed job and
+  starts the build (first good build = published). A build whose profile hash differs from the approved one writes nothing and
+  calls `needs_reapproval` (pending profile = the new one, audited with `profile_diff`: column_added/removed, type_changed,
+  tag_added/removed, mask_added/removed, filter_changed, setting_changed; rows never count); a rejected re-approval drops the copy.
+  `withdraw(reason)` (admin or team; `_APPROVER_PATTERNS` lets a `release_approver` reach that one POST) drops the copy and the job.
+  Routes: admin `POST /api/portal/datasets/{id}/submit`; team `GET /api/portal/review[/{id}]` (profile + diff),
+  `POST /api/portal/review/{id}/approve|reject`; `POST /api/portal/datasets/{id}/withdraw`. Test: `scratch/test_portal_releases.py`.
 - `web/ldap_auth.py` is that module for LDAP: real service-account bind, user search (filter-escaped), bind-as-user for the
   password check, group-to-role mapping, and `sync_user`/`sync_all` to re-resolve role/active status against the directory
   later (not just at login). `/api/auth/login` in `app.py` routes to it only when there is no local account yet or the

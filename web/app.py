@@ -327,8 +327,13 @@ _APPROVER_ALLOWED = ("/api/auth/me", "/api/auth/logout", "/api/auth/sessions", "
                      "/api/portal/reports", "/api/portal/reports/")
 
 
+_APPROVER_PATTERNS = (re.compile(r"/api/portal/datasets/[^/]+/withdraw"),)      # POST: a team member withdraws a release
+
+
 def approver_may(method: str, path: str) -> bool:
     if is_public_api(method, path):
+        return True
+    if method == "POST" and any(rx.fullmatch(path) for rx in _APPROVER_PATTERNS):
         return True
     return any(path == p or (p.endswith("/") and path.startswith(p)) for p in _APPROVER_ALLOWED)
 

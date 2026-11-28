@@ -217,6 +217,10 @@
    "extras": ""
   },
   {
+   "name": "portal_releases",
+   "extras": ""
+  },
+  {
    "name": "kernel_isolation",
    "extras": ""
   },
