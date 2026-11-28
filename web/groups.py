@@ -479,6 +479,11 @@ def grant(resource_type: str, resource_id: str, principal: str, permission: str,
     if permission not in ladder:
         raise GroupError(f"The permission for a {resource_type.replace('_', ' ')} must be one of {', '.join(ladder)}.")
     kind, pid = _parse_principal(principal)
+    from web import portal_store
+    try:
+        portal_store.check_portal_grant(resource_type, resource_id, f"{kind}:{pid}", permission)
+    except ValueError as exc:
+        raise GroupError(str(exc))
     c = _conn()
     try:
         if kind == "group":

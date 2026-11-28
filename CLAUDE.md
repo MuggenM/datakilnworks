@@ -101,6 +101,17 @@ docker compose exec datakilnworks-studio python scratch/test_sql_native_inferenc
   kept. `_approver_gate` in app.py: a `release_approver` session reaches only `_APPROVER_ALLOWED` (me, logout, sessions, webauthn,
   mfa, change-password, `/api/portal/review*`, `/api/portal/reports*`) and the public list; 403 elsewhere; `onUserChanged` loads
   nothing for it. Review routes also check membership of the approver team (`portal_admin.in_approver_team`).
+  **Portal store and catalog** (`web/portal_store.py`, `portal.db` in `.metadata`): `portal_audiences` (each audience's FIXED
+  schema slug, from its name at creation), `portal_datasets` (definition + release state; any edit = `draft`), `portal_builds`,
+  `portal_audit` (append-only: SQLite triggers abort UPDATE/DELETE; `audit()` also mirrors `PORTAL_<EVENT>` into
+  `governance_audit`). `validate_dataset`: one read-only SELECT (sqlglot), no `*` / `t.*`, output names = the explicit `columns`,
+  not from `portal.*`, row cap 1..1,000,000 (default 100,000), 5-field cron (default `0 6 * * *`). The `portal` catalog
+  (`ensure_portal_catalog`, an init step) is read-only and lives in `$WAREHOUSE_DIR/.portal`, root-only like `.metadata`
+  (`harden_permissions` never opens it), so kernels cannot touch a copy. Nobody writes it through SQL or a catalog permission:
+  `can_user_access_catalog("portal", WRITE)` is False even for admins, `can_user_manage_catalog("portal")` False,
+  `grant_catalog_permission("portal")` refused, `enforce_sql_permissions` refuses any non-query statement naming it (before the
+  admin shortcut); `groups.grant` calls `portal_store.check_portal_grant`: only an audience's own group, only SELECT, only on its
+  own schema. Creating an audience creates `portal.<slug>` and that grant. Test: `scratch/test_portal_datasets.py`.
 - `web/ldap_auth.py` is that module for LDAP: real service-account bind, user search (filter-escaped), bind-as-user for the
   password check, group-to-role mapping, and `sync_user`/`sync_all` to re-resolve role/active status against the directory
   later (not just at login). `/api/auth/login` in `app.py` routes to it only when there is no local account yet or the

@@ -213,6 +213,10 @@
    "extras": ""
   },
   {
+   "name": "portal_datasets",
+   "extras": ""
+  },
+  {
    "name": "kernel_isolation",
    "extras": ""
   },

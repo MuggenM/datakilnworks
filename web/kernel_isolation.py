@@ -174,6 +174,10 @@ def harden_permissions(warehouse_dir: Optional[str] = None) -> Dict[str, int]:
     os.makedirs(meta, exist_ok=True)
     os.chmod(meta, 0o700)
     locked = {os.path.realpath(meta)} | _lock_secrets_dirs()      # never opened to the data group, even when configured inside the warehouse
+    portal_dir = os.path.join(wd, ".portal")                       # the supplier portal's released copies (web/portal_store.py): root-only
+    if os.path.isdir(portal_dir) and not os.path.islink(portal_dir):
+        os.chmod(portal_dir, 0o700)
+        locked.add(os.path.realpath(portal_dir))
     changed = 0
     seen = 0
     for root, dirs, files in os.walk(wd):

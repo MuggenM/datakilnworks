@@ -55,8 +55,9 @@ def enroll_url(token: str) -> str:
     return f"{public_url()}/?enroll={token}"
 
 
-def _audit(actor: str, action: str, target: str, detail: Dict[str, Any]) -> None:
-    groups._audit(actor, action, target, detail)
+def _audit(actor: Any, event: str, subject: str, detail: Dict[str, Any], audience: Optional[str] = None) -> None:
+    from web import portal_store
+    portal_store.audit(actor, event, audience=audience, detail=detail or None, subject=subject)
 
 
 def _call(fn, *args, **kw):
@@ -80,19 +81,32 @@ def _audience(gid: str) -> Dict[str, Any]:
 # ---------------------------------------------------------------- audiences
 
 def create_audience(name: str, description: str, actor: str) -> Dict[str, Any]:
+    """The audience group, its fixed schema `portal.<slug>` (a folder in the portal catalog) and the group's SELECT on that schema."""
+    from web import portal_store, warehouses
+    portal_store.init_portal_db()
+    portal_store.ensure_portal_catalog()
+    if portal_store.audience_by_slug(portal_store.slug_for_name(name)):
+        raise ValueError(f"An audience with the schema name '{portal_store.slug_for_name(name)}' already exists; choose another name.")
     g = groups.create_group(name, description, actor)
     try:
-        return groups.set_kind(g["id"], "audience", actor)
+        g = groups.set_kind(g["id"], "audience", actor)
+        slug = portal_store.register_audience(g["id"], name)
+        warehouses.create_catalog_schema(portal_store.CATALOG_ID, slug)
+        groups.grant("schema", f"{portal_store.CATALOG_ID}.{slug}", f"group:{g['id']}", "SELECT", actor)
     except Exception:
+        portal_store.forget_audience(g["id"])
         groups.delete_group(g["id"], actor)
         raise
+    _audit(actor, "audience_created", f"group:{g['name']}", {"name": g["name"], "schema": slug}, audience=g["id"])
+    return {**g, "slug": slug}
 
 
 def list_audiences() -> list:
+    from web import portal_store
     out = []
     for g in groups.list_groups():
         if g.get("kind") == "audience":
-            out.append({**g, "members": [{k: m[k] for k in ("id", "username", "display_name", "is_active")} for m in groups.list_members(g["id"])]})
+            out.append({**g, "slug": portal_store.audience_slug(g["id"]), "members": [{k: m[k] for k in ("id", "username", "display_name", "is_active")} for m in groups.list_members(g["id"])]})
     return out
 
 
@@ -108,7 +122,7 @@ def invite(gid: str, username: str, display_name: str, actor: str) -> Dict[str, 
     except Exception:
         auth.delete_user(u["id"])
         raise
-    _audit(actor, "PORTAL_ACCOUNT_INVITE", f"user:{u['username']}", {"audience": gid})
+    _audit(actor, "account_invited", f"user:{u['username']}", {"user": u["username"]}, audience=gid)
     u = auth.get_user_by_id(u["id"])
     return {"user": u, "enroll_url": enroll_url(enr["token"]), "expires_at": enr.get("expires_at")}
 
@@ -122,7 +136,7 @@ def new_link(user_id: str, actor: str) -> Dict[str, Any]:
     if u.get("role") != "external":
         raise ValueError("Enrolment links for the portal are only for supplier accounts.")
     enr = webauthn_auth.issue_enrollment(u["id"], actor)
-    _audit(actor, "PORTAL_ACCOUNT_LINK", f"user:{u['username']}", {})
+    _audit(actor, "account_link_issued", f"user:{u['username']}", {"user": u["username"]}, audience=groups.audience_of(u))
     return {"enroll_url": enroll_url(enr["token"]), "expires_at": enr.get("expires_at")}
 
 
@@ -134,7 +148,7 @@ def renew(user_id: str, actor: str) -> int:
     if u.get("role") != "external":
         raise ValueError("Only supplier accounts expire and are renewed.")
     exp = _set_expiry(user_id)
-    _audit(actor, "PORTAL_ACCOUNT_RENEW", f"user:{u['username']}", {"expires_at": exp})
+    _audit(actor, "account_renewed", f"user:{u['username']}", {"user": u["username"], "expires_at": exp}, audience=groups.audience_of(u))
     return exp
 
 
@@ -153,7 +167,7 @@ def portal_lifecycle_tick() -> list:
         if not _write("UPDATE users SET expiry_noted_at = ? WHERE id = ? AND expiry_noted_at IS NULL", (now, r["id"])):
             continue                                           # another process noted it first
         auth.revoke_user_sessions(r["id"], "account expired")
-        _audit("system", "PORTAL_ACCOUNT_EXPIRED", f"user:{r['username']}", {})
+        _audit("system", "account_expired", f"user:{r['username']}", {"user": r["username"]}, audience=groups.audience_of({"id": r["id"]}))
         done.append(r["username"])
     return done
 
@@ -230,3 +244,44 @@ async def review_list_endpoint(current_user: Dict[str, Any] = Depends(auth.get_c
     if not await asyncio.to_thread(in_approver_team, current_user):
         raise HTTPException(status_code=403, detail="Only members of the approver team review releases.")
     return {"releases": []}
+
+
+# ---------------------------------------------------------------- datasets (admins prepare them)
+
+class DatasetPayload(BaseModel):
+    name: Optional[str] = None
+    audience_group_id: Optional[str] = None
+    source_sql: Optional[str] = None
+    columns: Optional[list] = None
+    row_cap: Optional[int] = None
+    schedule: Optional[str] = None
+    downloadable: Optional[bool] = None
+
+
+@router.get("/api/portal/datasets")
+async def list_datasets_endpoint(audience: Optional[str] = None, current_user: Dict[str, Any] = Depends(_admin)):
+    from web import portal_store
+    return {"datasets": await asyncio.to_thread(portal_store.list_datasets, audience)}
+
+
+@router.post("/api/portal/datasets")
+async def create_dataset_endpoint(payload: DatasetPayload, current_user: Dict[str, Any] = Depends(_admin)):
+    from web import portal_store
+    raw = {k: v for k, v in payload.model_dump().items() if v is not None}
+    return {"dataset": await asyncio.to_thread(_call, portal_store.create_dataset, raw, current_user)}
+
+
+@router.get("/api/portal/datasets/{dataset_id}")
+async def get_dataset_endpoint(dataset_id: str, current_user: Dict[str, Any] = Depends(_admin)):
+    from web import portal_store
+    d = await asyncio.to_thread(portal_store.get_dataset, dataset_id)
+    if not d:
+        raise HTTPException(status_code=404, detail="Dataset not found.")
+    return {"dataset": d}
+
+
+@router.put("/api/portal/datasets/{dataset_id}")
+async def update_dataset_endpoint(dataset_id: str, payload: DatasetPayload, current_user: Dict[str, Any] = Depends(_admin)):
+    from web import portal_store
+    raw = {k: v for k, v in payload.model_dump().items() if v is not None and k != "audience_group_id"}
+    return {"dataset": await asyncio.to_thread(_call, portal_store.update_dataset, dataset_id, raw, current_user)}
