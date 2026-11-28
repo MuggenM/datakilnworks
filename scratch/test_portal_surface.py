@@ -54,9 +54,11 @@ try:
         else:
             got.add(("MOUNT", r.path))
     check("the portal mounts exactly PORTAL_ROUTES", got == set(portal_module.PORTAL_ROUTES), sorted(got ^ set(portal_module.PORTAL_ROUTES)))
-    check("PORTAL_ROUTES is the phase-1 list", set(portal_module.PORTAL_ROUTES) == {
+    check("PORTAL_ROUTES is the complete list of the design (sign-in, me, page, released apps)", set(portal_module.PORTAL_ROUTES) == {
         ("POST", "/portal/api/auth/passkey/options"), ("POST", "/portal/api/auth/passkey/login"), ("POST", "/portal/api/auth/enroll/options"),
         ("POST", "/portal/api/auth/enroll/verify"), ("POST", "/portal/api/auth/logout"), ("GET", "/portal/api/me"), ("GET", "/"),
+        ("GET", "/portal/api/apps"), ("GET", "/portal/api/apps/{app_id}"), ("POST", "/portal/api/apps/{app_id}/widgets/{widget_id}/query"),
+        ("GET", "/portal/api/apps/{app_id}/widgets/{widget_id}/export"),
         ("MOUNT", "/static/portal")}, sorted(portal_module.PORTAL_ROUTES))
     check("no OpenAPI, docs or redoc on the portal", portal.openapi_url is None and portal.docs_url is None and portal.redoc_url is None)
     check("the cookie name is the portal's own", portal_module.PORTAL_COOKIE == "dkw_portal_session" != auth.COOKIE_NAME)

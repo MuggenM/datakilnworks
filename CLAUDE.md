@@ -158,6 +158,21 @@ docker compose exec datakilnworks-studio python scratch/test_sql_native_inferenc
   error class only; never changes a state; the release flow sends on its own thread (`notify_async`). Reminders:
   `send_reminders()` from `portal_watch_tick`, once a day per release pending longer than `PORTAL_REMINDER_DAYS` (3), tracked in
   `reminded_at` (cleared on submit). Test: `scratch/test_portal_notifications.py` (the three send functions recorded).
+  **Released apps on the portal** (`web/portal_apps.py`; portal routes `GET /portal/api/apps[/{id}]`,
+  `POST .../widgets/{wid}/query` `{params}`, `GET .../widgets/{wid}/export?format=csv|xlsx|parquet&params=`; studio admin
+  `GET/PUT /api/portal/apps/{dashboard id}` `{audiences}`): a dashboard app with `portal: {"audiences": [...]}`. Widget SQL reads
+  datasets as `ds.<name>` (`rewrite_ds` -> `portal.<slug>.<name>`). `validate_portal_app` runs at release, on every studio save of
+  that app (`dashboard_apps._portal_rule`) AND at every portal query: kpi/table/bar/line/text only, one SELECT, every table a
+  `ds.` dataset of every audience or a CTE (none named `ds`), no table functions, no file functions, no time travel, select
+  parameters with fixed options only. Visible only while every dataset of the app is `published`; a widget whose copy is not
+  `ok` answers 503. Nothing sent to the browser contains SQL. The viewer's own principal governs the read (schema grant +
+  policies on the copy's tags), on a fresh connection with ONLY the portal catalog attached, interrupted after
+  `PORTAL_QUERY_TIMEOUT` (30 s, 504). Limits: 5,000 rows (`truncated`), 1,000,000 per export, `PORTAL_QUERIES_PER_MINUTE` 60,
+  `PORTAL_EXPORTS_PER_HOUR` 20 (429). Cache key = governed SQL + `gateway.fingerprint` + the copies' build ids (governance runs
+  BEFORE the lookup, so a colleague under other predicates never shares a result). Downloads: only when every dataset of the
+  widget is `downloadable`; CSV/XLSX cells starting with = + - @ tab CR get a leading `'` (`escape_cell`; XLSX cells forced to
+  strings), Parquet untouched; audited `export` per dataset, views `app_view` / `widget_query` once per session. Test:
+  `scratch/test_portal_viewer.py`.
 - `web/ldap_auth.py` is that module for LDAP: real service-account bind, user search (filter-escaped), bind-as-user for the
   password check, group-to-role mapping, and `sync_user`/`sync_all` to re-resolve role/active status against the directory
   later (not just at login). `/api/auth/login` in `app.py` routes to it only when there is no local account yet or the

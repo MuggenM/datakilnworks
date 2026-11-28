@@ -1,0 +1,504 @@
+"""
+What a supplier sees on the portal (proposals/supplier-portal.md §9): dashboard apps (web/dashboard_apps.py) released to their audience,
+whose widgets read ONLY that audience's released copies.
+
+* An app is released by an admin (`set_app_audiences`, studio route `PUT /api/portal/apps/{id}`): the dashboard record gets
+  `portal: {"audiences": [gid, ...]}`. Widget SQL names datasets as `ds.<dataset name>`; `rewrite_ds` turns that into
+  `portal.<audience slug>.<name>` with sqlglot, so one app definition serves several audiences.
+* `validate_portal_app` (at release AND at every query): widget types kpi/table/bar/line/text, one read-only SELECT per widget, every
+  table a `ds.<name>` dataset of every audience of the app (or a CTE of the query, never one named `ds`), no table functions, no
+  file-reading functions, no time travel; select parameters only with fixed options (no options query, no identifiers).
+* An app is visible to an audience only while every dataset it reads is `published` for it; a stale copy answers 503 ("being
+  updated"), never the old copy. The client never sends SQL: only the widget id and parameter values (bound as typed literals).
+* The viewer's principal is the supplier account itself (Principal.from_user), so the audience's schema grant on `portal.<slug>` and
+  any policy on the copy's propagated tags apply again on read. Each query opens a fresh DuckDB connection in a worker thread with
+  only the `portal` catalog attached, interrupted after PORTAL_QUERY_TIMEOUT seconds (30). Limits: 5,000 rows per widget result
+  (1,000,000 per export), 60 queries a minute and 20 exports an hour per user. Results are cached by the governance fingerprint
+  and the copies' build, so a rebuilt copy never serves an old result.
+* Downloads only for `downloadable` datasets; CSV and Excel cells starting with = + - @ tab or CR get a leading ' (formula
+  injection); every download is audited.
+"""
+
+import csv
+import datetime
+import decimal
+import hashlib
+import io
+import json
+import logging
+import os
+import re
+import tempfile
+import threading
+import time
+from collections import deque
+from typing import Any, Dict, List, Optional, Tuple
+
+from web import portal_store
+
+logger = logging.getLogger("localspark.portal_apps")
+
+WIDGET_TYPES = ("kpi", "table", "bar", "line", "text")
+MAX_ROWS = 5000
+MAX_EXPORT_ROWS = 1_000_000
+CACHE_TTL = 120
+EXPORT_FORMATS = {"csv": "text/csv; charset=utf-8", "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                  "parquet": "application/octet-stream"}
+_FILE_FN = re.compile(r"^(read_\w+|\w+_scan|glob|query|query_table|sniff_csv|parquet_\w+|iceberg_\w+|delta_\w+|getenv|current_setting|load_aws_credentials)$")
+_ESCAPE = ("=", "+", "-", "@", "\t", "\r")
+
+
+class PortalError(Exception):
+    def __init__(self, status: int, detail: str):
+        super().__init__(detail)
+        self.status, self.detail = status, detail
+
+
+# ---------------------------------------------------------------- rate limits
+
+class RateLimiter:
+    """At most `limit` events per `window` seconds per key (in memory, per process)."""
+
+    def __init__(self, env: str, default: int, window: int):
+        self.env, self.default, self.window = env, default, window
+        self._events: Dict[str, deque] = {}
+        self._lock = threading.Lock()
+
+    def limit(self) -> int:
+        try:
+            return max(1, int(os.getenv(self.env, str(self.default))))
+        except ValueError:
+            return self.default
+
+    def check(self, key: str) -> bool:
+        now = time.time()
+        with self._lock:
+            q = self._events.setdefault(key, deque())
+            while q and q[0] <= now - self.window:
+                q.popleft()
+            if len(q) >= self.limit():
+                return False
+            q.append(now)
+            if len(self._events) > 10000:
+                self._events = {k: v for k, v in self._events.items() if v}
+            return True
+
+    def reset(self) -> None:
+        with self._lock:
+            self._events.clear()
+
+
+QUERY_LIMITER = RateLimiter("PORTAL_QUERIES_PER_MINUTE", 60, 60)
+EXPORT_LIMITER = RateLimiter("PORTAL_EXPORTS_PER_HOUR", 20, 3600)
+
+
+def query_timeout() -> float:
+    try:
+        return max(1.0, float(os.getenv("PORTAL_QUERY_TIMEOUT", "30")))
+    except ValueError:
+        return 30.0
+
+
+# ---------------------------------------------------------------- validation and rewriting
+
+def _parse_one(sql: str):
+    import sqlglot
+    from sqlglot import exp
+    try:
+        stmts = [s for s in sqlglot.parse(sql, read="duckdb") if s is not None]
+    except Exception:
+        raise ValueError("The widget query does not parse.")
+    if len(stmts) != 1 or not isinstance(stmts[0], exp.Query):
+        raise ValueError("A widget query is one read-only SELECT.")
+    return stmts[0]
+
+
+def _probe_sql(sql: str, parameters: List[Dict[str, Any]]) -> str:
+    from web import dashboard_apps
+    return dashboard_apps.bind_sql(sql, dashboard_apps.known_names(parameters))
+
+
+def referenced_datasets(sql: str) -> List[str]:
+    """The dataset names a (parameter-free) widget query reads as `ds.<name>`, after it passed the checks of `_check_sql`."""
+    from sqlglot import exp
+    stmt = _parse_one(sql)
+    return sorted({t.name.lower() for t in stmt.find_all(exp.Table) if (t.db or "").lower() == "ds" and not t.catalog})
+
+
+def _check_sql(sql: str, allowed: set) -> List[str]:
+    """Raises ValueError unless every table of the query is `ds.<name>` with name in `allowed`, or a CTE of the query."""
+    from sqlglot import exp
+    stmt = _parse_one(sql)
+    for node in stmt.walk():
+        if isinstance(node, (exp.Insert, exp.Update, exp.Delete, exp.Create, exp.Drop, exp.Merge, exp.Command, exp.Pragma)):
+            raise ValueError("A widget query is one read-only SELECT.")
+        if isinstance(node, exp.Func):
+            name = (node.name if isinstance(node, exp.Anonymous) else node.sql_name()).lower()
+            if _FILE_FN.match(name):
+                raise ValueError(f"The function {name} is not allowed in a portal app.")
+    ctes = set()
+    for cte in stmt.find_all(exp.CTE):
+        alias = (cte.alias_or_name or "").lower()
+        if alias == "ds":
+            raise ValueError("A CTE may not be named ds.")
+        ctes.add(alias)
+    used = []
+    for t in stmt.find_all(exp.Table):
+        if not isinstance(t.this, exp.Identifier):
+            raise ValueError("Table functions are not allowed in a portal app; read the datasets as ds.<name>.")
+        if t.args.get("version") is not None or t.args.get("when") is not None:
+            raise ValueError("Time travel (VERSION / TIMESTAMP AS OF) is not available on the portal.")
+        cat, db, name = (t.catalog or "").lower(), (t.db or "").lower(), (t.name or "").lower()
+        if not cat and not db and name in ctes:
+            continue
+        if cat or db != "ds":
+            raise ValueError(f"A portal app reads only its datasets as ds.<name>, not {'.'.join(p for p in (cat, db, name) if p)}.")
+        if name not in allowed:
+            raise ValueError(f"ds.{name} is not a dataset of every audience this app is released to.")
+        used.append(name)
+    if not used:
+        raise ValueError("A widget query must read at least one dataset (ds.<name>).")
+    return sorted(set(used))
+
+
+def _audience_dataset_names(gid: str) -> set:
+    return {d["name"] for d in portal_store.list_datasets(gid) if d["state"] != "withdrawn"}
+
+
+def validate_portal_app(dash: Dict[str, Any]) -> None:
+    """ValueError unless the dashboard may be shown on the portal to every audience in `dash["portal"]["audiences"]`."""
+    from web import groups
+    auds = list(((dash.get("portal") or {}).get("audiences")) or [])
+    allowed: Optional[set] = None
+    for gid in auds:
+        g = groups.get_group(gid)
+        if not g or g.get("kind") != "audience":
+            raise ValueError("An app is released to audiences only.")
+        names = _audience_dataset_names(gid)
+        allowed = names if allowed is None else allowed & names
+    allowed = allowed or set()
+    params = dash.get("parameters") or []
+    for p in params:
+        if p.get("options_query") or p.get("as_identifier"):
+            raise ValueError(f"Parameter '{p.get('id')}': on the portal a choice has fixed options (no options query, no table names).")
+    if not dash.get("pages"):
+        raise ValueError("A portal app needs at least one page.")
+    for w in dash.get("widgets") or []:
+        if w.get("type") not in WIDGET_TYPES:
+            raise ValueError(f"Widget '{w.get('title')}': the portal shows {', '.join(WIDGET_TYPES)} widgets only.")
+        if w.get("type") == "text":
+            continue
+        _check_sql(_probe_sql(w.get("query") or "", params), allowed)
+
+
+def rewrite_ds(sql: str, audience_slug: str) -> str:
+    """`ds.<name>` -> `portal.<audience slug>.<name>`; nothing else changes."""
+    import sqlglot
+    from sqlglot import exp
+    stmt = sqlglot.parse_one(sql, read="duckdb")
+    for t in stmt.find_all(exp.Table):
+        if (t.db or "").lower() == "ds" and not t.catalog:
+            t.set("catalog", exp.to_identifier(portal_store.CATALOG_ID))
+            t.set("db", exp.to_identifier(audience_slug))
+    return stmt.sql(dialect="duckdb")
+
+
+# ---------------------------------------------------------------- the studio side: releasing an app
+
+def set_app_audiences(dashboard_id: str, audiences: List[str], actor: Dict[str, Any]) -> Dict[str, Any]:
+    from web.dashboards import load_dashboards_store, save_dashboards_store
+    store = load_dashboards_store()
+    d = next((x for x in store if x["id"] == dashboard_id), None)
+    if not d:
+        raise LookupError("App not found.")
+    auds = list(dict.fromkeys(str(a) for a in audiences or []))
+    cand = dict(d, portal={"audiences": auds})
+    if auds:
+        validate_portal_app(cand)
+        d["portal"] = {"audiences": auds}
+    else:
+        d.pop("portal", None)
+    save_dashboards_store(store)
+    for gid in auds:
+        portal_store.audit(actor, "app_released", audience=gid, detail={"app": dashboard_id, "name": d.get("name")})
+    return {"id": d["id"], "name": d.get("name"), "portal": d.get("portal")}
+
+
+def list_portal_apps() -> List[Dict[str, Any]]:
+    from web.dashboards import load_dashboards_store
+    return [{"id": d["id"], "name": d.get("name"), "audiences": (d.get("portal") or {}).get("audiences", [])}
+            for d in load_dashboards_store() if d.get("portal")]
+
+
+# ---------------------------------------------------------------- the portal side
+
+def _dash(app_id: str) -> Optional[Dict[str, Any]]:
+    from web.dashboards import load_dashboards_store
+    return next((x for x in load_dashboards_store() if x["id"] == app_id), None)
+
+
+def _audience(user: Dict[str, Any]) -> Tuple[str, str]:
+    from web import groups
+    gid = groups.audience_of(user)
+    slug = portal_store.audience_slug(gid) if gid else None
+    if not gid or not slug:
+        raise PortalError(404, "Nothing is released to you.")
+    return gid, slug
+
+
+def _datasets_of(dash: Dict[str, Any], gid: str) -> Dict[str, Dict[str, Any]]:
+    by_name = {d["name"]: d for d in portal_store.list_datasets(gid)}
+    names = set()
+    for w in dash.get("widgets") or []:
+        if w.get("type") != "text":
+            try:
+                names |= set(referenced_datasets(_probe_sql(w.get("query") or "", dash.get("parameters") or [])))
+            except ValueError:
+                continue
+    return {n: by_name.get(n) for n in names}
+
+
+def _visible(dash: Optional[Dict[str, Any]], gid: str) -> bool:
+    if not dash or gid not in ((dash.get("portal") or {}).get("audiences") or []):
+        return False
+    ds = _datasets_of(dash, gid)
+    return bool(ds) and all(d is not None and d["state"] == "published" for d in ds.values())
+
+
+def _public_app(dash: Dict[str, Any]) -> Dict[str, Any]:
+    params = [{k: p.get(k) for k in ("id", "type", "label", "required", "default", "options") if k in p} for p in dash.get("parameters") or []]
+    widgets = [{k: w.get(k) for k in ("id", "type", "title", "page", "width", "x_col", "y_col", "unit", "markdown") if w.get(k) is not None}
+               for w in dash.get("widgets") or []]
+    return {"id": dash["id"], "name": dash.get("name"), "description": dash.get("description") or "",
+            "pages": [{"id": p.get("id"), "title": p.get("title")} for p in dash.get("pages") or []], "parameters": params, "widgets": widgets}
+
+
+def visible_apps(user: Dict[str, Any]) -> List[Dict[str, Any]]:
+    from web.dashboards import load_dashboards_store
+    try:
+        gid, _ = _audience(user)
+    except PortalError:
+        return []
+    return [{"id": d["id"], "name": d.get("name"), "description": d.get("description") or ""}
+            for d in load_dashboards_store() if _visible(d, gid)]
+
+
+_seen_lock = threading.Lock()
+_seen: set = set()
+
+
+def _once(kind: str, session: str, app_id: str, widget_id: str = "") -> bool:
+    key = (kind, session, app_id, widget_id)
+    with _seen_lock:
+        if key in _seen:
+            return False
+        if len(_seen) > 50000:
+            _seen.clear()
+        _seen.add(key)
+        return True
+
+
+def get_app(user: Dict[str, Any], app_id: str, session: str = "") -> Dict[str, Any]:
+    gid, _ = _audience(user)
+    dash = _dash(app_id)
+    if not _visible(dash, gid):
+        raise PortalError(404, "App not found.")
+    if _once("view", session, app_id):
+        portal_store.audit(user, "app_view", audience=gid, detail={"app": app_id})
+    return _public_app(dash)
+
+
+_cache_lock = threading.Lock()
+_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+
+
+def _cache_get(key: str) -> Optional[Dict[str, Any]]:
+    with _cache_lock:
+        hit = _cache.get(key)
+        if hit and hit[0] > time.time():
+            return hit[1]
+        _cache.pop(key, None)
+        return None
+
+
+def _cache_put(key: str, value: Dict[str, Any]) -> None:
+    with _cache_lock:
+        if len(_cache) > 500:
+            _cache.clear()
+        _cache[key] = (time.time() + CACHE_TTL, value)
+
+
+_EMPTY_DIR = os.path.join(tempfile.gettempdir(), "dkw_portal_query", "warehouse")
+
+
+def _connection():
+    """A fresh connection with only the `portal` catalog attached (read-only), governance masks installed."""
+    import duckrun
+    from web.governance import gateway
+    os.makedirs(_EMPTY_DIR, exist_ok=True)
+    conn = duckrun.connect(_EMPTY_DIR, read_only=True)
+    conn.attach(portal_store.catalog_path(), name=portal_store.CATALOG_ID, read_only=True)
+    gateway.ensure_masks(conn)
+    return conn
+
+
+def _json_value(v: Any) -> Any:
+    if isinstance(v, (datetime.date, datetime.datetime, datetime.time)):
+        return v.isoformat()
+    if isinstance(v, decimal.Decimal):
+        return float(v)
+    if isinstance(v, bytes):
+        return None
+    if isinstance(v, float) and v != v:
+        return None
+    return v
+
+
+def _prepare(user: Dict[str, Any], app_id: str, widget_id: str, params: Optional[Dict[str, Any]]):
+    """Checks visibility, the widget, the query (again) and the copies; returns everything needed to run it."""
+    from web import dashboard_apps, portal_build
+    gid, slug = _audience(user)
+    dash = _dash(app_id)
+    if not _visible(dash, gid):
+        raise PortalError(404, "App not found.")
+    w = next((x for x in dash.get("widgets") or [] if x.get("id") == widget_id), None)
+    if not w:
+        raise PortalError(404, "Widget not found.")
+    if w.get("type") == "text":
+        return gid, dash, w, None, None, {}
+    try:
+        validate_portal_app(dash)                                 # again at query time: the stored app may have changed since
+    except ValueError as exc:
+        raise PortalError(400, f"This widget cannot be shown: {exc}")
+    by_name = _datasets_of(dash, gid)                          # the app's datasets (all published: _visible)
+    datasets = {n: by_name[n] for n in referenced_datasets(_probe_sql(w.get("query") or "", dash.get("parameters") or []))}   # this widget's
+    for ds in datasets.values():
+        if portal_build.copy_state(ds) != "ok":
+            raise PortalError(503, "This data is being updated. Try again in a few minutes.")
+    declared = dash.get("parameters") or []
+    try:
+        literals = dashboard_apps.resolve_values(None, declared, params or {}, user) if declared else {}
+    except dashboard_apps.ParamError as exc:
+        raise PortalError(400, str(exc))
+    sql = rewrite_ds(dashboard_apps.bind_sql(w.get("query") or "", literals) if declared else (w.get("query") or ""), slug)
+    builds = {n: portal_build._builds(d["id"], ok_only=True) for n, d in datasets.items()}
+    return gid, dash, w, sql, datasets, builds
+
+
+def _govern(user: Dict[str, Any], sql: str):
+    """Permission check and governance rewrite as the viewer, on a fresh connection; nothing runs yet."""
+    from fastapi import HTTPException
+    from web import permissions
+    from web.governance import gateway
+    from web.governance.policies import Principal
+    try:
+        permissions.enforce_sql_permissions(sql, user, action="READ")
+    except HTTPException as exc:
+        raise PortalError(403, str(exc.detail))
+    conn = _connection()
+    raw = getattr(conn, "con", conn)
+    gov = gateway.govern_sql(sql, Principal.from_user(user), client="portal", con=raw.cursor())
+    if gov.blocked:
+        raw.close()
+        raise PortalError(403, "This data is not available to you.")
+    return raw, gov
+
+
+def _execute(raw, gov, limit: int):
+    timer = threading.Timer(query_timeout(), raw.interrupt)
+    timer.start()
+    try:
+        return raw.sql(f"SELECT * FROM ({gov.sql.strip().rstrip(';')}) AS _w LIMIT {limit + 1}").to_arrow_table()
+    except Exception as exc:
+        if "interrupt" in str(exc).lower():
+            raise PortalError(504, "The query took too long and was stopped.")
+        logger.warning(f"portal widget query failed: {exc}")
+        raise PortalError(400, "The widget's query failed.")
+    finally:
+        timer.cancel()
+        try:
+            raw.close()
+        except Exception:
+            pass
+
+
+def run_widget(user: Dict[str, Any], app_id: str, widget_id: str, params: Optional[Dict[str, Any]], session: str = "") -> Dict[str, Any]:
+    from web.governance import gateway
+    if not QUERY_LIMITER.check(user["id"]):
+        raise PortalError(429, "Too many requests. Wait a minute and try again.")
+    gid, dash, w, sql, datasets, builds = _prepare(user, app_id, widget_id, params)
+    if sql is None:
+        return {"columns": [], "rows": [], "row_count": 0, "truncated": False, "as_of": None}
+    as_of = min((b or {}).get("finished_at") or 0 for b in builds.values()) or None
+    raw, gov = _govern(user, sql)
+    # Keyed by the governed SQL, the masks/row filters it was computed under and the copies' builds: a colleague under other
+    # predicates, or a rebuilt copy, never gets this result.
+    key = hashlib.sha256(json.dumps([app_id, widget_id, gov.sql, gateway.fingerprint(gov),
+                                     sorted((n, (b or {}).get("id")) for n, b in builds.items())]).encode()).hexdigest()
+    cached = _cache_get(key)
+    if cached is None:
+        table = _execute(raw, gov, MAX_ROWS)
+        truncated = table.num_rows > MAX_ROWS
+        table = table.slice(0, MAX_ROWS)
+        cached = {"columns": [{"name": f.name, "type": str(f.type)} for f in table.schema],
+                  "rows": [{k: _json_value(v) for k, v in r.items()} for r in table.to_pylist()],
+                  "row_count": table.num_rows, "truncated": truncated, "as_of": as_of}
+        _cache_put(key, cached)
+    else:
+        raw.close()
+    if _once("query", session, app_id, widget_id):
+        portal_store.audit(user, "widget_query", audience=gid, detail={"app": app_id, "widget": widget_id})
+    return cached
+
+
+def escape_cell(v: Any) -> Any:
+    """A spreadsheet must never read a downloaded value as a formula: text starting with = + - @ tab or CR gets a leading '."""
+    if isinstance(v, str) and v.startswith(_ESCAPE):
+        return "'" + v
+    return v
+
+
+def export(user: Dict[str, Any], app_id: str, widget_id: str, params: Optional[Dict[str, Any]], fmt: str) -> Tuple[bytes, str, str]:
+    fmt = (fmt or "").lower()
+    if fmt not in EXPORT_FORMATS:
+        raise PortalError(400, "Download as csv, xlsx or parquet.")
+    gid, dash, w, sql, datasets, builds = _prepare(user, app_id, widget_id, params)
+    if sql is None:
+        raise PortalError(400, "A text block has nothing to download.")
+    if not all(d.get("downloadable") for d in datasets.values()):
+        raise PortalError(403, "This data is not released for download.")
+    if not EXPORT_LIMITER.check(user["id"]):
+        raise PortalError(429, "Too many downloads. Try again later.")
+    raw, gov = _govern(user, sql)
+    table = _execute(raw, gov, MAX_EXPORT_ROWS)
+    table = table.slice(0, MAX_EXPORT_ROWS)
+    name = re.sub(r"[^A-Za-z0-9_-]+", "_", f"{dash.get('name') or 'app'}_{w.get('title') or widget_id}")[:80]
+    if fmt == "parquet":
+        import pyarrow.parquet as pq
+        buf = io.BytesIO()
+        pq.write_table(table, buf)
+        data = buf.getvalue()
+    elif fmt == "csv":
+        buf = io.StringIO()
+        wr = csv.writer(buf)
+        wr.writerow([escape_cell(c) for c in table.column_names])
+        for r in table.to_pylist():
+            wr.writerow([escape_cell(_json_value(r[c])) for c in table.column_names])
+        data = buf.getvalue().encode("utf-8")
+    else:
+        import openpyxl
+        wb = openpyxl.Workbook(write_only=False)
+        ws = wb.active
+        ws.append([escape_cell(c) for c in table.column_names])
+        for r in table.to_pylist():
+            ws.append([escape_cell(_json_value(r[c])) for c in table.column_names])
+        for row in ws.iter_rows():
+            for cell in row:
+                if isinstance(cell.value, str):
+                    cell.data_type = "s"                     # never a formula, whatever the text
+        buf = io.BytesIO()
+        wb.save(buf)
+        data = buf.getvalue()
+    for n, d in datasets.items():
+        portal_store.audit(user, "export", audience=gid, dataset=d["id"], detail={"app": app_id, "widget": widget_id, "format": fmt, "rows": table.num_rows})
+    return data, EXPORT_FORMATS[fmt], f"{name}.{fmt}"

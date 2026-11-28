@@ -402,3 +402,21 @@ async def get_channel_endpoint(current_user: Dict[str, Any] = Depends(_admin)):
 async def set_channel_endpoint(payload: ChannelPayload, current_user: Dict[str, Any] = Depends(_admin)):
     from web import portal_notify
     return {"channel": await asyncio.to_thread(_call, portal_notify.set_channel, payload.kind, payload.target, payload.enabled, current_user)}
+
+
+# ---------------------------------------------------------------- releasing an app (a dashboard app) to audiences
+
+class AppAudiencesPayload(BaseModel):
+    audiences: list = []
+
+
+@router.get("/api/portal/apps")
+async def list_portal_apps_endpoint(current_user: Dict[str, Any] = Depends(_admin)):
+    from web import portal_apps
+    return {"apps": await asyncio.to_thread(portal_apps.list_portal_apps)}
+
+
+@router.put("/api/portal/apps/{dashboard_id}")
+async def set_app_audiences_endpoint(dashboard_id: str, payload: AppAudiencesPayload, current_user: Dict[str, Any] = Depends(_admin)):
+    from web import portal_apps
+    return {"app": await asyncio.to_thread(_call, portal_apps.set_app_audiences, dashboard_id, payload.audiences, current_user)}

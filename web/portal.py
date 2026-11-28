@@ -38,6 +38,8 @@ PORTAL_ROUTES = {
     ("POST", "/portal/api/auth/passkey/options"), ("POST", "/portal/api/auth/passkey/login"),
     ("POST", "/portal/api/auth/enroll/options"), ("POST", "/portal/api/auth/enroll/verify"),
     ("POST", "/portal/api/auth/logout"), ("GET", "/portal/api/me"), ("GET", "/"),
+    ("GET", "/portal/api/apps"), ("GET", "/portal/api/apps/{app_id}"),
+    ("POST", "/portal/api/apps/{app_id}/widgets/{widget_id}/query"), ("GET", "/portal/api/apps/{app_id}/widgets/{widget_id}/export"),
     ("MOUNT", "/static/portal"),
 }
 # The sign-in steps answer without a session (each checks its own challenge or single-use link token).
@@ -220,9 +222,69 @@ async def logout(request: Request):
     return resp
 
 
+def _organisation(u: Dict[str, Any]) -> str:
+    from web import groups
+    gid = groups.audience_of(u)
+    g = groups.get_group(gid) if gid else None
+    return (g.get("description") or g.get("name")) if g else ""
+
+
 @portal.get("/portal/api/me")
 async def me(request: Request):
-    return {"authenticated": True, "user": _view(portal_user(request))}
+    u = portal_user(request)
+    return {"authenticated": True, "user": _view(u), "organisation": await asyncio.to_thread(_organisation, u)}
+
+
+# ---------------------------------------------------------------- released apps (web/portal_apps.py)
+
+class WidgetQueryPayload(BaseModel):
+    params: Dict[str, Any] = {}          # the only input: parameter values. A widget's SQL is never sent by the client.
+
+
+def _session_key(request: Request) -> str:
+    import hashlib
+    return hashlib.sha256((_token(request) or "").encode()).hexdigest()[:24]
+
+
+async def _apps_call(fn, *args):
+    from web import portal_apps
+    try:
+        return await asyncio.to_thread(fn, *args)
+    except portal_apps.PortalError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.detail)
+
+
+@portal.get("/portal/api/apps")
+async def list_apps(request: Request):
+    from web import portal_apps
+    return {"apps": await _apps_call(portal_apps.visible_apps, portal_user(request))}
+
+
+@portal.get("/portal/api/apps/{app_id}")
+async def get_app(app_id: str, request: Request):
+    from web import portal_apps
+    return {"app": await _apps_call(portal_apps.get_app, portal_user(request), app_id, _session_key(request))}
+
+
+@portal.post("/portal/api/apps/{app_id}/widgets/{widget_id}/query")
+async def widget_query(app_id: str, widget_id: str, payload: WidgetQueryPayload, request: Request):
+    from web import portal_apps
+    return await _apps_call(portal_apps.run_widget, portal_user(request), app_id, widget_id, payload.params or {}, _session_key(request))
+
+
+@portal.get("/portal/api/apps/{app_id}/widgets/{widget_id}/export")
+async def widget_export(app_id: str, widget_id: str, request: Request, format: str = "csv", params: str = ""):
+    import json as _json
+    from fastapi.responses import Response
+    from web import portal_apps
+    try:
+        values = _json.loads(params) if params else {}
+        if not isinstance(values, dict):
+            raise ValueError
+    except ValueError:
+        raise HTTPException(status_code=400, detail="params must be a JSON object.")
+    data, media, filename = await _apps_call(portal_apps.export, portal_user(request), app_id, widget_id, values, format)
+    return Response(content=data, media_type=media, headers={"Content-Disposition": f'attachment; filename="{filename}"', "Cache-Control": "no-store"})
 
 
 # ---------------------------------------------------------------- the page

@@ -225,6 +225,10 @@
    "extras": ""
   },
   {
+   "name": "portal_viewer",
+   "extras": ""
+  },
+  {
    "name": "kernel_isolation",
    "extras": ""
   },
