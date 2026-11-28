@@ -66,6 +66,8 @@ def can_user_manage_catalog(user: Dict[str, Any], catalog_id: str) -> bool:
     - user: Cannot manage any catalog.
     """
     role = user.get("role", "user")
+    if catalog_id == "portal":                     # its grants are set by the portal itself (one SELECT per audience on its own schema)
+        return False
     if role == "admin":
         return True
     if role == "power_user":
@@ -126,11 +128,16 @@ def can_user_access_catalog(user: Dict[str, Any], catalog_id: str, action: str =
          - ADMIN: requires 'ADMIN'
     """
     role = user.get("role", "user")
+    # The supplier portal's copies (web/portal_store.py) are written only by their release builds, never through a catalog
+    # permission, by nobody (admins included); reading them needs an audience's schema grant (web/table_access.py) or admin.
+    if catalog_id == "portal" and (action or "READ").upper() != "READ":
+        return False
     if role == "admin":
         return True
 
-    # Primary warehouse catalog is public
-    if catalog_id == "warehouse":
+    # Primary warehouse catalog is public -- to internal working roles only. A supplier account (`external`, and the synthetic
+    # audience principal that builds their copies) and a `release_approver` read only what they were explicitly granted.
+    if catalog_id == "warehouse" and role in ("power_user", "user"):
         return True
 
     # Owner always has full access
@@ -222,6 +229,8 @@ def grant_catalog_permission(
     granted_by_user: Dict[str, Any]
 ) -> Dict[str, Any]:
     """Grants or updates access for a user on a catalog."""
+    if catalog_id == "portal":
+        raise HTTPException(status_code=400, detail="The portal catalog takes no catalog-level permissions; each audience reads its own schema.")
     if not can_user_manage_catalog(granted_by_user, catalog_id):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -401,6 +410,19 @@ def extract_catalogs_from_sql(sql_query: str) -> Set[str]:
     return referenced
 
 
+def _plain_query(sql_query: str) -> bool:
+    """True only for exactly one statement that is a query (SELECT / WITH / UNION ...): anything else, or unparsable SQL, is False."""
+    try:
+        import sqlglot
+        from sqlglot import exp
+        stmts = [s for s in sqlglot.parse(sql_query, read="duckdb") if s is not None]
+    except Exception:
+        return False
+    if len(stmts) != 1 or not isinstance(stmts[0], exp.Query):
+        return False
+    return not any(isinstance(n, (exp.Insert, exp.Update, exp.Delete, exp.Create, exp.Drop, exp.Merge, exp.Command)) for n in stmts[0].walk())
+
+
 def enforce_sql_permissions(sql_query: str, user: Dict[str, Any], action: str = "READ"):
     """
     Inspects SQL query and verifies that user has appropriate permissions
@@ -410,10 +432,13 @@ def enforce_sql_permissions(sql_query: str, user: Dict[str, Any], action: str = 
     a fully qualified table (or schema) the user, or one of their groups, was granted SELECT on (web/table_access.py). Anything that cannot
     be verified that way is refused.
     """
+    referenced_catalogs = extract_catalogs_from_sql(sql_query)
+    if "portal" in referenced_catalogs and not _plain_query(sql_query):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="The portal catalog is read-only: its copies are written only by approved release builds.")
     if user.get("role") == "admin":
         return
 
-    referenced_catalogs = extract_catalogs_from_sql(sql_query)
     denied = [c for c in sorted(referenced_catalogs) if not can_user_access_catalog(user, c, action=action)]
     if not denied:
         return

@@ -81,6 +81,22 @@ computeNodes:
   - {name: compute-node-03, warehouseId: wh_etl_batch, endpointEnv: WH_ETL_ENDPOINT, port: 8003, nodeName: "Compute Worker 03 (ETL Batch)", maxMemory: 10GB, threads: 8,
      resources: {requests: {cpu: 1000m, memory: 2Gi}, limits: {memory: 10Gi}}}
 
+# The supplier portal (web/portal.py): outside suppliers see the datasets released to them there, signing in with a passkey bound to the
+# portal's own host name. Off by default. With ingress.enabled the ingress gets a second rule for portal.host.
+portal:
+  enabled: false
+  port: 8000
+  publicUrl: ""                 # the address suppliers use, e.g. https://portal.example.org (also the passkey origin)
+  rpId: ""                      # its host name, e.g. portal.example.org (the passkey relying-party id)
+  host: ""                      # ingress host of the portal (usually the host of publicUrl)
+  env: {}                       # e.g. PORTAL_IDLE_MINUTES, PORTAL_QUERIES_PER_MINUTE, TRUSTED_PROXIES
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {memory: 1Gi}
+  # The portal reaches nothing in the cluster. DuckDB downloads its delta extension on first use, so egress to HTTPS stays open unless the
+  # image carries the extensions (set false then).
+  allowHttpsEgress: true
+
 service:
   type: ClusterIP
   port: 80

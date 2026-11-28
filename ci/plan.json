@@ -201,6 +201,34 @@
    "extras": ""
   },
   {
+   "name": "portal_roles",
+   "extras": ""
+  },
+  {
+   "name": "portal_surface",
+   "extras": ""
+  },
+  {
+   "name": "portal_identities",
+   "extras": ""
+  },
+  {
+   "name": "portal_datasets",
+   "extras": ""
+  },
+  {
+   "name": "portal_releases",
+   "extras": ""
+  },
+  {
+   "name": "portal_notifications",
+   "extras": ""
+  },
+  {
+   "name": "portal_viewer",
+   "extras": ""
+  },
+  {
    "name": "kernel_isolation",
    "extras": ""
   },
@@ -332,6 +360,9 @@
   },
   {
    "name": "dashboard_apps_ui"
+  },
+  {
+   "name": "portal_ui"
   },
   {
    "name": "csp_ui"

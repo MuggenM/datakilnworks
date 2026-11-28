@@ -50,6 +50,10 @@ def init_sessions_table(conn: sqlite3.Connection) -> None:
         revoked_at INTEGER, revoked_reason TEXT, ip TEXT, user_agent TEXT, method TEXT,
         saml_name_id TEXT, saml_session_index TEXT)""")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)")
+    if "idle_limit" not in {r[1] for r in conn.execute("PRAGMA table_info(sessions)")}:
+        # seconds of inactivity after which THIS session ends (0 = none); set per role at sign-in (supplier accounts: 30 min),
+        # on top of SESSION_IDLE_MINUTES: the stricter non-zero one applies.
+        conn.execute("ALTER TABLE sessions ADD COLUMN idle_limit INTEGER NOT NULL DEFAULT 0")
 
 
 def _hash(secret: str) -> str:
@@ -77,7 +81,7 @@ def client_meta(request: Any) -> Dict[str, str]:
 
 
 def create(user_id: str, expires_at: int, method: str = "", meta: Optional[Dict[str, str]] = None,
-           saml_name_id: str = "", saml_session_index: str = "") -> str:
+           saml_name_id: str = "", saml_session_index: str = "", idle_limit: int = 0) -> str:
     """Creates a session and returns its secret (goes into the JWT as `sid`; only its hash is stored)."""
     meta = meta or {}
     secret = secrets.token_urlsafe(32)
@@ -86,9 +90,9 @@ def create(user_id: str, expires_at: int, method: str = "", meta: Optional[Dict[
     try:
         with conn:
             conn.execute("""INSERT INTO sessions (id, secret_hash, user_id, created_at, expires_at, last_seen_at, ip, user_agent, method,
-                            saml_name_id, saml_session_index) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                            saml_name_id, saml_session_index, idle_limit) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                          ("s_" + secrets.token_hex(12), _hash(secret), user_id, now, int(expires_at), now, meta.get("ip") or "",
-                          meta.get("user_agent") or "", method or "", saml_name_id or "", saml_session_index or ""))
+                          meta.get("user_agent") or "", method or "", saml_name_id or "", saml_session_index or "", max(0, int(idle_limit or 0))))
     finally:
         conn.close()
     _maybe_prune()
@@ -111,7 +115,8 @@ def validate(secret: str, user_id: str) -> Optional[str]:
     now = int(time.time())
     if row is None or row["user_id"] != user_id or row["revoked_at"] or row["expires_at"] <= now:
         return None
-    idle = idle_seconds()
+    limits = [x for x in (idle_seconds(), int(row["idle_limit"] or 0)) if x > 0]
+    idle = min(limits) if limits else 0
     if idle and row["last_seen_at"] + idle <= now:
         revoke(row["id"], "idle")
         return None

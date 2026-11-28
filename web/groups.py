@@ -59,6 +59,11 @@ def _rid(resource_type: str, resource_id: str) -> str:
     return resource_id
 
 
+class MembershipConflict(ValueError):
+    """A membership the supplier-portal rules forbid (an external account outside exactly one audience, an internal one in an
+    audience). The group endpoints answer 409."""
+
+
 class GroupError(ValueError):
     """Invalid input or a refused operation; the message is safe to show."""
 
@@ -81,6 +86,8 @@ def _conn() -> sqlite3.Connection:
         conn.execute("ALTER TABLE user_groups ADD COLUMN external_ref TEXT")
     if "external_label" not in gcols:               # the value as the admin entered it (shown in the UI)
         conn.execute("ALTER TABLE user_groups ADD COLUMN external_label TEXT")
+    if "kind" not in gcols:                         # '' | 'audience' (a supplier organisation of the portal) | 'approver_team'
+        conn.execute("ALTER TABLE user_groups ADD COLUMN kind TEXT NOT NULL DEFAULT ''")
     mcols = {r[1] for r in conn.execute("PRAGMA table_info(user_group_members)")}
     if "origin" not in mcols:                       # 'manual' (added by an admin) | 'sync' (from the directory)
         conn.execute("ALTER TABLE user_group_members ADD COLUMN origin TEXT NOT NULL DEFAULT 'manual'")
@@ -116,7 +123,8 @@ def _audit(actor: str, action: str, obj: str, detail: Dict[str, Any]) -> None:
 
 def _public(row) -> Dict[str, Any]:
     return {"id": row["id"], "name": row["name"], "description": row["description"] or "", "created_by": row["created_by"], "created_at": row["created_at"],
-            "source": row["source"] or "local", "external_ref": row["external_label"] or row["external_ref"] or ""}
+            "source": row["source"] or "local", "external_ref": row["external_label"] or row["external_ref"] or "",
+            "kind": row["kind"] or ""}
 
 
 def list_groups() -> List[Dict[str, Any]]:
@@ -219,6 +227,20 @@ def list_members(group_id: str) -> List[Dict[str, Any]]:
         c.close()
 
 
+def _check_membership(c, group: Dict[str, Any], user) -> None:
+    """Supplier-portal rules: an `external` account belongs to exactly one group, its audience; an audience holds only external
+    accounts. So "what does this supplier see" is always exactly their audience's releases."""
+    is_ext = user["role"] == "external"
+    if group.get("kind") == "audience" and not is_ext:
+        raise MembershipConflict(f"'{user['username']}' is an internal account; an audience holds supplier accounts only.")
+    if is_ext:
+        if group.get("kind") != "audience":
+            raise MembershipConflict(f"'{user['username']}' is a supplier account; it can only be a member of its audience.")
+        other = c.execute("SELECT group_id FROM user_group_members WHERE user_id = ? AND group_id != ?", (user["id"], group["id"])).fetchone()
+        if other:
+            raise MembershipConflict(f"'{user['username']}' already belongs to another audience; a supplier account belongs to exactly one.")
+
+
 def add_members(group_id: str, user_ids: List[str], actor: str) -> List[Dict[str, Any]]:
     cur = get_group(group_id)
     if not cur:
@@ -227,9 +249,10 @@ def add_members(group_id: str, user_ids: List[str], actor: str) -> List[Dict[str
     added = []
     try:
         for uid in dict.fromkeys(user_ids or []):
-            u = c.execute("SELECT id, username FROM users WHERE (id = ? OR username = ?) AND deleted_at IS NULL", (uid, uid)).fetchone()
+            u = c.execute("SELECT id, username, role FROM users WHERE (id = ? OR username = ?) AND deleted_at IS NULL", (uid, uid)).fetchone()
             if not u:
                 raise GroupError(f"User '{uid}' does not exist.")
+            _check_membership(c, cur, u)
             if c.execute("INSERT OR IGNORE INTO user_group_members (group_id, user_id, added_by, added_at) VALUES (?,?,?,?)", (group_id, u["id"], actor, _now())).rowcount:
                 added.append(u["username"])
         c.commit()
@@ -273,6 +296,8 @@ def group_ids_for(user: Dict[str, Any]) -> Set[str]:
     """Ids of every group the user belongs to (by id, falling back to username for callers that only carry that)."""
     if not user:
         return set()
+    if user.get("_audience_group"):          # the synthetic audience identity of a portal build (web/portal_build.audience_user)
+        return {user["_audience_group"]}
     c = _conn()
     try:
         uid = user.get("id")
@@ -280,6 +305,63 @@ def group_ids_for(user: Dict[str, Any]) -> Set[str]:
             r = c.execute("SELECT id FROM users WHERE username = ?", (user["username"],)).fetchone()
             uid = r["id"] if r else None
         return {r[0] for r in c.execute("SELECT group_id FROM user_group_members WHERE user_id = ?", (uid,))} if uid else set()
+    finally:
+        c.close()
+
+
+KINDS = ("", "audience", "approver_team")
+
+
+def set_kind(group_id: str, kind: str, actor: str) -> Dict[str, Any]:
+    """Marks a group as an audience (a supplier organisation of the portal), the approver team (one in v1: setting it moves the mark
+    from the previous team) or neither. An audience must be a local group (no directory mapping, not SCIM's) whose members are all
+    supplier accounts; the approver team may not hold one."""
+    if kind not in KINDS:
+        raise GroupError(f"Unknown group kind '{kind}'.")
+    cur = get_group(group_id)
+    if not cur:
+        raise LookupError("Group not found.")
+    c = _conn()
+    try:
+        roles = [r[0] for r in c.execute("SELECT u.role FROM user_group_members m JOIN users u ON u.id = m.user_id WHERE m.group_id = ?", (group_id,))]
+        if kind == "audience":
+            if cur["source"] != "local":
+                raise MembershipConflict("An audience cannot be mapped to a directory or provisioned by SCIM.")
+            if any(r != "external" for r in roles):
+                raise MembershipConflict("This group has internal members; an audience holds supplier accounts only.")
+        else:
+            if "external" in roles:
+                raise MembershipConflict("This group has supplier members; only an audience may.")
+            if cur["kind"] == "audience" and kind != "audience":
+                raise MembershipConflict("An audience stays an audience (delete it to remove it).")
+        if kind == "approver_team":
+            c.execute("UPDATE user_groups SET kind = '' WHERE kind = 'approver_team' AND id != ?", (group_id,))
+        c.execute("UPDATE user_groups SET kind = ? WHERE id = ?", (kind, group_id))
+        c.commit()
+    finally:
+        c.close()
+    _audit(actor, "GROUP_KIND", f"group:{cur['name']}", {"group_id": group_id, "kind": kind, "was": cur["kind"]})
+    return get_group(group_id)
+
+
+def audience_of(user: Dict[str, Any]) -> Optional[str]:
+    """The id of the audience a supplier account belongs to, or None (internal accounts never have one)."""
+    if not user or not user.get("id"):
+        return None
+    c = _conn()
+    try:
+        r = c.execute("""SELECT g.id FROM user_group_members m JOIN user_groups g ON g.id = m.group_id
+                         WHERE m.user_id = ? AND g.kind = 'audience'""", (user["id"],)).fetchone()
+        return r[0] if r else None
+    finally:
+        c.close()
+
+
+def approver_team_id() -> Optional[str]:
+    c = _conn()
+    try:
+        r = c.execute("SELECT id FROM user_groups WHERE kind = 'approver_team'").fetchone()
+        return r[0] if r else None
     finally:
         c.close()
 
@@ -322,6 +404,8 @@ def set_mapping(group_id: str, source: str, external_ref: str, actor: str) -> Di
         raise GroupError(f"The source must be one of {', '.join(SOURCES)}.")
     if cur["source"] == "scim":
         raise GroupError("This group is provisioned by SCIM; its members and name come from the identity provider.")
+    if cur.get("kind") == "audience" and (source or "local").strip().lower() != "local":
+        raise MembershipConflict("An audience cannot be mapped to a directory group: its members are supplier accounts, invited one by one.")
     label = (external_ref or "").strip()
     ref = normalise_ref(source, label)
     if source != "local" and not ref:
@@ -397,6 +481,11 @@ def grant(resource_type: str, resource_id: str, principal: str, permission: str,
     if permission not in ladder:
         raise GroupError(f"The permission for a {resource_type.replace('_', ' ')} must be one of {', '.join(ladder)}.")
     kind, pid = _parse_principal(principal)
+    from web import portal_store
+    try:
+        portal_store.check_portal_grant(resource_type, resource_id, f"{kind}:{pid}", permission)
+    except ValueError as exc:
+        raise GroupError(str(exc))
     c = _conn()
     try:
         if kind == "group":

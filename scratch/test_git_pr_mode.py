@@ -153,6 +153,18 @@ merge("/repos/ga/nb-pr/pulls/1/merge", json={"Do": "merge"}); r = N.finish_chang
 write("c.ipynb", "{ not json", sh); r = N.commit("erin", "broken notebook"); N.push("erin")
 ok, m = refuses(N.open_pull_request, "erin", "bad", contains="not a valid notebook"); check("notebooks: an invalid notebook gets no pull request", ok, m)
 
+import datetime as _dt
+class _Frozen(_dt.datetime):
+    @classmethod
+    def now(cls, tz=None): return _dt.datetime(2026, 1, 2, 3, 4, 5, tzinfo=tz)
+_real_dt = g.datetime.datetime; g.datetime.datetime = _Frozen
+try:
+    subprocess.run(["git", "branch", "dkw/erin-20260102-030405"], cwd=sh, capture_output=True)
+    r = N._change_name("erin", None)
+    check("an automatic branch name taken in the same second gets a suffix", r == "dkw/erin-20260102-030405-2", r)
+finally:
+    g.datetime.datetime = _real_dt
+
 ac = [r[0] for r in __import__("sqlite3").connect(os.path.join(os.environ["WAREHOUSE_DIR"], ".metadata", "governance.db")).execute("select action from governance_audit")]
 check("branch and pull-request actions are audited", {"GIT_BRANCH_CREATE", "GIT_PR_OPEN", "GIT_CHANGE_FINISH", "GIT_CHANGE_ABANDON", "GIT_BRANCH_UPDATE", "NB_GIT_PR_OPEN"} <= set(ac), set(ac))
 shutil.rmtree(TMP, ignore_errors=True)

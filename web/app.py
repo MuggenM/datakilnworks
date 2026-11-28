@@ -145,6 +145,10 @@ async def startup_event():
     from web.governance.store import init_governance_db
     init_governance_db()
     asyncio.create_task(_governance_reconcile_loop())
+    from web import portal_admin as _portal_admin
+    asyncio.create_task(_portal_admin.portal_lifecycle_loop())   # supplier accounts past their expiry: sessions revoked, audited once
+    from web import portal_build as _portal_build
+    asyncio.create_task(_portal_build.portal_watch_loop())       # supplier-portal copies made stale by a rule change: rebuilt at once
     asyncio.create_task(cron_scheduler_loop())
     from web import warehouse_lifecycle
     asyncio.create_task(warehouse_lifecycle.autosuspend_loop(_warehouse_has_active_queries))
@@ -206,6 +210,7 @@ async def shutdown_event():
     shutdown_scheduler()
 
 from web import sandbox_client, sandbox_gateway
+from web import http_security
 from web.governance import routes as governance_routes
 app.include_router(governance_routes.router)
 app.include_router(sandbox_gateway.router)
@@ -219,6 +224,8 @@ from web import apps as apps_module
 app.include_router(apps_module.router)                    # /apps/* + /api/apps* : embedded HTML apps, sandboxed-iframe only (web/apps.py)
 from web import dashboard_apps as dashboard_apps_module
 app.include_router(dashboard_apps_module.router)          # /api/dashboard-apps* + dashboard spec/widget edit : dashboards with pages and typed parameters (web/dashboard_apps.py)
+from web import portal_admin as portal_admin_module
+app.include_router(portal_admin_module.router)            # /api/portal/* : audiences, approver team, supplier invitations (web/portal_admin.py)
 
 
 @app.middleware("http")
@@ -236,14 +243,6 @@ _MUST_CHANGE_PASSWORD_ALLOWED = {"/api/auth/change-password", "/api/auth/logout"
                                  "/api/auth/saml/logout", "/api/auth/saml/sls"}
 
 
-def _gate_session_user(request: Request, token: str) -> Optional[Dict[str, Any]]:
-    """auth.session_user for the gate middlewares, computed once per request (three gates ask)."""
-    cached = getattr(request.state, "_dkw_gate_user", None)
-    if cached is not None and cached[0] == token:
-        return cached[1]
-    user = auth_session_user(token)
-    request.state._dkw_gate_user = (token, user)
-    return user
 
 
 # /api/* paths that answer without a session: the steps of signing in (each checks its own one-time token, challenge or IdP
@@ -321,6 +320,41 @@ async def _must_change_password_gate(request: Request, call_next):
                 "must_change_password": True})
     return await call_next(request)
 
+# A `release_approver` (member of the supplier portal's approver team) reaches only these in the studio: its own session, sign-out,
+# two-factor and passkey settings, the release review and the portal reports. Exact paths, and prefixes ending in "/".
+_APPROVER_ALLOWED = ("/api/auth/me", "/api/auth/logout", "/api/auth/sessions", "/api/auth/sessions/", "/api/auth/webauthn/",
+                     "/api/auth/mfa/", "/api/auth/change-password", "/api/portal/review", "/api/portal/review/",
+                     "/api/portal/reports", "/api/portal/reports/")
+
+
+_APPROVER_PATTERNS = (re.compile(r"/api/portal/datasets/[^/]+/withdraw"),)      # POST: a team member withdraws a release
+
+
+def approver_may(method: str, path: str) -> bool:
+    if is_public_api(method, path):
+        return True
+    if method == "POST" and any(rx.fullmatch(path) for rx in _APPROVER_PATTERNS):
+        return True
+    return any(path == p or (p.endswith("/") and path.startswith(p)) for p in _APPROVER_ALLOWED)
+
+
+@app.middleware("http")
+async def _approver_gate(request: Request, call_next):
+    """A release approver's session is confined to `_APPROVER_ALLOWED` (403 on every other /api route), so the role reaches nothing
+    of the studio's data or administration even where a route only checks "signed in". The SPA shell stays reachable."""
+    path = request.url.path
+    if path.startswith("/api/") and not path.startswith("/api/sandbox/") and not approver_may(request.method, path):
+        token = request.cookies.get(COOKIE_NAME)
+        header = request.headers.get("Authorization") or ""
+        if not token and header.startswith("Bearer "):
+            token = header[7:].strip()
+        if token:
+            user = _gate_session_user(request, token)
+            if user and user.get("role") == "release_approver":
+                return JSONResponse(status_code=403, content={"detail": "Release approvers can only review releases here.", "approver_only": True})
+    return await call_next(request)
+
+
 # What a user who has to enrol in two-factor authentication (organisation policy, deadline passed) may still call.
 _MFA_ENROLLMENT_ALLOWED = {"/api/auth/change-password", "/api/auth/logout", "/api/auth/me", "/api/auth/login", "/api/auth/login/mfa",
                            "/api/auth/mfa/status", "/api/auth/mfa/setup", "/api/auth/mfa/enable",
@@ -347,90 +381,6 @@ async def _mfa_policy_gate(request: Request, call_next):
                     "detail": "Your organisation requires two-factor authentication. Turn it on to continue.", "mfa_enrollment_required": True})
     return await call_next(request)
 
-# What a request may still do while its own account is blocked by a per-user/role network policy: see it and sign out.
-_NETWORK_POLICY_ALLOWED = {"/api/auth/logout", "/api/auth/me"}
-
-
-@app.middleware("http")
-async def _network_policy_gate(request: Request, call_next):
-    """
-    Per-user or per-role network policy (web/ip_allowlist.py), on top of the global allowlist below. Unlike that one, this can only
-    ever apply to an authenticated session: there is no identity yet to check a per-user policy against for the login page itself,
-    an SSO callback or /docs, so those stay governed by the global allowlist alone. Only ever gates /api/*, mirroring
-    `_must_change_password_gate` (including its staleness check) so the SPA shell can still load and the account holder can see why
-    they are blocked and sign out; a direct API call cannot skip it either.
-    """
-    path = request.url.path
-    if not path.startswith("/api/") or path in _NETWORK_POLICY_ALLOWED or path.startswith("/api/sandbox/"):
-        return await call_next(request)
-    token = request.cookies.get(COOKIE_NAME)
-    if token:
-        user = _gate_session_user(request, token)
-        if user:
-            from web import ip_allowlist
-            try:
-                ok, policy, client = ip_allowlist.check_user_network(user, request.client.host if request.client else None, dict(request.headers))
-            except Exception as exc:                        # a bug here must not lock everybody out; it is logged loudly
-                logger.error(f"per-user network policy check failed, letting the request through: {exc}", exc_info=True)
-                return await call_next(request)
-            if not ok:
-                ip_allowlist.record("block", client, request.method, path, source="network_policy",
-                                    principal=f"{policy['principal_type']}:{policy['principal_id']}")
-                return JSONResponse(status_code=403, content={
-                    "detail": "Your account's network policy does not allow access from your current address.",
-                    "ip_blocked": True, "your_address": client.get("text", "")})
-    return await call_next(request)
-
-
-_CSRF_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
-_CSRF_EXEMPT = {"/api/auth/saml/acs"}      # the IdP's own cross-site POST (it carries no session cookie anyway: SameSite=Lax)
-
-
-def _csrf_trusted_hosts() -> set:
-    out = set()
-    for o in (os.getenv("CSRF_TRUSTED_ORIGINS", "") or "").split(","):
-        o = o.strip().lower()
-        if o:
-            from urllib.parse import urlparse
-            out.add(urlparse(o).netloc if "://" in o else o)
-    return out
-
-
-def csrf_verdict(method: str, path: str, headers: Dict[str, str], has_session_cookie: bool) -> Optional[str]:
-    """None = allowed, else the reason a state-changing request is refused as cross-site. Applies only to requests that carry the
-    session cookie (bearer-token clients -- SCIM, Delta Sharing, S3 hooks, apps, the sandbox -- cannot be forged by a browser).
-    Order: Fetch Metadata (`Sec-Fetch-Site`, every current browser), then `Origin`, then `Referer`; a request with none of them is
-    not from a current browser and is let through (SameSite=Lax already keeps the cookie off cross-site POSTs). The expected host
-    is the request's own Host header (a proxy that keeps Host -- Traefik does by default -- needs nothing), plus
-    CSRF_TRUSTED_ORIGINS."""
-    if method.upper() not in _CSRF_METHODS or not has_session_cookie or path in _CSRF_EXEMPT:
-        return None
-    if os.getenv("CSRF_CHECK", "on").strip().lower() in ("off", "0", "false", "no"):
-        return None
-    h = {k.lower(): v for k, v in headers.items()}
-    site = h.get("sec-fetch-site", "").strip().lower()
-    if site in ("same-origin", "none"):
-        return None
-    host = h.get("host", "").strip().lower()
-    allowed = {host} | _csrf_trusted_hosts()
-    from urllib.parse import urlparse
-    origin = h.get("origin", "").strip()
-    if origin:
-        if origin.lower() == "null":
-            return "Origin: null"
-        if urlparse(origin.lower()).netloc in allowed:
-            return None
-        return f"Origin {origin[:100]}"
-    referer = h.get("referer", "").strip()
-    if referer:
-        if urlparse(referer.lower()).netloc in allowed:
-            return None
-        return "Referer from another site"
-    if site in ("same-site", "cross-site"):
-        return f"Sec-Fetch-Site: {site}"
-    return None
-
-
 _VOLUME_UPLOAD_PATH = re.compile(r"^/api/volumes/[^/]+/[^/]+/[^/]+/upload$")
 
 
@@ -449,68 +399,14 @@ async def _volume_upload_size_gate(request: Request, call_next):
     return await call_next(request)
 
 
-@app.middleware("http")
-async def _csrf_origin_gate(request: Request, call_next):
-    """Refuses cross-site state-changing requests made with the session cookie (CSRF), beyond what SameSite=Lax already blocks:
-    a sibling subdomain counts as same-site for Lax, but not as same-origin here. See csrf_verdict."""
-    why = csrf_verdict(request.method, request.url.path, dict(request.headers), COOKIE_NAME in request.cookies)
-    if why:
-        logger.warning(f"CSRF: refused {request.method} {request.url.path} ({why})")
-        return JSONResponse(status_code=403, content={"detail": "Cross-site request refused. Reload the page and try again.", "csrf": True})
-    return await call_next(request)
-
-
-@app.middleware("http")
-async def _ip_allowlist_gate(request: Request, call_next):
-    """
-    Per-deployment IP allowlist (web/ip_allowlist.py). Defined last of the gates so it runs first: an address outside the rules gets a 403 before
-    login, SSO callbacks, the UI shell or /docs are served. Off by default; `monitor` only records what would have been refused.
-    """
-    from web import ip_allowlist
-    try:
-        peer = request.client.host if request.client else None
-        verdict, client, why = ip_allowlist.check_request(peer, dict(request.headers), request.url.path,
-                                                          sandbox_peer=sandbox_client.is_sandbox_peer(peer))
-    except Exception as exc:                                   # a bug here must not lock everybody out; it is logged loudly
-        logger.error(f"IP allowlist check failed, letting the request through: {exc}", exc_info=True)
-        return await call_next(request)
-    if verdict == "allow":
-        return await call_next(request)
-    ip_allowlist.record(verdict, client, request.method, request.url.path)
-    if verdict == "would_block":
-        return await call_next(request)
-    if request.url.path.startswith("/api/"):
-        return JSONResponse(status_code=403, content={"detail": "Access from your network address is not allowed.", "ip_blocked": True, "your_address": client["text"]})
-    from fastapi.responses import HTMLResponse
-    return HTMLResponse(status_code=403, content=f"<!doctype html><title>Access denied</title><body style='font-family:sans-serif;margin:3rem'><h2>Access denied</h2><p>This Data Kiln Works Studio only accepts connections from approved networks. Your address is <code>{client['text'] or 'unknown'}</code>.</p><p>Ask an administrator to add it.</p></body>")
-
-
-_SECURITY_HEADERS = {
-    "X-Content-Type-Options": "nosniff",
-    "X-Frame-Options": "SAMEORIGIN",
-    "Referrer-Policy": "same-origin",
-    "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
-}
-
-
-@app.middleware("http")
-async def _security_headers(request: Request, call_next):
-    """Baseline browser hardening on every response, including the gates' own refusals (defined after the IP allowlist gate so it
-    wraps it). `setdefault`: a route that sets its own (web/apps.py: CSP, frame-ancestors) keeps it. HSTS only over https.
-    Every HTML response gets a Content-Security-Policy (web/csp.py) whose script nonce is the one the template rendered
-    (`request.state.csp_nonce`, made here before the route runs)."""
-    from web import csp
-    request.state.csp_nonce = csp.new_nonce()
-    resp = await call_next(request)
-    for k, v in _SECURITY_HEADERS.items():
-        resp.headers.setdefault(k, v)
-    name = csp.header_name()
-    if name and (resp.headers.get("content-type") or "").startswith("text/html") \
-            and "content-security-policy" not in resp.headers and "content-security-policy-report-only" not in resp.headers:
-        resp.headers[name] = csp.policy_for(request.url.path, request.state.csp_nonce)
-    if _request_is_https(request):
-        resp.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
-    return resp
+# The middlewares shared with the supplier portal (network policy, CSRF, IP allowlist, security headers + CSP) live in
+# web/http_security.py; registered here after the studio-only gates above, so they wrap them exactly as before.
+http_security.install(app, "studio", cookie_name=COOKIE_NAME)
+_gate_session_user = http_security.gate_session_user
+csrf_verdict = http_security.csrf_verdict
+_request_is_https = http_security.request_is_https
+_cookie_secure = http_security.cookie_secure
+_SECURITY_HEADERS = http_security.SECURITY_HEADERS
 
 
 BASE_DIR =os.path.dirname(os.path.abspath(__file__))
@@ -817,34 +713,6 @@ def _mfa_policy_view(u: Dict[str, Any]) -> Dict[str, Any]:
         return {"required": False, "state": "off", "deadline": None, "days_left": None, "enrolled": bool(u.get("mfa_enabled"))}
 
 
-def _request_is_https(request: Optional[Request]) -> bool:
-    """https as the browser sees it: the socket itself, or X-Forwarded-Proto from a trusted proxy (the studio runs with
-    --no-proxy-headers, so uvicorn never rewrites the scheme by itself)."""
-    if request is None:
-        return False
-    if request.url.scheme == "https":
-        return True
-    proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
-    if proto != "https":
-        return False
-    from web import ip_allowlist
-    try:
-        return ip_allowlist.is_trusted_proxy(request.client.host if request.client else None)
-    except Exception:
-        return False
-
-
-def _cookie_secure(request: Optional[Request], hint: bool = False) -> bool:
-    """`Secure` for the session cookie. COOKIE_SECURE=true|false overrides; `auto` (default) = https detected (or `hint`, the SSO
-    paths' own https base URL). Behind a proxy that is not in TRUSTED_PROXIES set COOKIE_SECURE=true."""
-    env = os.getenv("COOKIE_SECURE", "auto").strip().lower()
-    if env in ("1", "true", "yes", "on"):
-        return True
-    if env in ("0", "false", "no", "off"):
-        return False
-    return hint or _request_is_https(request)
-
-
 def _session_response(u: Dict[str, Any], request: Optional[Request] = None, method: str = "password") -> JSONResponse:
     """Records the login and returns the session (cookie + user), shared by every password-based sign-in path."""
     record_user_login(u["id"])
@@ -1144,6 +1012,8 @@ async def create_passkey_only_user(payload: PasskeyOnlyUserPayload, current_user
     from web.auth import create_passwordless_user
     if not webauthn_auth.available():
         raise HTTPException(status_code=400, detail="Passkeys are not available on this server (the webauthn package is not installed).")
+    if payload.role == "external":
+        raise HTTPException(status_code=400, detail="Supplier (external) accounts are created by inviting them to a portal audience.")
     try:
         u = await asyncio.to_thread(create_passwordless_user, payload.username, payload.display_name or "", payload.role)
         enr = await asyncio.to_thread(webauthn_auth.issue_enrollment, u["id"], current_user["username"])
@@ -1195,6 +1065,8 @@ async def enroll_options(payload: EnrollOptionsPayload, request: Request):
     from web import webauthn_auth
     try:
         u = await asyncio.to_thread(webauthn_auth.enrollment_user, payload.token)
+        if u.get("role") == "external":                   # a supplier's passkey belongs to the portal's hostname (web/portal.py)
+            raise webauthn_auth.WebAuthnError("This enrolment link is not valid.")
         out = await asyncio.to_thread(webauthn_auth.registration_options, u, dict(request.headers), True, "enroll")
     except webauthn_auth.WebAuthnError as exc:
         raise _webauthn_error(exc)
@@ -1207,6 +1079,8 @@ async def enroll_verify(payload: EnrollVerifyPayload, request: Request):
     from web import webauthn_auth, mfa_policy
     try:
         u = await asyncio.to_thread(webauthn_auth.enrollment_user, payload.token)
+        if u.get("role") == "external":
+            raise webauthn_auth.WebAuthnError("This enrolment link is not valid.")
         await asyncio.to_thread(webauthn_auth.finish_registration, u, payload.challenge_id, payload.credential, payload.name, dict(request.headers), True, "enroll")
         await asyncio.to_thread(webauthn_auth.consume_enrollment, payload.token)
     except webauthn_auth.WebAuthnError as exc:
@@ -1262,7 +1136,8 @@ async def passkey_login(payload: PasskeyLoginPayload, request: Request):
     except webauthn_auth.WebAuthnError as exc:
         raise HTTPException(status_code=401, detail=str(exc))
     u = get_user_by_id(uid)
-    if not u or u.get("is_active", 1) != 1 or u.get("deleted_at") or (u.get("auth_source") or "local") not in ("local", "ldap"):
+    if not u or u.get("is_active", 1) != 1 or u.get("deleted_at") or (u.get("auth_source") or "local") not in ("local", "ldap") \
+            or u.get("role") == "external":                # suppliers sign in on the portal only
         raise HTTPException(status_code=401, detail="This passkey cannot be used to sign in.")
     return _session_response(u, request, "passkey")
 
@@ -2056,6 +1931,8 @@ async def create_user_endpoint(
     payload: UserCreateRequest,
     current_user: Dict[str, Any] = Depends(require_role(["admin"]))
 ):
+    if payload.role == "external":
+        raise HTTPException(status_code=400, detail="Supplier (external) accounts are created by inviting them to a portal audience.")
     try:
         name = payload.display_name or payload.full_name or payload.username
         new_u = create_user(
@@ -6922,6 +6799,9 @@ async def save_job_endpoint(payload: Dict[str, Any], request: Request):
     for computed in ("last_run", "recent_runs", "next_run", "run_as"):          # fields the list endpoint adds; a client that echoes a job back must not persist them
         payload.pop(computed, None)
     existing = get_job(payload.get("id")) if payload.get("id") else None
+    if (existing or {}).get("managed_by") or payload.get("managed_by"):
+        # The supplier portal's build jobs (web/portal_build.py) follow their dataset; they change with the dataset, never here.
+        raise HTTPException(status_code=409, detail="This job is managed by the supplier portal; change the dataset instead.")
     if existing and existing.get("created_by") and user.get("role") != "admin" and existing["created_by"] != user.get("username"):
         raise HTTPException(status_code=403, detail="Only the job's owner or an admin can change it.")
     # Ownership is server-side: jobs run as their owner, so the client must not be able to name one.
@@ -6944,6 +6824,8 @@ async def get_job_endpoint(job_id: str):
 async def delete_job_endpoint(job_id: str, request: Request):
     user = await resolve_principal(request)
     existing = get_job(job_id)
+    if (existing or {}).get("managed_by"):
+        raise HTTPException(status_code=409, detail="This job is managed by the supplier portal; withdraw the dataset instead.")
     if existing and existing.get("created_by") and user.get("role") != "admin" and existing["created_by"] != user.get("username"):
         raise HTTPException(status_code=403, detail="Only the job's owner or an admin can delete it.")
     ok = delete_job(job_id)
@@ -9618,6 +9500,8 @@ def _groups_call(fn, *args, **kw):
         return fn(*args, **kw)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
+    except groups.MembershipConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
     except groups.GroupError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 

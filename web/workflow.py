@@ -294,6 +294,19 @@ def execute_task(task: Dict[str, Any], conn, principal=None) -> Dict[str, Any]:
                 "output": log_output
             }
 
+        elif task_type == "materialize":
+            # Always built as the dataset's audience, whatever the job's principal (web/portal_build.py).
+            from web import portal_build
+            out = portal_build.run_task(str(params.get("dataset_id") or ""), conn)
+            if out.get("status") == "failed":
+                raise RuntimeError(out.get("error") or "The portal build failed.")
+            duration_sec = round(time.perf_counter() - t0, 3)
+            log_output = (f"Portal copy built: {out.get('rows')} rows, Delta version {out.get('delta_version')}." if out.get("status") == "ok"
+                          else f"Portal copy not written: {out.get('reason')}")
+            return {"task_id": task["id"], "task_name": task_name, "name": task_name, "task_type": task_type, "type": task_type,
+                    "status": "SUCCESS", "started_at": started_at, "finished_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                    "duration_sec": duration_sec, "output_log": log_output, "output": log_output}
+
         elif task_type == "notebook":
             from web.governance import gateway
             gateway.deny_if_subject(principal, "Notebook tasks")
@@ -472,7 +485,7 @@ def execute_task(task: Dict[str, Any], conn, principal=None) -> Dict[str, Any]:
 # =====================================================================================================================
 
 RUN_IF = ("all_success", "all_done", "at_least_one_failed", "all_failed", "at_least_one_success", "none_failed")
-TASK_TYPES = ("sql", "optimize", "notebook", "ingest", "dbt")
+TASK_TYPES = ("sql", "optimize", "notebook", "ingest", "dbt", "materialize")   # materialize: supplier-portal copies, managed jobs only
 MAX_CHAIN_DEPTH = 5
 DEFAULT_PARAM_PATTERN = re.compile(r"^[A-Za-z0-9_.:@\- ]{0,100}$")
 _PARAM_REF = re.compile(r"\{\{\s*params\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
@@ -565,6 +578,13 @@ def _task_write_targets(task: Dict[str, Any]) -> Optional[List[str]]:
     if ttype in ("optimize", "ingest"):
         t = str(params.get("target_table") or "").strip().lower()
         return [t] if t else None
+    if ttype == "materialize":
+        try:
+            from web import portal_store
+            ds = portal_store.get_dataset(str(params.get("dataset_id") or ""))
+            return [portal_store.copy_table_name(ds)] if ds else None
+        except Exception:
+            return None
     return None                                          # notebook, dbt, or an unrecognised type
 
 
@@ -647,6 +667,12 @@ def validate_job(job: Dict[str, Any]) -> Dict[str, Any]:
         who = f"Task '{t['id']}'"
         if str(t.get("type", "sql")).lower() not in TASK_TYPES:
             raise JobValidationError(f"{who}: the type must be one of {', '.join(TASK_TYPES)}.")
+        if str(t.get("type", "sql")).lower() == "materialize":
+            # Builds a supplier-portal copy (web/portal_build.py); only the job the portal manages for a dataset may have one.
+            if job.get("managed_by") != "portal":
+                raise JobValidationError(f"{who}: materialize tasks belong to the jobs the supplier portal manages.")
+            if not re.match(r"^ds_[0-9a-f]{10}$", str((t.get("parameters") or {}).get("dataset_id") or "")):
+                raise JobValidationError(f"{who}: a materialize task names a dataset id.")
         deps = t.get("depends_on") or []
         if not isinstance(deps, list) or any(d not in seen or d == t["id"] for d in deps):
             raise JobValidationError(f"{who}: depends_on must list other tasks of this job.")

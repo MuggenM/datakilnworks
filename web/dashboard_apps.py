@@ -689,6 +689,17 @@ def _name(v: Optional[str], fallback: str) -> str:
 # Routes
 # --------------------------------------------------------------------------------------------------------------------
 
+def _portal_rule(d: Dict[str, Any]) -> None:
+    """An app released to supplier audiences (web/portal_apps.py) must keep reading only their datasets: checked on every save (and
+    again at every portal query)."""
+    if d.get("portal"):
+        from web import portal_apps
+        try:
+            portal_apps.validate_portal_app(d)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=f"This app is released on the supplier portal: {e}")
+
+
 def _is_app(d: Dict[str, Any]) -> bool:
     return bool(d.get("pages"))
 
@@ -798,6 +809,7 @@ async def save_spec(dashboard_id: str, payload: SpecPayload, user: Dict[str, Any
     except SpecError as e:
         raise HTTPException(status_code=400, detail=str(e))
     d["parameters"], d["pages"], d["widgets"] = cleaned["parameters"], cleaned["pages"], cleaned["widgets"]
+    _portal_rule(d)
     save_dashboards_store(dashboards)
     return {"success": True, "parameters": d["parameters"], "pages": d["pages"]}
 
@@ -835,6 +847,7 @@ async def update_widget(dashboard_id: str, widget_id: str, payload: WidgetUpdate
         raise HTTPException(status_code=400, detail=str(e))
     cleaned["id"] = widget_id
     d["widgets"] = [cleaned if x["id"] == widget_id else x for x in d["widgets"]]
+    _portal_rule(d)
     save_dashboards_store(dashboards)
     principal = await resolve_principal(request)
     out = dict(cleaned)

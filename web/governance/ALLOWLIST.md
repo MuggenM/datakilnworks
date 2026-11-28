@@ -17,6 +17,14 @@ reason it does not need to. `file.py::*` covers every function in a file.
 | apps.py::update_app_meta | sqlite | Updates the `apps` metadata row (name/visibility) |
 | apps.py::delete_app | sqlite | Deletes the `apps` metadata row; the actual data-reading site, `_run_app_query`, is governed (`gov_gateway.govern_sql`) and is not in this list |
 | autoloader.py::* | sqlite | SQLite checkpoint store |
+| portal_apps.py::_execute | executor | Runs only `gov.sql` that `_govern` produced for the supplier viewer (enforce_sql_permissions + govern_sql as Principal.from_user) on a connection with only the portal catalog attached |
+| portal_apps.py::rewrite_ds | sqlite | Rewrites `ds.<name>` to `portal.<audience>.<name>` in the SQL text with sqlglot; executes nothing |
+| portal_build.py::_builds | sqlite | Reads portal_builds bookkeeping rows (portal.db) to decide whether a copy is stale |
+| portal_build.py::_record | sqlite | Writes a portal_builds bookkeeping row (portal.db); the build's own query in `compute` is governed as the audience |
+| portal_build.py::_set_state | sqlite | Release state transition approved -> published in portal.db |
+| portal_build.py::audience_state_hash | sqlite | Reads the audience group's grants (auth.db) and principal attributes (governance.db) to detect stale copies; no user SQL |
+| portal_release.py::_transition | sqlite | One conditional UPDATE of a release's state in portal.db (four-eyes: the first decision wins); no user SQL |
+| portal_store.py::* | sqlite | Supplier-portal store (portal.db: audiences, dataset definitions, builds, the append-only audit trail); runs no user SQL, the copies are built in web/portal_build.py |
 | permissions.py::* | sqlite | Catalog ACL store (auth.db, SQLite); the SQL fence itself only parses text with sqlglot and executes nothing |
 | app.py::search_principals_endpoint | sqlite | Looks up users in the SQLite account store for the share dialog |
 | autoloader_s3.py::configure_duckdb | system | Only installs httpfs and an S3 secret on the ingestion's private in-memory connection; runs no data query |

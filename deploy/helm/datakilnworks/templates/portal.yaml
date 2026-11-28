@@ -1,0 +1,81 @@
+{{- if .Values.portal.enabled }}
+# The supplier portal (web/portal.py, proposals/supplier-portal.md): a second process from the same image that mounts ONLY the portal routes
+# and serves only supplier (external) accounts. It shares the warehouse volume (its released copies and the portal audit trail; written, so
+# not read-only) and the keys volume (auth.db and the session signing key) with the studio. With ReadWriteOnce volumes it runs on the
+# studio's node. It gets no service account token and nothing to talk to inside the cluster.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "dkw.fullname" . }}-portal
+  labels: {{- include "dkw.labels" . | nindent 4 }}
+    app.kubernetes.io/component: portal
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: datakilnworks-portal
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: datakilnworks-portal
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/component: portal
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if or (eq .Values.persistence.warehouse.accessMode "ReadWriteOnce") (eq .Values.persistence.keys.accessMode "ReadWriteOnce") }}
+      affinity:                    # ReadWriteOnce volumes are shared by pods on the same node only: stay next to the studio
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels: {{- include "dkw.studioSelector" . | nindent 18 }}
+      {{- end }}
+      containers:
+        - name: portal
+          image: {{ include "dkw.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["python", "-m", "uvicorn", "web.portal:portal", "--host", "0.0.0.0", "--port", "{{ .Values.portal.port }}", "--no-proxy-headers"]
+          ports:
+            - {name: http, containerPort: {{ .Values.portal.port }}}
+          env:
+            - {name: WAREHOUSE_DIR, value: /workspace/warehouse}
+            - {name: DKW_SECRETS_DIR, value: /workspace/secrets}
+            - {name: GOVERNANCE_REQUIRE_AUTH, value: "true"}
+            - {name: PORTAL, value: "on"}
+            - {name: PORTAL_PUBLIC_URL, value: {{ required "portal.publicUrl is required when portal.enabled" .Values.portal.publicUrl | quote }}}
+            - {name: WEBAUTHN_RP_ID, value: {{ required "portal.rpId is required when portal.enabled" .Values.portal.rpId | quote }}}
+            - {name: WEBAUTHN_ORIGINS, value: {{ .Values.portal.publicUrl | quote }}}
+            {{- range $k, $v := .Values.portal.env }}
+            - {name: {{ $k }}, value: {{ $v | quote }}}
+            {{- end }}
+          readinessProbe:
+            httpGet: {path: /, port: http}
+            periodSeconds: 10
+          resources: {{- toYaml .Values.portal.resources | nindent 12 }}
+          volumeMounts:
+            - {name: warehouse, mountPath: /workspace/warehouse}
+            - {name: secrets, mountPath: /workspace/secrets}
+      volumes:
+        - name: warehouse
+          persistentVolumeClaim: {claimName: {{ include "dkw.claim" (dict "root" . "key" "warehouse") }}}
+        - name: secrets
+          persistentVolumeClaim: {claimName: {{ include "dkw.claim" (dict "root" . "key" "keys") }}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "dkw.fullname" . }}-portal
+  labels: {{- include "dkw.labels" . | nindent 4 }}
+spec:
+  type: {{ .Values.service.type }}
+  selector:
+    app.kubernetes.io/name: datakilnworks-portal
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  ports:
+    - {name: http, port: {{ .Values.service.port }}, targetPort: http}
+{{- end }}
