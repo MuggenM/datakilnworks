@@ -97,6 +97,51 @@ services:
           memory: 1G
     restart: unless-stopped
 
+  # The supplier portal (web/portal.py, proposals/supplier-portal.md): a second process from the same image that mounts ONLY the portal
+  # routes (passkey sign-in for outside suppliers, their released data). It shares the accounts, sessions and warehouse with the studio,
+  # refuses every internal account, and has no Docker socket, sandbox or controller network. PORTAL=off answers 503 everywhere.
+  # A supplier's passkey belongs to the portal's own hostname: set PORTAL_PUBLIC_URL and PORTAL_RP_ID to the address suppliers use.
+  datakilnworks-portal:
+    image: localspark-lakehouse-notebook
+    container_name: local-datakilnworks-portal
+    depends_on:
+      datakilnworks-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/', timeout=3)"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    command: ["python", "-m", "uvicorn", "web.portal:portal", "--host", "0.0.0.0", "--port", "8000", "--no-proxy-headers"]
+    ports:
+      - "${PORTAL_PORT:-8892}:8000"
+    environment:
+      - WAREHOUSE_DIR=/workspace/warehouse
+      - DKW_SECRETS_DIR=/workspace/secrets
+      - DKW_COMPUTE_SECRETS_DIR=/workspace/compute-secrets
+      - GOVERNANCE_REQUIRE_AUTH=${GOVERNANCE_REQUIRE_AUTH:-true}
+      - PORTAL=${PORTAL:-on}
+      - PORTAL_PUBLIC_URL=${PORTAL_PUBLIC_URL:-http://localhost:8892}
+      - WEBAUTHN_RP_ID=${PORTAL_RP_ID:-localhost}
+      - WEBAUTHN_ORIGINS=${PORTAL_PUBLIC_URL:-http://localhost:8892}
+      - TRUSTED_PROXIES=${TRUSTED_PROXIES:-}
+      - IP_ALLOWLIST_OVERRIDE=${IP_ALLOWLIST_OVERRIDE:-}
+      - COOKIE_SECURE=${PORTAL_COOKIE_SECURE:-auto}
+    volumes:
+      - ./warehouse:/workspace/warehouse
+      - ./web:/workspace/web
+      - dkw-secrets:/workspace/secrets
+      - dkw-compute-secrets:/workspace/compute-secrets
+    networks:
+      - default
+      - proxy-net
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+    restart: unless-stopped
+
   # Optional TLS reverse proxy: `docker compose --profile proxy up -d` (see deploy/traefik/README.md). File provider only: Traefik never gets the Docker
   # socket. Set DELTA_SHARING_ENDPOINT to the public https address so Delta Sharing profiles and file links use it.
   traefik:
@@ -123,6 +168,9 @@ services:
       - --certificatesresolvers.le.acme.httpchallenge.entrypoint=web
       - --entrypoints.websecure.http.tls.certresolver=${TRAEFIK_CERT_RESOLVER:-}
       - --entrypoints.websecure.http.tls.domains[0].main=${TRAEFIK_DOMAIN:-localhost}
+    environment:
+      # The supplier portal's own hostname (deploy/traefik/dynamic/routers.yml): requests for it go to the portal, never the studio.
+      - PORTAL_HOST=${PORTAL_HOST:-portal.localhost}
     ports:
       - "${TRAEFIK_HTTP_PORT:-8080}:80"
       - "${TRAEFIK_HTTPS_PORT:-8443}:443"

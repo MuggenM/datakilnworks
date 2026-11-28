@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Supplier portal</title>
+  <link rel="stylesheet" href="/static/portal/portal.css">
+  <script src="/static/portal/portal.js" defer></script>
+</head>
+<body>
+  <header class="bar">
+    <span class="brand">Data Kiln Works · Supplier portal</span>
+    <span id="who" class="who" hidden></span>
+    <button id="signout" type="button" class="link" hidden>Sign out</button>
+  </header>
+  <main>
+    <section id="signin" class="card" hidden>
+      <h1>Sign in</h1>
+      <p>Use the passkey you registered for this portal.</p>
+      <button id="signin-btn" type="button" class="primary">Sign in with a passkey</button>
+    </section>
+    <section id="enroll" class="card" hidden>
+      <h1>Set up your passkey</h1>
+      <p id="enroll-for"></p>
+      <label for="enroll-name">Name for this passkey</label>
+      <input id="enroll-name" type="text" maxlength="60" value="My passkey" autocomplete="off">
+      <button id="enroll-btn" type="button" class="primary">Create passkey</button>
+    </section>
+    <section id="home" class="card" hidden>
+      <h1>Welcome</h1>
+      <p id="home-text"></p>
+    </section>
+    <p id="error" class="error" role="alert" hidden></p>
+  </main>
+</body>
+</html>

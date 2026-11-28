@@ -73,6 +73,18 @@ docker compose exec datakilnworks-studio python scratch/test_sql_native_inferenc
   registered by `install(app, surface, cookie_name=...)` after an app's own gates (the studio's `_api_auth_gate`,
   `_must_change_password_gate`, `_mfa_policy_gate`, `_volume_upload_size_gate` stay in app.py; `app._cookie_secure`,
   `app.csrf_verdict` etc. are aliases). `csp.policy_for(path, nonce, surface)`: the portal gets `script-src 'self'` only.
+- **Supplier portal** (`web/portal.py`, design `proposals/supplier-portal.md`, plan `proposals/supplier-portal-plan.md`): a SECOND
+  ASGI app (`uvicorn web.portal:portal`, compose service `datakilnworks-portal` on `PORTAL_PORT` 8892, Traefik router on
+  `PORTAL_HOST` under the proxy profile) that mounts only `PORTAL_ROUTES` (passkey options/login, enrol options/verify, logout,
+  `GET /portal/api/me`, `GET /` = `web/static/portal/index.html` served as a file, `/static/portal`), no OpenAPI/docs, and never
+  imports `web.app`. It serves only `external` accounts (`session_user(..., surface="portal")`), from its own cookie
+  `dkw_portal_session` (cookies ignore ports; never a bearer token); the studio refuses external sessions, their enrolment links
+  and their passkey sign-in. Own gates, innermost first: default deny for `/portal/api/*` except the four sign-in steps, a 64 KB
+  body cap (no Content-Length with a body = 411), `PORTAL=off` = 503 everywhere; then `http_security.install(portal, "portal")`.
+  The page is plain JS (`portal.js`, `textContent` only, nothing inline: the portal CSP is `script-src 'self'`, no eval). The
+  supplier's passkey belongs to the portal's host (`WEBAUTHN_RP_ID=${PORTAL_RP_ID}`, `WEBAUTHN_ORIGINS=${PORTAL_PUBLIC_URL}` on
+  that service). Test: `scratch/test_portal_surface.py` (route list, every studio operation 404 on the portal and 401 to an
+  external session, enrol + sign in with the software passkey of `scratch/_soft_passkey.py`).
 - `web/ldap_auth.py` is that module for LDAP: real service-account bind, user search (filter-escaped), bind-as-user for the
   password check, group-to-role mapping, and `sync_user`/`sync_all` to re-resolve role/active status against the directory
   later (not just at login). `/api/auth/login` in `app.py` routes to it only when there is no local account yet or the

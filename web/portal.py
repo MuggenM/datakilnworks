@@ -1,0 +1,238 @@
+"""
+The supplier portal: a second ASGI app (`uvicorn web.portal:portal`, compose service `datakilnworks-portal`) that faces outside
+suppliers and mounts ONLY the portal routes (`PORTAL_ROUTES`, checked exactly by scratch/test_portal_surface.py). Design:
+proposals/supplier-portal.md.
+
+It shares the accounts, sessions and SQLite files with the studio but never imports web.app: nothing of the studio's 600+ routes
+can be reached through it. Only `external` accounts are served (`auth.session_user(..., surface="portal")`), and the studio
+refuses those, so each process only ever serves its own kind of account. Sessions travel in the portal's own cookie
+(`dkw_portal_session`; cookies ignore ports, so on one host the studio's cookie would otherwise reach the portal), never as a
+bearer token. There is no password sign-in: a supplier enrols through a single-use link and signs in with a passkey bound to the
+portal's own hostname (`WEBAUTHN_RP_ID` / `WEBAUTHN_ORIGINS` of the portal service).
+
+The shared security middlewares (web/http_security.py: security headers with the portal CSP, IP allowlist, CSRF, network policy)
+wrap the portal's own gates: PORTAL=off (503 everywhere), a 64 KB body cap, and default deny for /portal/api/*.
+"""
+
+import asyncio
+import logging
+import os
+from typing import Any, Dict, Optional
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from web import auth, http_security
+
+logger = logging.getLogger("localspark.portal")
+os.umask(0o002)        # files the portal creates (its audit rows' database) stay group-writable like the studio's
+
+PORTAL_COOKIE = "dkw_portal_session"
+BODY_CAP = 64 * 1024
+STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "portal")
+
+# The complete list of what the portal mounts: (method, path), plus ("MOUNT", path) for the static files. Anything else is 404.
+PORTAL_ROUTES = {
+    ("POST", "/portal/api/auth/passkey/options"), ("POST", "/portal/api/auth/passkey/login"),
+    ("POST", "/portal/api/auth/enroll/options"), ("POST", "/portal/api/auth/enroll/verify"),
+    ("POST", "/portal/api/auth/logout"), ("GET", "/portal/api/me"), ("GET", "/"),
+    ("MOUNT", "/static/portal"),
+}
+# The sign-in steps answer without a session (each checks its own challenge or single-use link token).
+_PUBLIC = {("POST", "/portal/api/auth/passkey/options"), ("POST", "/portal/api/auth/passkey/login"),
+           ("POST", "/portal/api/auth/enroll/options"), ("POST", "/portal/api/auth/enroll/verify")}
+
+portal = FastAPI(title="Data Kiln Works supplier portal", docs_url=None, redoc_url=None, openapi_url=None)
+
+
+def _off() -> bool:
+    return os.getenv("PORTAL", "on").strip().lower() in ("off", "0", "false", "no")
+
+
+def _token(request: Request) -> Optional[str]:
+    return request.cookies.get(PORTAL_COOKIE) or None
+
+
+def portal_user(request: Request) -> Dict[str, Any]:
+    """The signed-in supplier behind the portal cookie (a live session of an `external` account), else 401."""
+    cached = getattr(request.state, "_dkw_portal_user", None)
+    if cached is not None:
+        return cached
+    user = auth.session_user(_token(request), surface="portal")
+    if not user:
+        raise HTTPException(status_code=401, detail="Please sign in.")
+    request.state._dkw_portal_user = user
+    return user
+
+
+def _view(u: Dict[str, Any]) -> Dict[str, Any]:
+    return {"id": u["id"], "username": u["username"], "display_name": u.get("display_name") or u["username"], "role": u["role"]}
+
+
+# ---------------------------------------------------------------- the portal's own gates (registered first = innermost)
+
+@portal.middleware("http")
+async def _portal_gate(request: Request, call_next):
+    """Default deny for /portal/api/*: everything but the sign-in steps needs a live supplier session."""
+    path = request.url.path
+    if path.startswith("/portal/api/") and (request.method, path) not in _PUBLIC:
+        user = await asyncio.to_thread(auth.session_user, _token(request), "portal")
+        if not user:
+            return JSONResponse(status_code=401, content={"detail": "Please sign in."})
+        request.state._dkw_portal_user = user
+    return await call_next(request)
+
+
+@portal.middleware("http")
+async def _portal_body_cap(request: Request, call_next):
+    """No portal request needs a large body: anything above 64 KB is refused from its Content-Length before a route reads it, and a
+    body without a Content-Length (chunked) is refused outright (uvicorn never delivers more than the declared length)."""
+    if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+        raw = request.headers.get("content-length")
+        if raw is None:
+            if request.headers.get("transfer-encoding"):
+                return JSONResponse(status_code=411, content={"detail": "A Content-Length is required."})
+        else:
+            try:
+                n = int(raw)
+            except ValueError:
+                n = BODY_CAP + 1
+            if n > BODY_CAP:
+                return JSONResponse(status_code=413, content={"detail": "The request is too large."})
+    return await call_next(request)
+
+
+@portal.middleware("http")
+async def _portal_off(request: Request, call_next):
+    """PORTAL=off (read on every request): the portal answers 503 on every path and serves nothing."""
+    if _off():
+        return JSONResponse(status_code=503, content={"detail": "The supplier portal is switched off."})
+    return await call_next(request)
+
+
+http_security.install(portal, "portal", cookie_name=PORTAL_COOKIE)
+
+
+# ---------------------------------------------------------------- sign-in
+
+class EnrollOptionsPayload(BaseModel):
+    token: str
+
+
+class EnrollVerifyPayload(BaseModel):
+    token: str
+    challenge_id: str
+    credential: Dict[str, Any]
+    name: str = ""
+
+
+class PasskeyLoginPayload(BaseModel):
+    challenge_id: str
+    credential: Dict[str, Any]
+
+
+def _audit(actor: str, action: str, target: str, detail: Dict[str, Any]) -> None:
+    from web import mfa_policy
+    mfa_policy._audit(actor, action, target, detail)
+
+
+def _session(u: Dict[str, Any], request: Request, method: str) -> JSONResponse:
+    auth.record_user_login(u["id"])
+    token = auth.create_access_token(u, request=request, method=method)
+    resp = JSONResponse(content={"success": True, "user": _view(u)})
+    http_security.set_session_cookie(resp, token, request, cookie_name=PORTAL_COOKIE)
+    return resp
+
+
+def _supplier_or_none(uid: Optional[str]) -> Optional[Dict[str, Any]]:
+    u = auth.get_user_by_id(uid) if uid else None
+    if not u or u.get("role") != "external" or u.get("is_active", 1) != 1 or u.get("deleted_at"):
+        return None
+    return u
+
+
+def _enrollment_supplier(token: str) -> Dict[str, Any]:
+    from web import webauthn_auth
+    u = webauthn_auth.enrollment_user(token)
+    if u.get("role") != "external":
+        raise webauthn_auth.WebAuthnError("This enrolment link is not valid.")
+    return u
+
+
+@portal.post("/portal/api/auth/enroll/options")
+async def enroll_options(payload: EnrollOptionsPayload, request: Request):
+    """Public (the link's token is the credential): registration options for the supplier account the link belongs to."""
+    from web import webauthn_auth
+    try:
+        u = await asyncio.to_thread(_enrollment_supplier, payload.token)
+        out = await asyncio.to_thread(webauthn_auth.registration_options, u, dict(request.headers), True, "enroll")
+    except webauthn_auth.WebAuthnError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {**out, "username": u["username"], "display_name": u.get("display_name") or u["username"]}
+
+
+@portal.post("/portal/api/auth/enroll/verify")
+async def enroll_verify(payload: EnrollVerifyPayload, request: Request):
+    """Registers the supplier's passkey (user verification required), uses up the link and signs them in."""
+    from web import webauthn_auth
+    try:
+        u = await asyncio.to_thread(_enrollment_supplier, payload.token)
+        await asyncio.to_thread(webauthn_auth.finish_registration, u, payload.challenge_id, payload.credential, payload.name, dict(request.headers), True, "enroll")
+        await asyncio.to_thread(webauthn_auth.consume_enrollment, payload.token)
+    except webauthn_auth.WebAuthnError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    _audit(u["username"], "PASSKEY_ENROLL_USED", f"user:{u['username']}", {"surface": "portal"})
+    return _session(auth.get_user_by_id(u["id"]), request, "passkey enrolment (portal)")
+
+
+@portal.post("/portal/api/auth/passkey/options")
+async def passkey_options(request: Request):
+    """Sign-in step 1 (public): a challenge for a discoverable passkey; nothing about any account is revealed."""
+    from web import webauthn_auth
+    try:
+        return await asyncio.to_thread(webauthn_auth.authentication_options, dict(request.headers), None)
+    except webauthn_auth.WebAuthnError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@portal.post("/portal/api/auth/passkey/login")
+async def passkey_login(payload: PasskeyLoginPayload, request: Request):
+    """Sign-in step 2: a passkey assertion with user verification of an active supplier account is the whole sign-in."""
+    from web import webauthn_auth
+    try:
+        uid = await asyncio.to_thread(webauthn_auth.finish_authentication, payload.challenge_id, payload.credential, dict(request.headers), None)
+    except webauthn_auth.WebAuthnError as exc:
+        raise HTTPException(status_code=401, detail=str(exc))
+    u = _supplier_or_none(uid)
+    if not u:
+        raise HTTPException(status_code=401, detail="This passkey cannot be used to sign in here.")
+    return _session(u, request, "passkey (portal)")
+
+
+@portal.post("/portal/api/auth/logout")
+async def logout(request: Request):
+    """Ends the session on the server (a copy of the token stops working too) and clears the cookie."""
+    await asyncio.to_thread(auth.end_session, _token(request), "signed out (portal)")
+    resp = JSONResponse(content={"success": True})
+    resp.delete_cookie(PORTAL_COOKIE)
+    return resp
+
+
+@portal.get("/portal/api/me")
+async def me(request: Request):
+    return {"authenticated": True, "user": _view(portal_user(request))}
+
+
+# ---------------------------------------------------------------- the page
+
+@portal.get("/")
+async def index():
+    """The viewer page: a static file (no template), plain JS from /static/portal, nothing inline (the portal CSP allows no inline
+    script or style and no eval)."""
+    return FileResponse(os.path.join(STATIC_DIR, "index.html"), media_type="text/html; charset=utf-8",
+                        headers={"Cache-Control": "no-store"})
+
+
+portal.mount("/static/portal", StaticFiles(directory=STATIC_DIR), name="portal-static")

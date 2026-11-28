@@ -1024,6 +1024,8 @@ async def enroll_options(payload: EnrollOptionsPayload, request: Request):
     from web import webauthn_auth
     try:
         u = await asyncio.to_thread(webauthn_auth.enrollment_user, payload.token)
+        if u.get("role") == "external":                   # a supplier's passkey belongs to the portal's hostname (web/portal.py)
+            raise webauthn_auth.WebAuthnError("This enrolment link is not valid.")
         out = await asyncio.to_thread(webauthn_auth.registration_options, u, dict(request.headers), True, "enroll")
     except webauthn_auth.WebAuthnError as exc:
         raise _webauthn_error(exc)
@@ -1036,6 +1038,8 @@ async def enroll_verify(payload: EnrollVerifyPayload, request: Request):
     from web import webauthn_auth, mfa_policy
     try:
         u = await asyncio.to_thread(webauthn_auth.enrollment_user, payload.token)
+        if u.get("role") == "external":
+            raise webauthn_auth.WebAuthnError("This enrolment link is not valid.")
         await asyncio.to_thread(webauthn_auth.finish_registration, u, payload.challenge_id, payload.credential, payload.name, dict(request.headers), True, "enroll")
         await asyncio.to_thread(webauthn_auth.consume_enrollment, payload.token)
     except webauthn_auth.WebAuthnError as exc:
@@ -1091,7 +1095,8 @@ async def passkey_login(payload: PasskeyLoginPayload, request: Request):
     except webauthn_auth.WebAuthnError as exc:
         raise HTTPException(status_code=401, detail=str(exc))
     u = get_user_by_id(uid)
-    if not u or u.get("is_active", 1) != 1 or u.get("deleted_at") or (u.get("auth_source") or "local") not in ("local", "ldap"):
+    if not u or u.get("is_active", 1) != 1 or u.get("deleted_at") or (u.get("auth_source") or "local") not in ("local", "ldap") \
+            or u.get("role") == "external":                # suppliers sign in on the portal only
         raise HTTPException(status_code=401, detail="This passkey cannot be used to sign in.")
     return _session_response(u, request, "passkey")
 

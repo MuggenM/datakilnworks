@@ -1,14 +1,27 @@
 # Traefik dynamic configuration for the optional `proxy` profile (docker compose --profile proxy up -d).
-# One router sends every request to the studio. TLS is terminated here; the studio itself stays plain http on the compose network.
+# Requests for the supplier portal's own hostname (PORTAL_HOST, default portal.localhost) go to the portal (web/portal.py); every other
+# request goes to the studio. For an internal-only studio, remove the `studio` router so only the portal faces the outside.
+# TLS is terminated here; both services stay plain http on the compose network.
 # Other files in this directory are read too: drop a `certs.yml` next to this file to serve your own certificate (see README in this folder).
 http:
   routers:
+    portal:
+      rule: "Host(`{{ env "PORTAL_HOST" | default "portal.localhost" }}`)"
+      priority: 100
+      entryPoints: [websecure]
+      service: portal
+      tls: {}
     studio:
       rule: "PathPrefix(`/`)"
+      priority: 1
       entryPoints: [websecure]
       service: studio
       tls: {}
   services:
+    portal:
+      loadBalancer:
+        servers:
+          - url: "http://datakilnworks-portal:8000"
     studio:
       loadBalancer:
         servers:
