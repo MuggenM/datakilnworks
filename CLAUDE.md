@@ -107,7 +107,10 @@ docker compose exec datakilnworks-studio python scratch/test_sql_native_inferenc
   `governance_audit`). `validate_dataset`: one read-only SELECT (sqlglot), no `*` / `t.*`, output names = the explicit `columns`,
   not from `portal.*`, row cap 1..1,000,000 (default 100,000), 5-field cron (default `0 6 * * *`). The `portal` catalog
   (`ensure_portal_catalog`, an init step) is read-only and lives in `$WAREHOUSE_DIR/.portal`, root-only like `.metadata`
-  (`harden_permissions` never opens it), so kernels cannot touch a copy. Nobody writes it through SQL or a catalog permission:
+  (`harden_permissions` never opens it), so kernels cannot touch a copy. A file scan of a copy's path (`delta_scan('<wh>/.portal/...')`,
+  `read_parquet`, `file://`) is resolved by `enforce.resolve_path` to the table `portal.<audience>.<dataset>` (anything else under
+  `.portal` = metadata, refused) and checked by `enforce._check_portal_read` (admin, system, or the audience's grant): before that,
+  any studio user read every copy by its path (found in the final review). Nobody writes it through SQL or a catalog permission:
   `can_user_access_catalog("portal", WRITE)` is False even for admins, `can_user_manage_catalog("portal")` False,
   `grant_catalog_permission("portal")` refused, `enforce_sql_permissions` refuses any non-query statement naming it (before the
   admin shortcut); `groups.grant` calls `portal_store.check_portal_grant`: only an audience's own group, only SELECT, only on its

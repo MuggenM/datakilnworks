@@ -166,6 +166,16 @@ def resolve_path(path: str, home_catalog: str) -> PathInfo:
     real_target = os.path.realpath(prefix)
     if real_target == os.path.join(root, ".metadata") or real_target.startswith(os.path.join(root, ".metadata") + os.sep):
         return PathInfo("metadata")
+    # The supplier portal's released copies (web/portal_store.py, $WAREHOUSE_DIR/.portal/<audience>/<dataset>) are tables of the
+    # `portal` catalog: a scan of their files is that table, with that catalog's access rule (_check_portal_read), never a table
+    # of the open default catalog. Anything else under .portal (the folder itself, an audience folder, a glob across them) is refused.
+    portal_root = os.path.join(root, ".portal")
+    for cand in (real_target, os.path.abspath(prefix)):
+        if cand == portal_root or cand.startswith(portal_root + os.sep):
+            rel = [x for x in os.path.relpath(cand, portal_root).split(os.sep) if x and x != "."]
+            if len(rel) >= 2:            # from the literal prefix before any wildcard; access is per audience schema anyway
+                return PathInfo("table", ("portal", tags.norm(rel[0]), tags.norm(rel[1])))
+            return PathInfo("metadata")
     real = os.path.abspath(prefix)
     if real != root and not real.startswith(root + os.sep):
         allowed = ["/tmp/uploads"] + _extra_allowed_paths()
@@ -525,6 +535,21 @@ def _first_arg(fn: exp.Expression) -> Optional[exp.Expression]:
     return fn.this if fn.this is not None else (fn.expressions[0] if fn.expressions else None)
 
 
+def _check_portal_read(ident: Tuple[str, str, str], principal: Principal) -> None:
+    """A file scan of a supplier-portal copy: only an admin, the system, or a principal holding the audience's grant on that schema or
+    table (web/table_access.py; for the portal: the audience's own group) may read it. Raises _Block otherwise."""
+    if principal.is_system or principal.role == "admin":
+        return
+    try:
+        from web import table_access
+        user = {"id": principal.user_id, "username": principal.username, "role": principal.role}
+        if principal.user_id and table_access.can_access_table(user, ident[0], ident[1], ident[2], "READ"):
+            return
+    except Exception:
+        pass
+    raise _Block("The supplier portal's copies can only be read by the audience they were released to.")
+
+
 def _rewrite_function_ref(tbl: exp.Table, ctx: _Ctx, depth: int, stack) -> Set[Tuple[str, str, str]]:
     """Table functions and file scans: sandbox the path, then map it back to a table so masks/row filters still apply."""
     literal_name = _looks_like_path(tbl)
@@ -555,6 +580,9 @@ def _rewrite_function_ref(tbl: exp.Table, ctx: _Ctx, depth: int, stack) -> Set[T
             raise _Block(f"Reading '{path}' is not allowed: only warehouse tables, volumes and exports can be scanned.")
         if info.kind == "table" and info.identity:
             idents.add(info.identity)
+    for ident in idents:
+        if ident[0] == "portal":
+            _check_portal_read(ident, ctx.principal)
     if not idents:
         return set()
     if len(idents) > 1 and governed and not ctx.trusted:

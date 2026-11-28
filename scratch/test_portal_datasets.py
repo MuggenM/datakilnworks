@@ -340,6 +340,18 @@ try:
     with sqlite3.connect(portal_store.db_path()) as c:
         c.execute("UPDATE portal_datasets SET source_sql = ? WHERE id = ?", (SRC, d2["id"]))
 
+    print("path_read_refused (final review)")
+    bob = auth.create_user("bob_internal", "bobpassword1", "Bob", role="user")
+    BC = client(bob)
+    copy_dir = portal_store.copy_location(portal_store.get_dataset(d2["id"]))
+    for q in (f"SELECT * FROM delta_scan('{copy_dir}')", f"SELECT * FROM read_parquet('{copy_dir}/*.parquet')",
+              f"SELECT * FROM read_parquet('file://{copy_dir}/*.parquet')", f"SELECT * FROM glob('{portal_store.catalog_path()}/*')",
+              f"SELECT * FROM read_parquet('{portal_store.catalog_path()}/*/*/*.parquet')"):
+        j = BC.post("/api/sql/execute", json={"query": q}).json()
+        check(f"a studio user cannot read a copy by its path: {q[14:60]}...", not (j.get("success") and j.get("rows")), str(j)[:200])
+    j = A.post("/api/sql/execute", json={"query": f"SELECT count(*) AS n FROM delta_scan('{copy_dir}')"}).json()
+    check("an admin still can (admins see every catalog)", j.get("success") is True, str(j)[:200])
+
     print("withdraw_drops_copy")
     loc = portal_store.copy_location(d2)
     check("(the copy is on disk)", os.path.isdir(loc))
