@@ -82,6 +82,23 @@ t1=$(date +%s); rm -f /tmp/dkwci_unhealthy.yml
 [ $((t1 - t0)) -le 60 ]; check "within 60 s (took $((t1 - t0)) s)" $?
 echo "$out3" | grep -q "lldap"; check "it prints lldap's log lines" $? "$(echo "$out3" | tail -3)"
 
+echo "a start that fails inside run_test.sh leaves no stack and no lock"
+bash $S/down.sh >/dev/null 2>&1
+cat > /tmp/dkwci_unhealthy2.yml <<'EOF'
+services:
+  lldap:
+    healthcheck:
+      test: ["CMD", "false"]
+      interval: 1s
+      retries: 1
+EOF
+out8="$(CI_SERVICES=ldap CI_SERVICES_TIMEOUT=5 CI_SERVICES_EXTRA_COMPOSE=/tmp/dkwci_unhealthy2.yml bash ci/run_test.sh ci_services_wiring 2>&1)"; rc8=$?
+rm -f /tmp/dkwci_unhealthy2.yml
+[ $rc8 -ne 0 ]; check "run_test.sh fails when the services do not come up" $?
+left8="$(docker ps -aq --filter label=com.docker.compose.project=dkwci)"
+[ -z "$left8" ] && [ ! -e $S/out/.lock ]; check "...and removes the half-started stack and its lock (the next run is not refused)" $? "containers: $(echo "$left8" | wc -w), lock: $(ls $S/out/.lock 2>&1)"
+bash $S/down.sh >/dev/null 2>&1
+
 echo "a failing seed is reported with its exit code"
 bash $S/down.sh >/dev/null 2>&1
 cat > /tmp/dkwci_badseed.yml <<'EOF'

@@ -22,7 +22,16 @@ trap cleanup EXIT
 mkdir -p "$work/dbt_project" && cp -a dbt_project/. "$work/dbt_project/" 2>/dev/null || true      # the dbt tests write into a project directory: give them a copy
 args=(--rm -v "$PWD/scratch:/workspace/scratch" -v "$PWD/docker-compose.yml:/workspace/docker-compose.yml:ro" -v "$PWD/requirements.txt:/workspace/requirements.txt:ro" -v "$PWD/Dockerfile:/workspace/Dockerfile:ro" -v "$PWD/ci:/workspace/ci:ro" -v "$work/dbt_project:/workspace/dbt_project" -e PYTHONUNBUFFERED=1)
 if [ -n "${CI_SERVICES:-}" ]; then
-  if [ "${CI_SERVICES_UP:-}" != 0 ]; then ci/services/up.sh $CI_SERVICES; services_started=1; fi    # a refused up (stack already running) must not stop that stack
+  if [ "${CI_SERVICES_UP:-}" != 0 ]; then
+    rc=0; ci/services/up.sh $CI_SERVICES || rc=$?
+    if [ "$rc" -ne 0 ]; then
+      # 3 = this start failed: remove its half-started stack and lock (CI keeps it for its logs step and stops it after);
+      # 1 = refused (another run's stack is up) and 2 = bad arguments: nothing of ours to remove, leave everything alone
+      if [ "$rc" -eq 3 ] && [ "${CI_SERVICES_KEEP:-}" != 1 ]; then ci/services/down.sh; fi
+      exit "$rc"
+    fi
+    services_started=1
+  fi
   args+=(--network dkwci_default --dns-search . -e REQUIRE_SERVICES=1)     # no search domain: see ci/services/docker-compose.yml
   for p in $CI_SERVICES; do [ -f "ci/services/out/$p.env" ] && args+=(--env-file "ci/services/out/$p.env"); done
   args+=(-v "$PWD/ci/services/out:/services:ro")                         # generated files a seed made (the sftp key pair)

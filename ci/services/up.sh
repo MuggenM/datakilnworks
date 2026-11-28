@@ -3,7 +3,8 @@
 # every seed has finished:   ci/services/up.sh ldap [git kafka ...]
 # Env: CI_SERVICES_TIMEOUT (seconds, default 180), CI_SERVICES_EXTRA_COMPOSE (an extra compose file, e.g. an override),
 # CI_SERVICES_PUBLISH (below).
-# Refuses while the stack is already up (lock file out/.lock; ci/services/down.sh removes it). Never prints out/*.env.
+# Refuses while the stack is already up (exit 1; lock file out/.lock, ci/services/down.sh removes it). A start that fails
+# exits 3 and leaves its stack for inspection (ci/run_test.sh removes it). Never prints out/*.env.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 [ $# -gt 0 ] || { echo "usage: ci/services/up.sh <profile>..." >&2; exit 2; }
@@ -45,7 +46,7 @@ fail() {
     echo "---- $s (last 100 lines)" >&2
     dc logs --no-color --tail 100 "$s" >&2 2>/dev/null || true
   done
-  exit 1
+  exit 3          # 3 = THIS start failed (its half-started stack and the lock are still there); 1 = refused, 2 = bad arguments
 }
 dc up -d --wait --wait-timeout "$timeout" $(dc config --services | grep -v -- '-seed$') >/dev/null 2>&1 \
   || fail "a service is not healthy after ${timeout} s"
