@@ -277,6 +277,12 @@ async def widget_export(app_id: str, widget_id: str, request: Request, format: s
     import json as _json
     from fastapi.responses import Response
     from web import portal_apps
+    # A GET, so the CSRF gate does not look at it, yet it writes audit rows and spends the hourly export quota: a link on another
+    # site (SameSite=Lax sends the cookie on a top-level navigation) must not do that. Same verdict as for a POST; the portal's own
+    # download button sends Sec-Fetch-Site: same-origin.
+    reason = http_security.csrf_verdict("POST", request.url.path, dict(request.headers), PORTAL_COOKIE in request.cookies)
+    if reason:
+        raise HTTPException(status_code=403, detail="Downloads start only from the portal itself.")
     try:
         values = _json.loads(params) if params else {}
         if not isinstance(values, dict):
