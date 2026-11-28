@@ -112,6 +112,20 @@ docker compose exec datakilnworks-studio python scratch/test_sql_native_inferenc
   `grant_catalog_permission("portal")` refused, `enforce_sql_permissions` refuses any non-query statement naming it (before the
   admin shortcut); `groups.grant` calls `portal_store.check_portal_grant`: only an audience's own group, only SELECT, only on its
   own schema. Creating an audience creates `portal.<slug>` and that grant. Test: `scratch/test_portal_datasets.py`.
+  **Building copies** (`web/portal_build.py`, job task type `materialize`): `compute(dataset, conn)` runs `source_sql` AS THE
+  AUDIENCE (`audience_principal(gid)`: role `external`, groups = {gid}, no user id; `audience_user(gid)` carries
+  `_audience_group`, which `groups.group_ids_for` honours), never as the job owner: first every source table must be readable by
+  the audience (`table_access.can_access_table`; the error names the table), then `enforce_sql_permissions`, `govern_sql`, a
+  `LIMIT row_cap+1` (above the cap = failed, nothing written). Writes nothing; returns the profile (columns/types, the copy's
+  tags, masks and row filters applied, rows, downloadable, audience, schedule, source hash; `profile_hash` excludes rows), the
+  governance version read BEFORE governing and `audience_state_hash` (the group's grants, catalog permissions, attributes).
+  `write_copy`: overwrite + `vacuum(retention_hours=0)` (no older version readable) with column statistics off, then the copy's
+  column tags = every column-level tag of each source column it derives from (`copy_tags`, own tracing:
+  `gateway.propagate_tags` skips the system principal and masked columns), set only where they differ (each `set_tag` bumps the
+  governance version). `run_task` (the job task) builds only `approved`/`published` datasets whose profile hash is the approved
+  one (else `blocked`), records `portal_builds` + audit, `approved` -> `published` on the first good build. Each dataset has a
+  managed job `portal_<id>` (`sync_job`: owner `system`, `managed_by: "portal"`, the dataset's cron); `validate_job` allows a
+  materialize task only there, and `POST`/`DELETE /api/jobs` answer 409 for a managed job (or a payload naming `managed_by`).
 - `web/ldap_auth.py` is that module for LDAP: real service-account bind, user search (filter-escaped), bind-as-user for the
   password check, group-to-role mapping, and `sync_user`/`sync_all` to re-resolve role/active status against the directory
   later (not just at login). `/api/auth/login` in `app.py` routes to it only when there is no local account yet or the

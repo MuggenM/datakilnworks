@@ -185,6 +185,10 @@ try:
     finally:
         os.environ.pop("PORTAL", None)
     check("PORTAL unset again: the page is served", TestClient(portal).get("/").status_code == 200)
+except BaseException:                       # a crash is a failure, never a silent pass
+    import traceback
+    traceback.print_exc()
+    FAIL.append("the test crashed")
 finally:
     print()
     print("FAILED: " + ", ".join(FAIL) if FAIL else "ALL PASS")

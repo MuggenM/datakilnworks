@@ -155,6 +155,10 @@ print(json.dumps({'rows': rows, 'idx': idx, 'integrity': ok, 'ext_role': u['role
     check("a release_approver does not either", permissions.can_user_access_catalog(dict(appr), "warehouse") is False)
     check("a plain user still does", permissions.can_user_access_catalog(dict(plain), "warehouse") is True)
     check("a power user still does", permissions.can_user_access_catalog({"id": "p", "username": "p", "role": "power_user"}, "warehouse") is True)
+except BaseException:                       # a crash is a failure, never a silent pass
+    import traceback
+    traceback.print_exc()
+    FAIL.append("the test crashed")
 finally:
     print()
     print("FAILED: " + ", ".join(FAIL) if FAIL else "ALL PASS")

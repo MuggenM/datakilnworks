@@ -200,6 +200,10 @@ try:
     check("an admin is not confined by that gate", A.get("/api/catalogs").status_code == 200)
     outsider = auth.create_user("appr2", "approverpw2", "Not in team", role="release_approver")
     check("an approver outside the team gets 403 on the review list", client(outsider).get("/api/portal/review").status_code == 403)
+except BaseException:                       # a crash is a failure, never a silent pass
+    import traceback
+    traceback.print_exc()
+    FAIL.append("the test crashed")
 finally:
     print()
     print("FAILED: " + ", ".join(FAIL) if FAIL else "ALL PASS")

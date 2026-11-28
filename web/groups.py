@@ -296,6 +296,8 @@ def group_ids_for(user: Dict[str, Any]) -> Set[str]:
     """Ids of every group the user belongs to (by id, falling back to username for callers that only carry that)."""
     if not user:
         return set()
+    if user.get("_audience_group"):          # the synthetic audience identity of a portal build (web/portal_build.audience_user)
+        return {user["_audience_group"]}
     c = _conn()
     try:
         uid = user.get("id")

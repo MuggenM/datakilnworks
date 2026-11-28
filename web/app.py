@@ -6792,6 +6792,9 @@ async def save_job_endpoint(payload: Dict[str, Any], request: Request):
     for computed in ("last_run", "recent_runs", "next_run", "run_as"):          # fields the list endpoint adds; a client that echoes a job back must not persist them
         payload.pop(computed, None)
     existing = get_job(payload.get("id")) if payload.get("id") else None
+    if (existing or {}).get("managed_by") or payload.get("managed_by"):
+        # The supplier portal's build jobs (web/portal_build.py) follow their dataset; they change with the dataset, never here.
+        raise HTTPException(status_code=409, detail="This job is managed by the supplier portal; change the dataset instead.")
     if existing and existing.get("created_by") and user.get("role") != "admin" and existing["created_by"] != user.get("username"):
         raise HTTPException(status_code=403, detail="Only the job's owner or an admin can change it.")
     # Ownership is server-side: jobs run as their owner, so the client must not be able to name one.
@@ -6814,6 +6817,8 @@ async def get_job_endpoint(job_id: str):
 async def delete_job_endpoint(job_id: str, request: Request):
     user = await resolve_principal(request)
     existing = get_job(job_id)
+    if (existing or {}).get("managed_by"):
+        raise HTTPException(status_code=409, detail="This job is managed by the supplier portal; withdraw the dataset instead.")
     if existing and existing.get("created_by") and user.get("role") != "admin" and existing["created_by"] != user.get("username"):
         raise HTTPException(status_code=403, detail="Only the job's owner or an admin can delete it.")
     ok = delete_job(job_id)

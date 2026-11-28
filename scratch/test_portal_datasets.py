@@ -155,6 +155,136 @@ try:
     os.makedirs(os.path.join(WH, "dbo"), exist_ok=True)
     kernel_isolation.harden_permissions(WH) if os.geteuid() == 0 else None
     check("harden_permissions leaves .portal root-only", (os.stat(os.path.join(WH, ".portal")).st_mode & 0o077) == 0, oct(os.stat(os.path.join(WH, ".portal")).st_mode))
+
+    print("part 2: building a copy as the audience")
+    import json as _json
+    import duckrun
+    import pyarrow as pa
+    from deltalake import DeltaTable, write_deltalake
+    from web import portal_build, workflow
+    from web.governance import gateway, policies, row_filters, tags
+    os.makedirs(os.path.join(WH, "dbo"), exist_ok=True)
+    write_deltalake(os.path.join(WH, "dbo", "orders"), pa.table({
+        "id": [1, 2, 3, 4, 5], "supplier": ["acme", "acme", "acme", "beta", "beta"], "amount": [10.0, 20.0, 30.0, 40.0, 50.0],
+        "contact_email": ["a1@acme.test", "a2@acme.test", "a3@acme.test", "b1@beta.test", "b2@beta.test"]}))
+    tags.set_tag(catalog="warehouse", schema_name="dbo", table_name="orders", column_name="contact_email", tag_key="pii", tag_value="email")
+    policies.create_policy({"name": "Hash PII", "tag_key": "pii", "mask_type": "hash", "except_roles": ["admin"]}, "admin")
+    if "supplier_scoped" not in [t["tag_key"] for t in tags.list_definitions()]:
+        tags.create_definition("supplier_scoped", "rows per supplier")
+    tags.set_tag(catalog="warehouse", schema_name="dbo", table_name="orders", tag_key="supplier_scoped", tag_value="")
+    row_filters.create_row_policy({"name": "Per supplier", "tag_key": "supplier_scoped", "filter_column": "supplier", "filter_mode": "attribute",
+                                   "attribute_key": "supplier", "except_roles": ["admin"]}, "admin")
+    row_filters.set_attribute_values("group", acme["id"], "supplier", ["acme"], "admin")
+    SRC = "SELECT id, supplier, amount, contact_email FROM warehouse.dbo.orders"
+    d2 = portal_store.create_dataset({"name": "acme_orders", "audience_group_id": acme["id"], "source_sql": SRC,
+                                      "columns": ["id", "supplier", "amount", "contact_email"]}, admin)
+
+    def conn():
+        c = duckrun.connect(WH, read_only=False)
+        return c
+
+    def approve(ds_id):
+        """What the release flow (Task 9) does: freeze the dry build's profile as the approved one."""
+        r = portal_build.compute(portal_store.get_dataset(ds_id), conn())
+        with sqlite3.connect(portal_store.db_path()) as c:
+            c.execute("UPDATE portal_datasets SET state = 'approved', approved_hash = ?, approved_profile = ? WHERE id = ?",
+                      (r.profile_hash, _json.dumps(r.profile), ds_id))
+        return r
+
+    def last_build(ds_id):
+        with sqlite3.connect(portal_store.db_path()) as c:
+            c.row_factory = sqlite3.Row
+            r = c.execute("SELECT * FROM portal_builds WHERE dataset_id = ? ORDER BY id DESC LIMIT 1", (ds_id,)).fetchone()
+            return dict(r) if r else {}
+
+    print("audience_without_grant_cannot_read_warehouse")
+    r = portal_build.compute(portal_store.get_dataset(d2["id"]), conn())
+    check("without a grant the build fails closed", r.error and r.table is None, r.error)
+    check("...naming the table", "warehouse.dbo.orders" in (r.error or ""), r.error)
+    with sqlite3.connect(portal_store.db_path()) as c:
+        c.execute("UPDATE portal_datasets SET state = 'approved', approved_hash = 'x' WHERE id = ?", (d2["id"],))
+    out = portal_build.run_task(d2["id"], conn())
+    check("run_task records a failed build and writes nothing", out["status"] == "failed" and not os.path.exists(portal_store.copy_location(d2)), out)
+    check("...and audits build_failed", any(a["event"] == "build_failed" for a in portal_store.audit_rows(dataset=d2["id"])))
+    groups.grant("table", "warehouse.dbo.orders", f"group:{acme['id']}", "SELECT", "admin")
+    r = portal_build.compute(portal_store.get_dataset(d2["id"]), conn())
+    check("with GRANT SELECT ON TABLE for the audience group it computes", r.error is None and r.rows == 3, r.error)
+
+    print("copy_equals_governed_result")
+    approve(d2["id"])
+    out = portal_build.run_task(d2["id"], conn())
+    check("the build succeeds", out["status"] == "ok", out)
+    loc = portal_store.copy_location(d2)
+    copy = DeltaTable(loc).to_pyarrow_table().sort_by("id").to_pylist()
+    gc = conn(); gateway.ensure_masks(gc)
+    gov = gateway.govern_sql(SRC, portal_build.audience_principal(acme["id"]), con=gc.con.cursor())
+    expected = gc.con.execute(gov.sql).to_arrow_table().sort_by("id").to_pylist()
+    check("the copy holds exactly the governed result for the audience", copy == expected, (copy, expected))
+    check("...only acme rows", {r["supplier"] for r in copy} == {"acme"} and len(copy) == 3, copy)
+    check("...with contact_email masked", all(r["contact_email"] and "@" not in r["contact_email"] for r in copy), copy)
+    eff = tags.effective_tags("portal", "supplier_acme", "acme_orders", ["contact_email", "amount"])
+    check("the copy's contact_email carries the pii tag", eff["contact_email"].get("pii", {}).get("value") == "email", eff)
+    check("...and amount carries none", eff["amount"] == {}, eff)
+    b = last_build(d2["id"])
+    check("a build row records rows, version, governance version, state and profile hashes",
+          b.get("status") == "ok" and b.get("rows") == 3 and b.get("delta_version") is not None and b.get("gov_version") is not None
+          and b.get("state_hash") and b.get("profile_hash"), b)
+    check("the first successful build publishes", portal_store.get_dataset(d2["id"])["state"] == "published")
+    ev = [a["event"] for a in portal_store.audit_rows(dataset=d2["id"])]
+    check("build_ok then published are audited", "build_ok" in ev and ev.index("published") > ev.index("build_ok"), ev)
+    v_before = __import__("web.governance.store", fromlist=["x"]).get_version()
+    portal_build.run_task(d2["id"], conn())
+    check("a rebuild with the same tags does not bump the governance version", __import__("web.governance.store", fromlist=["x"]).get_version() == v_before)
+
+    print("old_versions_gone")
+    dt = DeltaTable(loc)
+    check("the copy has a second version now", dt.version() >= 1, dt.version())
+    try:
+        DeltaTable(loc, version=0).to_pyarrow_table(); readable = True
+    except Exception:
+        readable = False
+    check("version 0 has no readable data file any more (vacuumed)", not readable)
+    on_disk = sorted(os.path.relpath(os.path.join(r, f), loc) for r, _, fs in os.walk(loc) for f in fs if f.endswith(".parquet"))
+    check("only the current version's files exist on disk", on_disk == sorted(DeltaTable(loc).file_uris() and [os.path.relpath(u.replace("file://", ""), loc) for u in DeltaTable(loc).file_uris()]), on_disk)
+
+    print("row_cap")
+    portal_store.update_dataset(d2["id"], {"row_cap": 2}, admin)
+    approve(d2["id"]) if False else None
+    r = portal_build.compute(portal_store.get_dataset(d2["id"]), conn())
+    check("3 matching rows above row_cap 2: the build fails", r.error and "row cap" in r.error.lower(), r.error)
+    ver = DeltaTable(loc).version()
+    with sqlite3.connect(portal_store.db_path()) as c:
+        c.execute("UPDATE portal_datasets SET state = 'published' WHERE id = ?", (d2["id"],))
+    out = portal_build.run_task(d2["id"], conn())
+    check("...status failed, no new Delta version", out["status"] == "failed" and DeltaTable(loc).version() == ver, (out, DeltaTable(loc).version(), ver))
+    portal_store.update_dataset(d2["id"], {"row_cap": 100000}, admin)
+
+    print("admin_rights_not_used / managed_job_locked")
+    approve(d2["id"])
+    job = portal_build.sync_job(portal_store.get_dataset(d2["id"]))
+    jid = f"portal_{d2['id']}"
+    j = workflow.get_job(jid)
+    check("the dataset's managed job exists with the dataset's schedule", j and j.get("schedule_cron") == "0 6 * * *" and j.get("managed_by") == "portal"
+          and j.get("created_by") == "system", j)
+    check("...with one materialize task for the dataset", j and [t["type"] for t in j["tasks"]] == ["materialize"] and j["tasks"][0]["parameters"]["dataset_id"] == d2["id"], j and j["tasks"])
+    res = workflow.run_pipeline(jid, principal=gateway.principal_for(admin), conn=conn())
+    check("the job run succeeds", res.get("status") == "SUCCESS", res)
+    copy = DeltaTable(loc).to_pyarrow_table().to_pylist()
+    check("run with an admin principal, the copy is still filtered and masked", {r["supplier"] for r in copy} == {"acme"} and all("@" not in r["contact_email"] for r in copy), copy)
+    r = A.post("/api/jobs", json={**j, "name": "changed"})
+    check("saving the managed job through the jobs API is 409", r.status_code == 409, (r.status_code, r.text[:200]))
+    r = A.delete(f"/api/jobs/{jid}")
+    check("deleting it through the jobs API is 409", r.status_code == 409, (r.status_code, r.text[:200]))
+    check("...and it still exists", workflow.get_job(jid) is not None)
+    r = A.post("/api/jobs", json={"name": "sneaky", "tasks": [{"id": "m", "type": "materialize", "parameters": {"dataset_id": d2["id"]}}]})
+    check("a hand-made job with a materialize task is refused", r.status_code in (400, 409), (r.status_code, r.text[:200]))
+    r = A.post("/api/jobs", json={"name": "sneaky2", "managed_by": "portal", "tasks": [{"id": "s", "type": "sql", "parameters": {"query": "SELECT 1"}}]})
+    check("a client cannot mark a job as portal-managed", r.status_code in (400, 409) or not (workflow.get_job(r.json().get("id", "")) or {}).get("managed_by"), (r.status_code, r.text[:200]))
+    check("the materialize task names the copy as its write target", workflow._task_write_targets(j["tasks"][0]) == ["portal.supplier_acme.acme_orders"])
+except BaseException:                       # a crash is a failure, never a silent pass
+    import traceback
+    traceback.print_exc()
+    FAIL.append("the test crashed")
 finally:
     print()
     print("FAILED: " + ", ".join(FAIL) if FAIL else "ALL PASS")
