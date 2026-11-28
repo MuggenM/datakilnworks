@@ -112,7 +112,10 @@ def approve(dataset_id: str, actor: Dict[str, Any], gdpr_ref: str) -> Dict[str, 
     _transition(dataset_id, ("pending_review", "needs_reapproval"),
                 {"state": "approved", "approved_profile": json.dumps(d["pending_profile"]), "approved_hash": d["pending_hash"],
                  "pending_profile": None, "pending_hash": None, "decided_by": actor.get("username"), "decided_at": int(time.time()), "gdpr_ref": ref})
-    portal_store.audit(actor, "approved", audience=d["audience_group_id"], dataset=dataset_id, profile_hash=d["pending_hash"], gdpr_ref=ref)
+    # The approved profile itself goes into the audit row (columns, types, tags, masks: no data), so the reports can show what each
+    # approval covered and how it differs from the one before.
+    portal_store.audit(actor, "approved", audience=d["audience_group_id"], dataset=dataset_id, profile_hash=d["pending_hash"], gdpr_ref=ref,
+                       detail={"profile": d["pending_profile"]})
     _notify("approved", dataset_id, actor)
     ds = _get(dataset_id)
     portal_build.sync_job(ds)

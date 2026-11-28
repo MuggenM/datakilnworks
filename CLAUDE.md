@@ -181,6 +181,10 @@ docker compose exec datakilnworks-studio python scratch/test_sql_native_inferenc
   (throwaway studio `puistudio` :8123 + portal `puiportal` :8124 on one warehouse volume `pui_wh`; admin prepares in the studio UI,
   a `release_approver` approves in the studio UI, the supplier enrols with Chromium's virtual authenticator on `localhost`, XSS
   payloads in a title, a cell and a text block stay text, CSV escaping, withdrawal, the supplier is nobody on the studio).
+  **Reports** (`web/portal_reports.py`, admin + approver team, `GET /api/portal/reports/audiences`, `/datasets/{id}`,
+  `/downloads?from=&to=&audience=`, each `?format=csv` with `escape_cell`): built only from `portal_audit` and `portal_datasets`.
+  The `approved` audit row carries the approved profile in its detail (no data), so the dataset report lists every approval with the
+  diff to the one before. UI: the Reports tab of the Releases view (`loadPortalReports`).
 - `web/ldap_auth.py` is that module for LDAP: real service-account bind, user search (filter-escaped), bind-as-user for the
   password check, group-to-role mapping, and `sync_user`/`sync_all` to re-resolve role/active status against the directory
   later (not just at login). `/api/auth/login` in `app.py` routes to it only when there is no local account yet or the

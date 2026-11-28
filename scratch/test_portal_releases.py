@@ -220,6 +220,46 @@ try:
     check("a setting change and a row filter change are listed", {"setting_changed", "filter_changed"} <= kinds, kinds)
     check("an identical profile has no diff", rel.profile_diff(base, dict(base)) == [])
 
+    print("reports")
+    for i, (fmt, n) in enumerate((("csv", 4), ("xlsx", 4), ("csv", 2))):
+        portal_store.audit(auth.get_user_by_username("admin"), "export", audience=acme["id"], dataset=DID,
+                           detail={"app": "dash_x", "widget": "w1", "format": fmt, "rows": n})
+    r = A.get("/api/portal/reports/audiences")
+    j = r.json() if r.status_code == 200 else {}
+    aud = next((a for a in j.get("audiences", []) if a["id"] == acme["id"]), {})
+    cur = next((d for d in aud.get("datasets", []) if d["id"] == DID), {})
+    check("the audience report lists what acme receives now", r.status_code == 200 and cur.get("name") == "orders" and cur.get("state") == "published", (r.status_code, r.text[:400]))
+    check("...approved by the second approver under the last GDPR reference", cur.get("approved_by") == "appr2" and cur.get("gdpr_ref") == "GDPR-mask_removed", cur)
+    check("...since when (the last publication)", cur.get("since") and cur["since"] <= time.time(), cur)
+    check("...and not the withdrawn or draft ones", all(d["state"] == "published" for d in aud.get("datasets", [])), aud.get("datasets"))
+    r = P1.get(f"/api/portal/reports/datasets/{DID}")
+    j = r.json() if r.status_code == 200 else {}
+    apps_ = j.get("approvals", [])
+    check("the dataset report lists every approval (the first and three re-approvals)", r.status_code == 200 and len(apps_) == 4
+          and [a["approved_by"] for a in apps_] == ["appr1", "appr2", "appr2", "appr2"], (r.status_code, [a.get("approved_by") for a in apps_]))
+    check("...with the profile diff between consecutive approvals", len(apps_) == 4 and apps_[0]["diff"] == []
+          and any(e["kind"] == "type_changed" for e in apps_[1]["diff"]) and any(e["kind"] == "tag_added" for e in apps_[2]["diff"])
+          and any(e["kind"] == "mask_removed" for e in apps_[3]["diff"]), [a.get("diff") for a in apps_])
+    check("...and the full history of events", [e for e in [h["event"] for h in j.get("history", [])] if e in ("submitted", "approved", "needs_reapproval")][:2] == ["submitted", "approved"], j.get("history", [])[:3])
+    r = A.get("/api/portal/reports/downloads", params={"audience": acme["id"]})
+    j = r.json() if r.status_code == 200 else {}
+    tot = {(t["dataset"], t["format"]): (t["downloads"], t["rows"]) for t in j.get("totals", [])}
+    check("the downloads report counts the exports per dataset and format", tot.get((DID, "csv")) == (2, 6) and tot.get((DID, "xlsx")) == (1, 4), (r.status_code, j))
+    r = A.get("/api/portal/reports/downloads", params={"audience": acme["id"], "from": int(time.time()) + 3600})
+    check("...within the period asked for", r.status_code == 200 and r.json().get("totals") == [], r.text[:200])
+    plain_c = client(auth.get_user_by_username("u1"))
+    check("a plain user gets 403 on the reports", all(plain_c.get(u).status_code == 403 for u in ("/api/portal/reports/audiences", f"/api/portal/reports/datasets/{DID}", "/api/portal/reports/downloads")))
+    check("an approver gets 200 on all three", all(P1.get(u).status_code == 200 for u in ("/api/portal/reports/audiences", f"/api/portal/reports/datasets/{DID}", "/api/portal/reports/downloads")))
+    ds_x = portal_store.create_dataset({"name": "orders_x", "audience_group_id": acme["id"], "source_sql": "SELECT id FROM warehouse.dbo.orders", "columns": ["id"]}, admin)
+    A.post(f"/api/portal/datasets/{ds_x['id']}/submit")
+    P1.post(f"/api/portal/review/{ds_x['id']}/approve", json={"gdpr_ref": '=HYPERLINK("http://evil.example","x")'})
+    wait_state(ds_x["id"], "published")
+    r = A.get("/api/portal/reports/audiences", params={"format": "csv"})
+    check("the CSV export of a report is a download", r.status_code == 200 and r.headers.get("content-type", "").startswith("text/csv"), (r.status_code, r.headers.get("content-type")))
+    check("...whose formula-like cells are escaped", "'=HYPERLINK" in r.text and ',=HYPERLINK' not in r.text and '"=HYPERLINK' not in r.text, r.text[:400])
+    check("the other reports export as CSV too", A.get(f"/api/portal/reports/datasets/{DID}", params={"format": "csv"}).headers.get("content-type", "").startswith("text/csv")
+          and A.get("/api/portal/reports/downloads", params={"format": "csv"}).headers.get("content-type", "").startswith("text/csv"))
+
     print("withdraw")
     r = P1.post(f"/api/portal/datasets/{DID}/withdraw", json={"reason": ""})
     check("withdrawal needs a reason", r.status_code == 400, r.status_code)

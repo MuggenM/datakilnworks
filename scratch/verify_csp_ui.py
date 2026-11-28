@@ -76,7 +76,7 @@ try:
         print("every view renders without a violation")
         views = ["sql", "workspace", "experiments", "dashboards", "jobs", "catalog", "alerts", "queries", "lineage", "sql_warehouses", "playground",
                  "ingest", "genie", "autoloader", "apps", "recents", "history", "governance", "dbt", "compute", "portal", "portal_releases"]
-        loaders = {"portal": "loadPortalAdmin", "portal_releases": "loadPortalReview"}      # views whose data a nav click loads
+        loaders = {"portal": "loadPortalAdmin", "portal_releases": "loadPortalReview(); d.rel.tab = 'reports'; d.loadPortalReports"}      # views whose data a nav click loads
         for v in views:
             STEP[0] = f"view {v}"
             page.evaluate(f"() => {{ const d = Alpine.$data(document.body); d.currentView = '{v}'; {('d.' + loaders[v] + '();') if v in loaders else ''} }}"); page.wait_for_timeout(1200)

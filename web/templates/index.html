@@ -6410,12 +6410,38 @@
         <div class="h-14 border-b border-slate-200 dark:border-dbx-border bg-white dark:bg-dbx-sidebar/80 px-6 flex items-center justify-between shrink-0">
           <div class="flex items-center space-x-2">
             <i class="ph ph-seal-check text-lg text-orange-600"></i>
-            <h2 class="text-sm font-bold text-slate-900 dark:text-white">Releases to review</h2>
+            <h2 class="text-sm font-bold text-slate-900 dark:text-white">Releases</h2>
             <span class="text-[10px] text-slate-500">Data prepared for outside suppliers: approve exactly this profile, or reject it</span>
           </div>
-          <button @click="loadPortalReview()" class="px-3 py-1.5 bg-dbx-panel hover:bg-dbx-hover border border-dbx-border rounded text-xs text-slate-700 dark:text-slate-200">Refresh</button>
+          <div class="flex items-center space-x-2">
+            <button @click="rel.tab = 'review'; loadPortalReview()" data-testid="release-tab-review" :class="rel.tab === 'review' ? 'bg-orange-600 text-white' : 'bg-dbx-panel text-slate-700 dark:text-slate-200'" class="px-3 py-1.5 border border-dbx-border rounded text-xs">To review</button>
+            <button @click="rel.tab = 'reports'; loadPortalReports()" data-testid="release-tab-reports" :class="rel.tab === 'reports' ? 'bg-orange-600 text-white' : 'bg-dbx-panel text-slate-700 dark:text-slate-200'" class="px-3 py-1.5 border border-dbx-border rounded text-xs">Reports</button>
+          </div>
         </div>
-        <div class="flex-1 overflow-hidden flex">
+        <!-- reports (admins and the approver team; web/portal_reports.py) -->
+        <div x-show="rel.tab === 'reports'" class="flex-1 overflow-y-auto p-5 space-y-5 text-xs" data-testid="release-reports">
+          <p x-show="rel.reportError" class="text-rose-600" x-text="rel.reportError"></p>
+          <section class="space-y-2">
+            <div class="flex items-center justify-between"><h3 class="font-bold uppercase tracking-wider text-slate-500">What each audience receives</h3>
+              <a href="/api/portal/reports/audiences?format=csv" download class="text-orange-700 hover:underline">CSV</a></div>
+            <table class="w-full"><thead><tr class="text-left text-slate-500"><th>Audience</th><th>Dataset</th><th>Since</th><th>Approved by</th><th>GDPR reference</th><th></th></tr></thead>
+              <tbody><template x-for="a in rel.report.audiences" :key="a.id"><template x-for="d in a.datasets" :key="d.id">
+                <tr class="border-t border-slate-200 dark:border-dbx-border"><td class="py-1" x-text="a.name"></td><td x-text="d.name"></td>
+                  <td x-text="d.since ? new Date(d.since * 1000).toLocaleString() : ''"></td><td x-text="d.approved_by || ''"></td><td x-text="d.gdpr_ref || ''"></td>
+                  <td><a :href="'/api/portal/reports/datasets/' + encodeURIComponent(d.id) + '?format=csv'" download class="text-orange-700 hover:underline">history CSV</a></td></tr>
+              </template></template></tbody></table>
+          </section>
+          <section class="space-y-2">
+            <div class="flex items-center justify-between"><h3 class="font-bold uppercase tracking-wider text-slate-500">Downloads</h3>
+              <a href="/api/portal/reports/downloads?format=csv" download class="text-orange-700 hover:underline">CSV</a></div>
+            <table class="w-full"><thead><tr class="text-left text-slate-500"><th>Audience</th><th>Dataset</th><th>Format</th><th>Downloads</th><th>Rows</th></tr></thead>
+              <tbody><template x-for="t in rel.report.downloads" :key="t.audience + t.dataset + t.format">
+                <tr class="border-t border-slate-200 dark:border-dbx-border"><td class="py-1" x-text="t.audience_name"></td><td x-text="t.dataset_name"></td><td x-text="t.format"></td>
+                  <td x-text="t.downloads"></td><td x-text="t.rows"></td></tr>
+              </template></tbody></table>
+          </section>
+        </div>
+        <div x-show="rel.tab !== 'reports'" class="flex-1 overflow-hidden flex">
           <div class="w-72 border-r border-slate-200 dark:border-dbx-border overflow-y-auto p-3 space-y-1">
             <p x-show="!rel.list.length" class="text-xs text-slate-500">Nothing waits for a decision.</p>
             <template x-for="r in rel.list" :key="r.id">
@@ -19067,7 +19093,7 @@
         // Supplier portal (web/portal_admin.py, web/portal_release.py): the admin view and the approver team's review.
         portal: { audiences: [], datasets: [], groups: [], teamId: '', newAudience: '', invite: {}, link: '', error: '',
                   form: { id: '', name: '', audience_group_id: '', source_sql: '', columns: '', schedule: '0 6 * * *', row_cap: 100000, downloadable: false } },
-        rel: { list: [], detail: null, error: '', gdprRef: '', rejectReason: '', busy: false },
+        rel: { list: [], detail: null, error: '', gdprRef: '', rejectReason: '', busy: false, tab: 'review', report: { audiences: [], downloads: [] }, reportError: '' },
         showLoginModal: false,
         loginForm: { username: '', password: '', error: null, loading: false, mfaToken: null, mfaCode: '', mfaMethods: [] },
         passkeyLoginAvailable: false,
@@ -21515,6 +21541,14 @@
           finally { this.rel.busy = false; }
         },
         approveRelease() { return this.releaseDecide('approve', { gdpr_ref: this.rel.gdprRef.trim() }); },
+        async loadPortalReports() {
+          this.rel.reportError = '';
+          try {
+            const [a, d] = await Promise.all([this.portalJson('/api/portal/reports/audiences'), this.portalJson('/api/portal/reports/downloads')]);
+            if (!a || !d) return;
+            this.rel.report = { audiences: a.audiences || [], downloads: d.totals || [] };
+          } catch (e) { this.rel.reportError = e.message; }
+        },
         rejectRelease() { return this.releaseDecide('reject', { reason: this.rel.rejectReason.trim() }); },
 
         async loadApps() {

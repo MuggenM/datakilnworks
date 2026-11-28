@@ -11,7 +11,7 @@ import os
 import time
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from web import auth, groups
@@ -420,3 +420,51 @@ async def list_portal_apps_endpoint(current_user: Dict[str, Any] = Depends(_admi
 async def set_app_audiences_endpoint(dashboard_id: str, payload: AppAudiencesPayload, current_user: Dict[str, Any] = Depends(_admin)):
     from web import portal_apps
     return {"app": await asyncio.to_thread(_call, portal_apps.set_app_audiences, dashboard_id, payload.audiences, current_user)}
+
+
+# ---------------------------------------------------------------- reports (admins and the approver team)
+
+async def _reporter(user: Dict[str, Any]) -> None:
+    if user.get("role") != "admin" and not await asyncio.to_thread(in_approver_team, user):
+        raise HTTPException(status_code=403, detail="Reports are for administrators and the approver team.")
+
+
+def _csv(data: bytes, name: str):
+    from fastapi.responses import Response
+    return Response(content=data, media_type="text/csv; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="{name}.csv"'})
+
+
+@router.get("/api/portal/reports/audiences")
+async def report_audiences(format: str = "", current_user: Dict[str, Any] = Depends(auth.get_current_user)):
+    from web import portal_reports
+    await _reporter(current_user)
+    if format == "csv":
+        return _csv(await asyncio.to_thread(portal_reports.audiences_csv), "portal_audiences")
+    return {"audiences": await asyncio.to_thread(portal_reports.audiences)}
+
+
+@router.get("/api/portal/reports/datasets/{dataset_id}")
+async def report_dataset(dataset_id: str, format: str = "", current_user: Dict[str, Any] = Depends(auth.get_current_user)):
+    from web import portal_reports
+    await _reporter(current_user)
+    if format == "csv":
+        return _csv(await asyncio.to_thread(_call, portal_reports.dataset_csv, dataset_id), f"portal_dataset_{dataset_id}")
+    return await asyncio.to_thread(_call, portal_reports.dataset_report, dataset_id)
+
+
+@router.get("/api/portal/reports/downloads")
+async def report_downloads(request: Request, audience: Optional[str] = None, format: str = "",
+                           current_user: Dict[str, Any] = Depends(auth.get_current_user)):
+    from web import portal_reports
+    await _reporter(current_user)
+
+    def num(name: str) -> Optional[int]:
+        v = request.query_params.get(name)
+        try:
+            return int(v) if v not in (None, "") else None
+        except ValueError:
+            raise HTTPException(status_code=400, detail=f"{name} is a unix time in seconds.")
+    frm, to = num("from"), num("to")
+    if format == "csv":
+        return _csv(await asyncio.to_thread(portal_reports.downloads_csv, frm, to, audience), "portal_downloads")
+    return await asyncio.to_thread(portal_reports.downloads, frm, to, audience)
