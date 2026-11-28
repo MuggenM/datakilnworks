@@ -85,6 +85,13 @@ docker compose exec datakilnworks-studio python scratch/test_sql_native_inferenc
   supplier's passkey belongs to the portal's host (`WEBAUTHN_RP_ID=${PORTAL_RP_ID}`, `WEBAUTHN_ORIGINS=${PORTAL_PUBLIC_URL}` on
   that service). Test: `scratch/test_portal_surface.py` (route list, every studio operation 404 on the portal and 401 to an
   external session, enrol + sign in with the software passkey of `scratch/_soft_passkey.py`).
+  **Audiences, approver team, invitations** (`web/portal_admin.py`, admin-only `/api/portal/*`; `user_groups.kind` = '' |
+  `audience` | `approver_team`, `groups.set_kind`, `audience_of`, `approver_team_id`): an audience is one local group per supplier
+  organisation; `groups._check_membership` (in `add_members`) keeps an `external` account in exactly ONE group, its audience, and
+  an audience free of internal accounts (`MembershipConflict`, 409 from the group endpoints too); an audience cannot be mapped to
+  a directory or be SCIM's. One approver team in v1 (setting another moves the mark). `POST /api/portal/audiences/{gid}/invite`
+  creates the passkey-only external account and returns `enroll_url` on `PORTAL_PUBLIC_URL`; `POST /api/portal/users/{uid}/link`
+  issues a new one. Test: `scratch/test_portal_identities.py`.
 - `web/ldap_auth.py` is that module for LDAP: real service-account bind, user search (filter-escaped), bind-as-user for the
   password check, group-to-role mapping, and `sync_user`/`sync_all` to re-resolve role/active status against the directory
   later (not just at login). `/api/auth/login` in `app.py` routes to it only when there is no local account yet or the

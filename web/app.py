@@ -220,6 +220,8 @@ from web import apps as apps_module
 app.include_router(apps_module.router)                    # /apps/* + /api/apps* : embedded HTML apps, sandboxed-iframe only (web/apps.py)
 from web import dashboard_apps as dashboard_apps_module
 app.include_router(dashboard_apps_module.router)          # /api/dashboard-apps* + dashboard spec/widget edit : dashboards with pages and typed parameters (web/dashboard_apps.py)
+from web import portal_admin as portal_admin_module
+app.include_router(portal_admin_module.router)            # /api/portal/* : audiences, approver team, supplier invitations (web/portal_admin.py)
 
 
 @app.middleware("http")
@@ -9454,6 +9456,8 @@ def _groups_call(fn, *args, **kw):
         return fn(*args, **kw)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
+    except groups.MembershipConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
     except groups.GroupError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 

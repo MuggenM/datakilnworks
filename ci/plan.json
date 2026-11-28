@@ -209,6 +209,10 @@
    "extras": ""
   },
   {
+   "name": "portal_identities",
+   "extras": ""
+  },
+  {
    "name": "kernel_isolation",
    "extras": ""
   },
