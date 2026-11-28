@@ -59,8 +59,20 @@ def _base() -> Dict[str, str]:
     }
 
 
-def policy_for(path: str, nonce: str) -> str:
+def portal_policy() -> str:
+    """The supplier portal's policy (web/portal.py), the same for every path: a plain-JS page without inline script or style, so no
+    nonce, no 'unsafe-eval', no CDN, and it may not be framed at all."""
+    return _join({
+        "default-src": "'self'", "base-uri": "'self'", "object-src": "'none'", "frame-ancestors": "'none'",
+        "form-action": "'self'", "script-src": "'self'", "style-src": "'self'", "img-src": "'self' data:",
+        "font-src": "'self'", "connect-src": "'self'", "worker-src": "'none'", "frame-src": "'none'", "manifest-src": "'self'",
+    })
+
+
+def policy_for(path: str, nonce: str, surface: str = "studio") -> str:
     """The policy for an HTML response at `path` (the nonce is the one the template used)."""
+    if surface == "portal":
+        return portal_policy()
     p = _base()
     if path in ("/api/docs", "/api/redoc") or path.startswith("/api/docs/"):
         # FastAPI's Swagger UI / ReDoc pages: assets from jsDelivr and one inline bootstrap script that carries no nonce.
