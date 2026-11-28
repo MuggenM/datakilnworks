@@ -36,13 +36,18 @@ updates:
         versions: [">=3.18"]
       - dependency-name: pathspec
         versions: [">=1.1"]
+      - dependency-name: deepdiff            # dbt-common: deepdiff < 9
+        versions: [">=9"]
+      - dependency-name: python-dateutil     # botocore and dbt-common: python-dateutil < 3
+        versions: [">=3"]
       # metricflow caps more-itertools < 11, sqlframe 4.10 caps sqlglot < 30.30
       - dependency-name: more-itertools
         versions: [">=11"]
       - dependency-name: sqlglot
         versions: [">=30.30"]
-      # duckrun pins deltalake exactly (0.5.7: ==1.5.0); move it by hand together with a duckrun release
+      # duckrun pins deltalake exactly (0.5.7: ==1.5.0) and 0.6 needs deltalake >= 1.6.4; move both by hand, together (PRs #24/#25 broke the build)
       - dependency-name: deltalake
+      - dependency-name: duckrun
 
   - package-ecosystem: pip                # ci/requirements-ui.txt: the Playwright version (and so the Chromium build) of the browser tests
     directory: "/ci"
