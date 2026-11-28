@@ -113,6 +113,93 @@ try:
                           ("PUT", "/api/portal/approver-team", {"group_id": team1["id"]})):
         r = P.request(m, path, json=body)
         check(f"a power user gets 403 on {m} {path}", r.status_code == 403, r.status_code)
+
+    print("part 2: idle timeout, expiry, approver gate")
+    import sqlite3, time
+    from web import portal_admin, sessions
+    from web.portal import portal as portal_app, PORTAL_COOKIE
+    ext = auth.get_user_by_id(u["id"])
+    r = A.post(f"/api/portal/audiences/{acme['id']}/invite", json={"username": "kim.acme"})
+    kim = auth.get_user_by_id(r.json()["user"]["id"])
+    year = 365 * 86400
+    check("the invitation sets the account expiry about 12 months ahead", kim.get("expires_at") and abs(int(kim["expires_at"]) - (time.time() + year)) < 3 * 86400, kim.get("expires_at"))
+
+    def sid_row(tok):
+        import jwt as _jwt
+        sid = _jwt.decode(tok, options={"verify_signature": False})["sid"]
+        with auth.get_db_connection() as c:
+            return c.execute("SELECT * FROM sessions WHERE secret_hash = ?", (sessions._hash(sid),)).fetchone()
+
+    def age(tok, minutes):
+        row = sid_row(tok)
+        with auth.get_db_connection() as c:
+            c.execute("UPDATE sessions SET last_seen_at = ? WHERE id = ?", (int(time.time()) - minutes * 60, row["id"]))
+        sessions._last_touch.clear()
+
+    print("external_idle_30_min")
+    etok = auth.create_access_token(ext)
+    check("an external session records a 30 minute idle limit", sid_row(etok)["idle_limit"] == 1800, dict(sid_row(etok)))
+    atok = auth.create_access_token(admin)
+    check("an admin session has none", sid_row(atok)["idle_limit"] == 0)
+    age(etok, 29)
+    check("29 minutes idle: still live", auth.session_user(etok, surface="portal") is not None)
+    age(etok, 31); age(atok, 31)
+    check("31 minutes idle: refused", auth.session_user(etok, surface="portal") is None)
+    check("...and revoked (not only refused)", sid_row(etok)["revoked_at"] and sid_row(etok)["revoked_reason"] == "idle", dict(sid_row(etok)))
+    check("an admin session idle as long is still live (SESSION_IDLE_MINUTES=0)", auth.session_user(atok) is not None)
+    os.environ["SESSION_IDLE_MINUTES"] = "10"
+    try:
+        t2 = auth.create_access_token(ext); age(t2, 11)
+        check("the stricter of SESSION_IDLE_MINUTES and the role limit applies", auth.session_user(t2, surface="portal") is None)
+    finally:
+        os.environ.pop("SESSION_IDLE_MINUTES", None)
+
+    print("expiry_ends_open_session")
+    ktok = auth.create_access_token(kim)
+    pc = TestClient(portal_app); pc.cookies.set(PORTAL_COOKIE, ktok)
+    check("kim's portal session works", pc.get("/portal/api/me").status_code == 200)
+    with auth.get_db_connection() as c:
+        c.execute("UPDATE users SET expires_at = ? WHERE id = ?", (int(time.time()) - 1, kim["id"]))
+    check("account_expired is true", auth.account_expired(auth.get_user_by_id(kim["id"])))
+    check("the next request on the open session is 401", pc.get("/portal/api/me").status_code == 401)
+    check("session_user refuses it", auth.session_user(ktok, surface="portal") is None)
+    check("a new session is refused too", auth.session_user(auth.create_access_token(auth.get_user_by_id(kim["id"])), surface="portal") is None)
+    r = A.post(f"/api/portal/users/{kim['id']}/renew")
+    check("an admin renews the account", r.status_code == 200 and abs(int(r.json().get("expires_at", 0)) - (time.time() + year)) < 3 * 86400, r.text[:200])
+    check("a new sign-in works after the renewal", auth.session_user(auth.create_access_token(auth.get_user_by_id(kim["id"])), surface="portal") is not None)
+    check("renew is only for supplier accounts", A.post(f"/api/portal/users/{plain['id']}/renew").status_code in (400, 404))
+    check("renew is admin-only", P.post(f"/api/portal/users/{kim['id']}/renew").status_code == 403)
+    check("internal accounts never expire this way", not auth.account_expired({**plain, "expires_at": 1}))
+
+    print("lifecycle_loop_audits_once")
+    t3 = auth.create_access_token(auth.get_user_by_id(kim["id"]))
+    with auth.get_db_connection() as c:
+        c.execute("UPDATE users SET expires_at = ?, expiry_noted_at = NULL WHERE id = ?", (int(time.time()) - 1, kim["id"]))
+    portal_admin.portal_lifecycle_tick(); portal_admin.portal_lifecycle_tick()
+    row = sid_row(t3)
+    check("the expired account's sessions are revoked", row["revoked_at"] is not None, dict(row))
+    gdb = sqlite3.connect(os.path.join(os.environ["WAREHOUSE_DIR"], ".metadata", "governance.db"))
+    n = gdb.execute("SELECT COUNT(*) FROM governance_audit WHERE action = 'PORTAL_ACCOUNT_EXPIRED' AND object = ?", (f"user:{kim['username']}",)).fetchone()[0]
+    check("exactly one account_expired audit row after two ticks", n == 1, n)
+    check("the account is kept (not deleted, not deactivated)", (auth.get_user_by_id(kim["id"]) or {}).get("is_active") == 1)
+
+    print("approver_confined")
+    appr = auth.create_user("appr1", "approverpw1", "Approver", role="release_approver")
+    groups.add_members(team2["id"], [appr["id"]], "admin")
+    AP = client(appr)
+    r = AP.get("/api/auth/me")
+    check("an approver reaches /api/auth/me", r.status_code == 200 and r.json().get("authenticated") is True, r.text[:200])
+    r = AP.get("/api/portal/review")
+    check("...and GET /api/portal/review", r.status_code == 200, (r.status_code, r.text[:200]))
+    for m, path in (("GET", "/api/catalogs"), ("POST", "/api/sql/execute"), ("GET", "/api/users"), ("GET", "/api/portal/audiences"),
+                    ("GET", "/api/notebooks/access"), ("GET", "/api/jobs"), ("GET", "/api/portal/reviewers")):
+        st = AP.request(m, path, json={} if m == "POST" else None).status_code
+        check(f"an approver gets 403 on {m} {path}", st == 403, st)
+    check("an approver still reaches the sessions list and two-factor status", AP.get("/api/auth/sessions").status_code == 200 and AP.get("/api/auth/mfa/status").status_code == 200)
+    check("the page shell stays reachable", AP.get("/").status_code == 200)
+    check("an admin is not confined by that gate", A.get("/api/catalogs").status_code == 200)
+    outsider = auth.create_user("appr2", "approverpw2", "Not in team", role="release_approver")
+    check("an approver outside the team gets 403 on the review list", client(outsider).get("/api/portal/review").status_code == 403)
 finally:
     print()
     print("FAILED: " + ", ".join(FAIL) if FAIL else "ALL PASS")

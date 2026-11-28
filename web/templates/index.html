@@ -21067,6 +21067,8 @@
 
         async onUserChanged() {
           const epoch = ++this.authEpoch;   // loads started for the previous session drop their answers
+          // A release approver reaches only the release review in the studio (_approver_gate in app.py): none of the loads below.
+          if (this.isAuthenticated && this.currentUser?.role === 'release_approver') return;
           if (this.isAuthenticated) await this.refreshNotebookAccess();
           // A sign-out (or the next sign-in) while this call was waiting: its own onUserChanged loads what is needed now. Going on
           // would start this session's loads AFTER it ended (run 46166376198: the tree request went out with the new epoch and

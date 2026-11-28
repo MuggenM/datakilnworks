@@ -192,6 +192,11 @@ def init_auth_db():
             # they successfully change it themselves (see reset_user_password).
             if "must_change_password" not in existing:
                 conn.execute("ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0")
+            # Supplier accounts (role external, web/portal_admin.py): when the account expires (epoch seconds; renewing moves it) and
+            # when the lifecycle loop noted the expiry (sessions revoked, audited once).
+            for col, ddl in (("expires_at", "INTEGER"), ("expiry_noted_at", "INTEGER")):
+                if col not in existing:
+                    conn.execute(f"ALTER TABLE users ADD COLUMN {col} {ddl}")
             _migrate_role_check(conn)              # after every ALTER above: the rebuild copies the table as they left it
 
             conn.execute("""
@@ -288,6 +293,26 @@ def verify_password(password: str, hashed: str) -> bool:
         return False
 
 
+def role_idle_seconds(role: Optional[str]) -> int:
+    """The idle limit a new session of this role gets: supplier accounts PORTAL_IDLE_MINUTES (default 30), others none (only
+    SESSION_IDLE_MINUTES, if set)."""
+    if role != "external":
+        return 0
+    try:
+        return max(0, int(float(os.getenv("PORTAL_IDLE_MINUTES", "30") or 30) * 60))
+    except ValueError:
+        return 1800
+
+
+def account_expired(user: Optional[Dict[str, Any]]) -> bool:
+    """A supplier account past its `expires_at` (12 months after the invitation or the last renewal): sign-in refused, sessions end.
+    The account itself is kept for the audit trail. Internal accounts never expire this way."""
+    if not user or user.get("role") != "external":
+        return False
+    exp = user.get("expires_at")
+    return bool(exp) and int(exp) <= int(time.time())
+
+
 def create_access_token(user: Dict[str, Any], expires_delta: Optional[timedelta] = None, extra_claims: Optional[Dict[str, Any]] = None,
                         request: Optional[Request] = None, method: str = "") -> str:
     """Starts a server-side session (web/sessions.py) and returns the signed JWT that names it (`sid`), carrying sub, username,
@@ -303,7 +328,8 @@ def create_access_token(user: Dict[str, Any], expires_delta: Optional[timedelta]
 
     extra = dict(extra_claims or {})
     sid = sessions.create(user["id"], int(expire.timestamp()), method=method, meta=sessions.client_meta(request),
-                          saml_name_id=str(extra.get("saml_name_id") or ""), saml_session_index=str(extra.get("saml_session_index") or ""))
+                          saml_name_id=str(extra.get("saml_name_id") or ""), saml_session_index=str(extra.get("saml_session_index") or ""),
+                          idle_limit=role_idle_seconds(user.get("role")))
     to_encode = extra
     to_encode.update({
         "sub": user["id"],
@@ -353,6 +379,8 @@ def session_user(token: Optional[str], surface: str = "studio") -> Optional[Dict
     if changed and int(payload.get("iat", 0)) < int(changed):
         return None
     if (user.get("role") == "external") != (surface == "portal"):
+        return None
+    if account_expired(user):
         return None
     return user
 

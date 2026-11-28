@@ -145,6 +145,8 @@ async def startup_event():
     from web.governance.store import init_governance_db
     init_governance_db()
     asyncio.create_task(_governance_reconcile_loop())
+    from web import portal_admin as _portal_admin
+    asyncio.create_task(_portal_admin.portal_lifecycle_loop())   # supplier accounts past their expiry: sessions revoked, audited once
     asyncio.create_task(cron_scheduler_loop())
     from web import warehouse_lifecycle
     asyncio.create_task(warehouse_lifecycle.autosuspend_loop(_warehouse_has_active_queries))
@@ -315,6 +317,36 @@ async def _must_change_password_gate(request: Request, call_next):
                 "detail": "This account's password must be changed before continuing.",
                 "must_change_password": True})
     return await call_next(request)
+
+# A `release_approver` (member of the supplier portal's approver team) reaches only these in the studio: its own session, sign-out,
+# two-factor and passkey settings, the release review and the portal reports. Exact paths, and prefixes ending in "/".
+_APPROVER_ALLOWED = ("/api/auth/me", "/api/auth/logout", "/api/auth/sessions", "/api/auth/sessions/", "/api/auth/webauthn/",
+                     "/api/auth/mfa/", "/api/auth/change-password", "/api/portal/review", "/api/portal/review/",
+                     "/api/portal/reports", "/api/portal/reports/")
+
+
+def approver_may(method: str, path: str) -> bool:
+    if is_public_api(method, path):
+        return True
+    return any(path == p or (p.endswith("/") and path.startswith(p)) for p in _APPROVER_ALLOWED)
+
+
+@app.middleware("http")
+async def _approver_gate(request: Request, call_next):
+    """A release approver's session is confined to `_APPROVER_ALLOWED` (403 on every other /api route), so the role reaches nothing
+    of the studio's data or administration even where a route only checks "signed in". The SPA shell stays reachable."""
+    path = request.url.path
+    if path.startswith("/api/") and not path.startswith("/api/sandbox/") and not approver_may(request.method, path):
+        token = request.cookies.get(COOKIE_NAME)
+        header = request.headers.get("Authorization") or ""
+        if not token and header.startswith("Bearer "):
+            token = header[7:].strip()
+        if token:
+            user = _gate_session_user(request, token)
+            if user and user.get("role") == "release_approver":
+                return JSONResponse(status_code=403, content={"detail": "Release approvers can only review releases here.", "approver_only": True})
+    return await call_next(request)
+
 
 # What a user who has to enrol in two-factor authentication (organisation policy, deadline passed) may still call.
 _MFA_ENROLLMENT_ALLOWED = {"/api/auth/change-password", "/api/auth/logout", "/api/auth/me", "/api/auth/login", "/api/auth/login/mfa",

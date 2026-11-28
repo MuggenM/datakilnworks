@@ -8,6 +8,7 @@ address, `PORTAL_PUBLIC_URL`). Every route here is admin-only.
 import asyncio
 import logging
 import os
+import time
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -24,6 +25,30 @@ _admin = require_role(["admin"])
 
 def public_url() -> str:
     return (os.getenv("PORTAL_PUBLIC_URL") or "http://localhost:8892").strip().rstrip("/")
+
+
+def account_seconds() -> int:
+    """How long a supplier account lives after its invitation or last renewal: PORTAL_ACCOUNT_MONTHS (default 12)."""
+    try:
+        months = float(os.getenv("PORTAL_ACCOUNT_MONTHS", "12") or 12)
+    except ValueError:
+        months = 12.0
+    return int(months * 30.44 * 86400)
+
+
+def _write(sql: str, params: tuple) -> int:
+    c = auth.get_db_connection()
+    try:
+        with c:
+            return c.execute(sql, params).rowcount
+    finally:
+        c.close()
+
+
+def _set_expiry(user_id: str) -> int:
+    exp = int(time.time()) + account_seconds()
+    _write("UPDATE users SET expires_at = ?, expiry_noted_at = NULL WHERE id = ?", (exp, user_id))
+    return exp
 
 
 def enroll_url(token: str) -> str:
@@ -78,11 +103,13 @@ def invite(gid: str, username: str, display_name: str, actor: str) -> Dict[str, 
     u = auth.create_passwordless_user(username, display_name, role="external")
     try:
         groups.add_members(gid, [u["id"]], actor)
+        _set_expiry(u["id"])
         enr = webauthn_auth.issue_enrollment(u["id"], actor)
     except Exception:
         auth.delete_user(u["id"])
         raise
     _audit(actor, "PORTAL_ACCOUNT_INVITE", f"user:{u['username']}", {"audience": gid})
+    u = auth.get_user_by_id(u["id"])
     return {"user": u, "enroll_url": enroll_url(enr["token"]), "expires_at": enr.get("expires_at")}
 
 
@@ -97,6 +124,53 @@ def new_link(user_id: str, actor: str) -> Dict[str, Any]:
     enr = webauthn_auth.issue_enrollment(u["id"], actor)
     _audit(actor, "PORTAL_ACCOUNT_LINK", f"user:{u['username']}", {})
     return {"enroll_url": enroll_url(enr["token"]), "expires_at": enr.get("expires_at")}
+
+
+def renew(user_id: str, actor: str) -> int:
+    """Renews a supplier account for another PORTAL_ACCOUNT_MONTHS from now; returns the new `expires_at`."""
+    u = auth.get_user_by_id(user_id)
+    if not u or u.get("deleted_at"):
+        raise LookupError("User not found.")
+    if u.get("role") != "external":
+        raise ValueError("Only supplier accounts expire and are renewed.")
+    exp = _set_expiry(user_id)
+    _audit(actor, "PORTAL_ACCOUNT_RENEW", f"user:{u['username']}", {"expires_at": exp})
+    return exp
+
+
+def portal_lifecycle_tick() -> list:
+    """Supplier accounts whose expiry has passed and was not noted yet: every session revoked, one audit row each. Sign-in is refused
+    anyway (auth.account_expired); this ends what is open and records it once. Returns the usernames handled."""
+    now = int(time.time())
+    c = auth.get_db_connection()
+    try:
+        rows = c.execute("""SELECT id, username FROM users WHERE role = 'external' AND expires_at IS NOT NULL AND expires_at <= ?
+                            AND expiry_noted_at IS NULL AND deleted_at IS NULL""", (now,)).fetchall()
+    finally:
+        c.close()
+    done = []
+    for r in rows:
+        if not _write("UPDATE users SET expiry_noted_at = ? WHERE id = ? AND expiry_noted_at IS NULL", (now, r["id"])):
+            continue                                           # another process noted it first
+        auth.revoke_user_sessions(r["id"], "account expired")
+        _audit("system", "PORTAL_ACCOUNT_EXPIRED", f"user:{r['username']}", {})
+        done.append(r["username"])
+    return done
+
+
+async def portal_lifecycle_loop(interval_seconds: int = 300):
+    """Started in app.py's startup_event: notes expired supplier accounts every few minutes (in a worker thread)."""
+    while True:
+        try:
+            await asyncio.to_thread(portal_lifecycle_tick)
+        except Exception as exc:
+            logger.warning(f"portal lifecycle tick failed: {exc}")
+        await asyncio.sleep(interval_seconds)
+
+
+def in_approver_team(user: Dict[str, Any]) -> bool:
+    team = groups.approver_team_id()
+    return bool(team and user and team in groups.group_ids_for(user))
 
 
 def set_approver_team(gid: str, actor: str) -> Dict[str, Any]:
@@ -142,3 +216,17 @@ async def link_endpoint(user_id: str, current_user: Dict[str, Any] = Depends(_ad
 @router.put("/api/portal/approver-team")
 async def approver_team_endpoint(payload: ApproverTeamPayload, current_user: Dict[str, Any] = Depends(_admin)):
     return {"team": await asyncio.to_thread(_call, set_approver_team, payload.group_id, current_user["username"])}
+
+
+@router.post("/api/portal/users/{user_id}/renew")
+async def renew_endpoint(user_id: str, current_user: Dict[str, Any] = Depends(_admin)):
+    return {"expires_at": await asyncio.to_thread(_call, renew, user_id, current_user["username"])}
+
+
+# ---------------------------------------------------------------- the approver team's review (filled in by the release flow)
+
+@router.get("/api/portal/review")
+async def review_list_endpoint(current_user: Dict[str, Any] = Depends(auth.get_current_user)):
+    if not await asyncio.to_thread(in_approver_team, current_user):
+        raise HTTPException(status_code=403, detail="Only members of the approver team review releases.")
+    return {"releases": []}

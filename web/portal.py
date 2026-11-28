@@ -148,7 +148,7 @@ def _session(u: Dict[str, Any], request: Request, method: str) -> JSONResponse:
 
 def _supplier_or_none(uid: Optional[str]) -> Optional[Dict[str, Any]]:
     u = auth.get_user_by_id(uid) if uid else None
-    if not u or u.get("role") != "external" or u.get("is_active", 1) != 1 or u.get("deleted_at"):
+    if not u or u.get("role") != "external" or u.get("is_active", 1) != 1 or u.get("deleted_at") or auth.account_expired(u):
         return None
     return u
 

@@ -92,6 +92,15 @@ docker compose exec datakilnworks-studio python scratch/test_sql_native_inferenc
   a directory or be SCIM's. One approver team in v1 (setting another moves the mark). `POST /api/portal/audiences/{gid}/invite`
   creates the passkey-only external account and returns `enroll_url` on `PORTAL_PUBLIC_URL`; `POST /api/portal/users/{uid}/link`
   issues a new one. Test: `scratch/test_portal_identities.py`.
+  **Supplier lifecycle and the approver's confinement**: a session row has its own `idle_limit` (`sessions.create(idle_limit=)`,
+  set by `create_access_token` from `auth.role_idle_seconds`: `PORTAL_IDLE_MINUTES`, default 30, for `external` only); the stricter
+  non-zero one of it and `SESSION_IDLE_MINUTES` applies, an idle session is revoked. Supplier accounts carry `users.expires_at`
+  (invite + `PORTAL_ACCOUNT_MONTHS`, default 12; `POST /api/portal/users/{uid}/renew`): `auth.account_expired` makes
+  `session_user` refuse it at once (an open session ends on its next request), and `portal_admin.portal_lifecycle_tick` (loop
+  started in `startup_event`) revokes the sessions and audits `PORTAL_ACCOUNT_EXPIRED` once (`expiry_noted_at`); the account is
+  kept. `_approver_gate` in app.py: a `release_approver` session reaches only `_APPROVER_ALLOWED` (me, logout, sessions, webauthn,
+  mfa, change-password, `/api/portal/review*`, `/api/portal/reports*`) and the public list; 403 elsewhere; `onUserChanged` loads
+  nothing for it. Review routes also check membership of the approver team (`portal_admin.in_approver_team`).
 - `web/ldap_auth.py` is that module for LDAP: real service-account bind, user search (filter-escaped), bind-as-user for the
   password check, group-to-role mapping, and `sync_user`/`sync_all` to re-resolve role/active status against the directory
   later (not just at login). `/api/auth/login` in `app.py` routes to it only when there is no local account yet or the
