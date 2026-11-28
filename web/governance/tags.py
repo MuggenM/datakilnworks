@@ -143,6 +143,11 @@ def delete_definition(tag_key: str, force: bool = False, actor: str = "admin") -
 # Assignments
 # ----------------------------------------------------------------------------
 
+def _is_portal(catalog: str) -> bool:
+    """A tag on an object of the supplier portal's own catalog (a copy's propagated tags): see store.source_rules_version."""
+    return norm(catalog) == "portal"
+
+
 def set_tag(*, catalog: str, schema_name: str = "", table_name: str = "", column_name: str = "",
             tag_key: str, tag_value: str = "", actor: str = "admin", source: str = "manual") -> Dict[str, Any]:
     """Creates or updates one assignment. Existence of the object is validated by the caller (routes)."""
@@ -170,7 +175,7 @@ def set_tag(*, catalog: str, schema_name: str = "", table_name: str = "", column
             ON CONFLICT (catalog, schema_name, table_name, column_name, tag_key) DO UPDATE SET
                 tag_value = excluded.tag_value, source = excluded.source, orphaned = 0
         """, (catalog, schema_name, table_name, column_name, key, value, source, actor, store.utcnow()))
-        store.bump_version(conn)
+        store.bump_version(conn, portal_copy=_is_portal(catalog))
         store.write_audit(conn, actor, "TAG_SET", label,
                           {"tag": key, "value": value, "previous": previous["tag_value"] if previous else None,
                            "source": source, "level": level_of(schema_name, table_name, column_name)})
@@ -193,7 +198,7 @@ def unset_tag(*, catalog: str, schema_name: str = "", table_name: str = "", colu
             "DELETE FROM object_tags WHERE catalog=? AND schema_name=? AND table_name=? AND column_name=? AND tag_key=?",
             (catalog, schema_name, table_name, column_name, key))
         if cur.rowcount:
-            store.bump_version(conn)
+            store.bump_version(conn, portal_copy=_is_portal(catalog))
             store.write_audit(conn, actor, "TAG_UNSET", label, {"tag": key})
         conn.commit()
         return cur.rowcount > 0
@@ -377,7 +382,7 @@ def rename_table(catalog: str, schema_name: str, old_table: str, new_table: str,
             "UPDATE OR REPLACE object_tags SET table_name = ? WHERE catalog = ? AND schema_name = ? AND table_name = ?",
             (norm(new_table), norm(catalog), norm(schema_name), norm(old_table)))
         if cur.rowcount:
-            store.bump_version(conn)
+            store.bump_version(conn, portal_copy=_is_portal(catalog))
             store.write_audit(conn, actor, "TAG_RENAME_TABLE", object_label(norm(catalog), norm(schema_name), norm(old_table)),
                               {"to": norm(new_table), "rows": cur.rowcount})
         conn.commit()
@@ -398,7 +403,7 @@ def drop_object(catalog: str, schema_name: str = "", table_name: str = "", colum
     try:
         cur = conn.execute(f"DELETE FROM object_tags WHERE {' AND '.join(clauses)}", params)
         if cur.rowcount:
-            store.bump_version(conn)
+            store.bump_version(conn, portal_copy=_is_portal(catalog))
             store.write_audit(conn, actor, "TAG_DROP_OBJECT", object_label(catalog, schema_name, table_name, column_name),
                               {"rows": cur.rowcount})
         conn.commit()

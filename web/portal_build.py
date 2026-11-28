@@ -177,7 +177,7 @@ def compute(dataset: Dict[str, Any], conn) -> BuildResult:
     from web import permissions, warehouses
     from web.governance import gateway, store
     gid = dataset["audience_group_id"]
-    gov_version = store.get_version()                      # read BEFORE governing: a change during the build makes it stale, never missed
+    gov_version = store.source_rules_version()             # read BEFORE governing: a change during the build makes it stale, never missed
     state = audience_state_hash(gid)
     user, principal = audience_user(gid), audience_principal(gid)
     try:
@@ -338,7 +338,7 @@ def _builds(dataset_id: str, ok_only: bool) -> Optional[Dict[str, Any]]:
 
 def _current_key(dataset: Dict[str, Any]) -> tuple:
     from web.governance import store
-    return (store.get_version(), audience_state_hash(dataset["audience_group_id"]), source_hash(dataset))
+    return (store.source_rules_version(), audience_state_hash(dataset["audience_group_id"]), source_hash(dataset))
 
 
 def copy_state(dataset: Dict[str, Any]) -> str:

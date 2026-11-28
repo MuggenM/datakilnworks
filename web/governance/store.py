@@ -212,9 +212,22 @@ def get_version() -> int:
     return int(row["value"]) if row else 0
 
 
-def bump_version(conn: sqlite3.Connection) -> None:
-    """Call inside the writing transaction so readers never see new data with an old version number."""
+def bump_version(conn: sqlite3.Connection, portal_copy: bool = False) -> None:
+    """Call inside the writing transaction so readers never see new data with an old version number. `portal_copy`: the change is a
+    tag on an object of the `portal` catalog (also counted in `portal_copy_bumps`, see source_rules_version)."""
     conn.execute("UPDATE governance_meta SET value = CAST(value AS INTEGER) + 1 WHERE key = 'version'")
+    if portal_copy:
+        conn.execute("INSERT OR IGNORE INTO governance_meta (key, value) VALUES ('portal_copy_bumps', '0')")
+        conn.execute("UPDATE governance_meta SET value = CAST(value AS INTEGER) + 1 WHERE key = 'portal_copy_bumps'")
+
+
+def source_rules_version() -> int:
+    """The governance version without the bumps of tag writes on the `portal` catalog: the rules a portal BUILD runs under (a build
+    reads source tables only, never `portal.*`, so a copy's own tags cannot change any build). The supplier portal compares builds
+    with this, so building one copy (which sets its tags) does not make every other copy stale. Every other change counts."""
+    get_version()                                            # initialises the database when needed
+    row = _reader().execute("SELECT value FROM governance_meta WHERE key = 'portal_copy_bumps'").fetchone()
+    return get_version() - (int(row["value"]) if row else 0)
 
 
 def write_audit(conn: sqlite3.Connection, actor: str, action: str, obj: Optional[str] = None,
