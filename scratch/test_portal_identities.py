@@ -121,6 +121,7 @@ try:
     ext = auth.get_user_by_id(u["id"])
     r = A.post(f"/api/portal/audiences/{acme['id']}/invite", json={"username": "kim.acme"})
     kim = auth.get_user_by_id(r.json()["user"]["id"])
+    kim_link = r.json()["enroll_url"].split("enroll=", 1)[1]           # not used yet: kim has not enrolled
     year = 365 * 86400
     check("the invitation sets the account expiry about 12 months ahead", kim.get("expires_at") and abs(int(kim["expires_at"]) - (time.time() + year)) < 3 * 86400, kim.get("expires_at"))
 
@@ -164,9 +165,18 @@ try:
     check("the next request on the open session is 401", pc.get("/portal/api/me").status_code == 401)
     check("session_user refuses it", auth.session_user(ktok, surface="portal") is None)
     check("a new session is refused too", auth.session_user(auth.create_access_token(auth.get_user_by_id(kim["id"])), surface="portal") is None)
+    r = TestClient(portal_app).post("/portal/api/auth/enroll/options", json={"token": kim_link})
+    check("an unused enrolment link of an expired account is refused", r.status_code == 400 and "not valid" in r.text, (r.status_code, r.text[:200]))
+    from web import webauthn_auth
+    try:
+        webauthn_auth.enrollment_user(kim_link); refused = False
+    except webauthn_auth.WebAuthnError:
+        refused = True
+    check("...also by enrollment_user itself (so registration cannot finish either)", refused)
     r = A.post(f"/api/portal/users/{kim['id']}/renew")
     check("an admin renews the account", r.status_code == 200 and abs(int(r.json().get("expires_at", 0)) - (time.time() + year)) < 3 * 86400, r.text[:200])
     check("a new sign-in works after the renewal", auth.session_user(auth.create_access_token(auth.get_user_by_id(kim["id"])), surface="portal") is not None)
+    check("...and the unused link is valid again", webauthn_auth.enrollment_user(kim_link)["id"] == kim["id"])
     check("renew is only for supplier accounts", A.post(f"/api/portal/users/{plain['id']}/renew").status_code in (400, 404))
     check("renew is admin-only", P.post(f"/api/portal/users/{kim['id']}/renew").status_code == 403)
     check("internal accounts never expire this way", not auth.account_expired({**plain, "expires_at": 1}))
