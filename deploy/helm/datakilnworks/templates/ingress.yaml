@@ -22,4 +22,13 @@ spec:
             pathType: Prefix
             backend:
               service: {name: {{ include "dkw.fullname" . }}, port: {name: http}}
+    {{- if .Values.portal.enabled }}
+    - host: {{ required "portal.host is required when portal.enabled and ingress.enabled" .Values.portal.host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service: {name: {{ include "dkw.fullname" . }}-portal, port: {name: http}}
+    {{- end }}
 {{- end }}

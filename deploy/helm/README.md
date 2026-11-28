@@ -15,6 +15,7 @@ live cluster from here, so render it and review it for your cluster before insta
 | PVCs | `warehouse` (Delta tables, metadata), `notebooks`, `dbtProject`; annotated `helm.sh/resource-policy: keep`. |
 | Secret (optional) | or use `secrets.existingSecret`; its keys become environment variables. The `COMPUTE_TOKEN` is generated once and kept across upgrades. |
 | Ingress, NetworkPolicy (optional) | the policy lets the studio be reached from the ingress namespace only, and the compute nodes from the studio only. |
+| Deployment + Service `<release>-portal` (optional, `portal.enabled`) | the supplier portal (`web/portal.py`): portal routes only, supplier accounts only, passkeys bound to `portal.rpId` / `portal.publicUrl` (both required). Mounts the warehouse and `keys` volumes (read-write: it writes its audit rows; sessions use the shared key), no service account token; with ReadWriteOnce volumes it runs on the studio's node. With `ingress.enabled` the ingress gets a rule for `portal.host`; with `networkPolicy.enabled` the portal accepts traffic from the ingress namespace only and may send only DNS and HTTPS out of the cluster (`portal.allowHttpsEgress`, for DuckDB's extension download), nothing to the studio or the compute nodes. |
 
 ## Install
 

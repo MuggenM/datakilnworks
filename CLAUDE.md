@@ -185,6 +185,11 @@ docker compose exec datakilnworks-studio python scratch/test_sql_native_inferenc
   `/downloads?from=&to=&audience=`, each `?format=csv` with `escape_cell`): built only from `portal_audit` and `portal_datasets`.
   The `approved` audit row carries the approved profile in its detail (no data), so the dataset report lists every approval with the
   diff to the one before. UI: the Reports tab of the Releases view (`loadPortalReports`).
+  **Helm** (`deploy/helm/datakilnworks/templates/portal.yaml`, values `portal.*`, off by default): Deployment + Service
+  `<release>-portal`, `portal.publicUrl` and `portal.rpId` required, warehouse + keys PVC read-write (audit rows, shared session key),
+  podAffinity to the studio for ReadWriteOnce volumes, `automountServiceAccountToken: false`; an ingress rule for `portal.host`; a
+  NetworkPolicy (ingress namespace in, DNS + HTTPS out, `portal.allowHttpsEgress` for DuckDB's extension download). CI lints,
+  renders and kubeconform-checks a portal rendering too. Not installed on a live cluster.
 - `web/ldap_auth.py` is that module for LDAP: real service-account bind, user search (filter-escaped), bind-as-user for the
   password check, group-to-role mapping, and `sync_user`/`sync_all` to re-resolve role/active status against the directory
   later (not just at login). `/api/auth/login` in `app.py` routes to it only when there is no local account yet or the

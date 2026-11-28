@@ -54,9 +54,12 @@ jobs:
           helm template dkw deploy/helm/datakilnworks --set-string "$H" > /tmp/default.yaml
           helm template dkw deploy/helm/datakilnworks -f ci/kind-values.yaml --set-string "$H" > /tmp/kind.yaml
           helm template dkw deploy/helm/datakilnworks --set-string "$H" --set ingress.enabled=true --set ingress.host=studio.example.org --set networkPolicy.enabled=true > /tmp/full.yaml
+          helm lint deploy/helm/datakilnworks --set-string "$H" --set portal.enabled=true --set-string portal.publicUrl=https://portal.example.org --set-string portal.rpId=portal.example.org
+          helm template dkw deploy/helm/datakilnworks --set-string "$H" --set ingress.enabled=true --set ingress.host=studio.example.org --set networkPolicy.enabled=true \
+            --set portal.enabled=true --set-string portal.publicUrl=https://portal.example.org --set-string portal.rpId=portal.example.org --set-string portal.host=portal.example.org > /tmp/portal.yaml
       - name: The rendered manifests are valid Kubernetes objects
         run: |
-          for f in default kind full; do
+          for f in default kind full portal; do
             docker run --rm -v "/tmp/$f.yaml:/r.yaml" ghcr.io/yannh/kubeconform:latest -strict -summary -kubernetes-version 1.30.0 /r.yaml
           done
 
