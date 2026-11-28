@@ -107,8 +107,8 @@ CHECKS = textwrap.dedent("""
 try:
     cleanup()
     sh("docker", "run", "--rm", "-v", f"{work}:/w", IMAGE, "python", "-c", GEN)
-    for f in os.listdir(work):
-        os.chmod(os.path.join(work, f), 0o644)
+    # inside a container: with rootful Docker (GitHub's runners) the files are root's and the host may not chmod them
+    sh("docker", "run", "--rm", "-v", f"{work}:/w", IMAGE, "sh", "-c", "chmod 644 /w/*")
     sh("docker", "network", "create", NET)
     sh("docker", "run", "-d", "--name", SRV, "--network", NET, "--network-alias", "ldaps.test", "--network-alias", "ldap-other",
        "-v", f"{work}:/certs:ro", "-e", "LLDAP_JWT_SECRET=throwaway-jwt-secret-0123456789", "-e", "LLDAP_KEY_SEED=throwaway-seed-0123456789",
@@ -126,5 +126,6 @@ try:
     code = r.returncode
 finally:
     cleanup()
+    subprocess.run(["docker", "run", "--rm", "-v", f"{work}:/w", IMAGE, "sh", "-c", "rm -rf /w/*"], capture_output=True)   # root's files, see above
     subprocess.run(["rm", "-rf", work])
 sys.exit(code if "code" in dir() else 1)
