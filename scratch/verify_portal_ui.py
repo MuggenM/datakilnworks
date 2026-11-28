@@ -1,0 +1,229 @@
+#!/usr/bin/env python3
+"""The supplier portal end to end (Playwright, host /usr/bin/python3): a throwaway studio (`puistudio`, localhost:8123) and portal
+(`puiportal`, localhost:8124) on one shared warehouse volume. An admin creates an audience, invites a supplier and prepares a dataset
+in the studio; an approver (a second account, release_approver) approves it in the studio with a GDPR reference; the supplier enrols
+through the link on the portal with Chromium's virtual authenticator, sees only the released app, changes a parameter, sees the as-of
+time and downloads a CSV whose formula-like cell is escaped; an HTML payload in a title and a cell renders as text (no dialog, no
+element, no CSP violation); after the admin withdraws the release the app is gone and its query refused; the supplier's session is
+nobody on the studio. Removes its containers and volume. DOCKER_NETWORK is honoured (locally: datakilnworks_default)."""
+import json, os, re, subprocess, sys, time
+from playwright.sync_api import sync_playwright
+import _ui_slow
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+STUDIO, PORTAL = "http://localhost:8123", "http://localhost:8124"
+IMAGE = os.getenv("CI_IMAGE", "localspark-lakehouse-notebook")
+ART = os.getenv("ARTIFACT_DIR", "/tmp/dkw_shots"); os.makedirs(ART, exist_ok=True)
+HASH = "pbkdf2_sha256$100000$d08ef6c2826b1edc9dc90b321eea092d$e5fe10db63818165f3fef39c3d8bfb37a2ad54a29c96b4de42ca5605f964d73d"
+XSS = "<img src=x onerror=alert(1)>"
+FAIL = []
+
+
+def check(n, c, d=""):
+    print(f"  [{'PASS' if c else 'FAIL'}] {n}" + (f" -> {str(d)[:400]}" if d and not c else ""))
+    if not c:
+        FAIL.append(n)
+
+
+sh = lambda *a: subprocess.run(a, capture_output=True, text=True)
+NET = os.getenv("DOCKER_NETWORK") or "pui_net"
+
+
+def cleanup():
+    for c in ("puistudio", "puiportal"):
+        sh("docker", "rm", "-f", c)
+    sh("docker", "volume", "rm", "-f", "pui_wh")
+    if not os.getenv("DOCKER_NETWORK"):
+        sh("docker", "network", "rm", "pui_net")
+
+
+def py(code):
+    r = sh("docker", "exec", "-w", "/workspace", "puistudio", "python", "-c", "import sys; sys.path.insert(0, '/workspace')\n" + code)
+    if r.returncode != 0:
+        print("    exec failed:", (r.stdout + r.stderr)[-1500:])
+    return r
+
+
+cleanup()
+if not os.getenv("DOCKER_NETWORK"):
+    sh("docker", "network", "create", "pui_net")
+common = ["--network", NET, "-v", "pui_wh:/workspace/warehouse", "-v", f"{ROOT}/web:/workspace/web", "-w", "/workspace", "-e", "WAREHOUSE_DIR=/workspace/warehouse",
+          "-e", f"PORTAL_PUBLIC_URL={PORTAL}", "-e", f"STUDIO_PUBLIC_URL={STUDIO}", "-e", "WH_STARTER_ENDPOINT=http://127.0.0.1:9", "-e", "WH_ANALYTICS_ENDPOINT=http://127.0.0.1:9",
+          "-e", "WH_ETL_ENDPOINT=http://127.0.0.1:9", "-e", "CONTROLLER_URL=http://127.0.0.1:9"]
+r = sh("docker", "run", "-d", "--name", "puistudio", "-p", "127.0.0.1:8123:8891", *common, "-e", "INIT_ADMIN_USERNAME=admin", "-e", f"INIT_ADMIN_PASSWORD_HASH={HASH}",
+       IMAGE, "python", "-m", "uvicorn", "web.app:app", "--host", "0.0.0.0", "--port", "8891", "--no-proxy-headers")
+check("the studio container starts", r.returncode == 0, r.stderr[-300:])
+try:
+    for _ in range(120):
+        if sh("curl", "-s", "-o", "/dev/null", "-f", f"{STUDIO}/healthz").returncode == 0 and \
+                sh("docker", "exec", "puistudio", "python", "-c", "import sqlite3;sqlite3.connect('/workspace/warehouse/.metadata/auth.db').execute('select 1 from users')").returncode == 0:
+            break
+        time.sleep(1)
+    time.sleep(2)
+    r = sh("docker", "run", "-d", "--name", "puiportal", "-p", "127.0.0.1:8124:8000", *common, "-e", "WEBAUTHN_RP_ID=localhost", "-e", f"WEBAUTHN_ORIGINS={PORTAL}",
+           IMAGE, "python", "-m", "uvicorn", "web.portal:portal", "--host", "0.0.0.0", "--port", "8000", "--no-proxy-headers")
+    check("the portal container starts", r.returncode == 0, r.stderr[-300:])
+    for _ in range(60):
+        if sh("curl", "-s", "-o", "/dev/null", "-f", f"{PORTAL}/").returncode == 0:
+            break
+        time.sleep(1)
+    r = py(f"""
+import os, sqlite3, pyarrow as pa
+from deltalake import write_deltalake
+from web import auth, groups, portal_admin
+c = auth.get_db_connection(); c.execute('UPDATE users SET must_change_password = 0'); c.commit(); c.close()
+auth.create_user('appr', 'approverpw1', 'Approver', role='release_approver')
+t = groups.create_group('release approvers', '', 'admin'); portal_admin.set_approver_team(t['id'], 'admin')
+groups.add_members(t['id'], [auth.get_user_by_username('appr')['id']], 'admin')
+os.makedirs('/workspace/warehouse/dbo', exist_ok=True)
+write_deltalake('/workspace/warehouse/dbo/orders', pa.table({{'id': [1, 2, 3, 4], 'amount': [10.0, 20.0, 30.0, 40.0], 'note': ['=1+1', {XSS!r}, 'plain', 'other']}}))
+""")
+    check("seeded an approver, the approver team and a source table", r.returncode == 0)
+
+    with sync_playwright() as p:
+        b = p.chromium.launch()
+        DIALOGS, CSP = [], []
+
+        def context(dialog_answer=None):
+            ctx = b.new_context(viewport={"width": 1500, "height": 1000}, accept_downloads=True)
+            page = _ui_slow.apply(ctx.new_page())
+            page.on("console", lambda m: CSP.append(m.text[:200]) if "Content Security Policy" in m.text or "Refused to" in m.text else None)
+            if dialog_answer is None:
+                page.on("dialog", lambda d: (DIALOGS.append(d.message), d.dismiss()))
+            else:
+                page.on("dialog", lambda d: d.accept(dialog_answer) if d.type == "prompt" else d.accept())
+            return ctx, page
+
+        # ---------------- the admin prepares
+        print("the admin prepares the release in the studio")
+        actx, ap = context(dialog_answer="contract ended")
+        check("the admin signs in", actx.request.post(f"{STUDIO}/api/auth/login", data={"username": "admin", "password": "adminpassword123"}).ok)
+        ap.goto(STUDIO, wait_until="networkidle")
+        ap.click("[data-testid=nav-portal]"); ap.wait_for_selector("[data-testid=portal-admin-view]", state="visible")
+        ap.fill("[data-testid=portal-new-audience]", "supplier_acme"); ap.click("[data-testid=portal-create-audience]")
+        ap.wait_for_selector("[data-audience=supplier_acme]", timeout=15000)
+        check("the audience appears", ap.locator("[data-audience=supplier_acme]").count() == 1)
+        r = py("from web import groups\ng = next(x for x in groups.list_groups() if x['name'] == 'supplier_acme')\ngroups.grant('table', 'warehouse.dbo.orders', 'group:' + g['id'], 'SELECT', 'admin')")
+        check("(granted the audience SELECT on the source table)", r.returncode == 0)
+        ap.fill("[data-testid=portal-invite-input-supplier_acme]", "jan.acme"); ap.click("[data-testid=portal-invite-supplier_acme]")
+        ap.wait_for_selector("[data-testid=portal-link]", state="visible", timeout=15000)
+        link = ap.inner_text("[data-testid=portal-link]").strip()
+        check("the invitation shows a one-time link on the portal's address", link.startswith(PORTAL + "/?enroll="), link)
+        ap.fill("[data-testid=portal-ds-name]", "orders")
+        ap.fill("[data-testid=portal-ds-sql]", "SELECT id, amount, note FROM warehouse.dbo.orders")
+        ap.fill("[data-testid=portal-ds-columns]", "id, amount, note")
+        ap.check("[data-testid=portal-ds-downloadable]"); ap.click("[data-testid=portal-ds-save]")
+        ap.wait_for_selector("[data-dataset=orders]", timeout=15000)
+        ap.click("[data-dataset=orders] [data-testid=portal-ds-submit]")
+        ap.wait_for_function("() => { const e = document.querySelector('[data-dataset=orders] [data-testid=portal-ds-state]'); return e && e.textContent.trim() === 'pending_review'; }", timeout=30000)
+        check("the dataset is submitted for review", ap.inner_text("[data-dataset=orders] [data-testid=portal-ds-state]").strip() == "pending_review")
+        r = py(f"""
+from web import dashboard_apps, groups, portal_apps, auth
+g = next(x for x in groups.list_groups() if x['name'] == 'supplier_acme')
+spec = {{'parameters': [{{'id': 'min_amount', 'type': 'number', 'label': 'Minimum amount'}}], 'pages': [{{'id': 'p1', 'title': 'Orders'}}],
+        'widgets': [{{'type': 'kpi', 'title': 'Orders', 'page': 'p1', 'query': 'SELECT count(*) AS n FROM ds.orders WHERE (:min_amount IS NULL OR amount >= :min_amount)'}},
+                    {{'type': 'table', 'title': 'Lines ' + {XSS!r}, 'page': 'p1', 'query': 'SELECT id, amount, note FROM ds.orders WHERE (:min_amount IS NULL OR amount >= :min_amount) ORDER BY id'}},
+                    {{'type': 'text', 'title': 'About', 'page': 'p1', 'markdown': '**Weekly** figures ' + {XSS!r}}}]}}
+d = dashboard_apps.materialize(spec, 'ACME orders ' + {XSS!r}, 'For ACME', 'admin'); dashboard_apps._save_new(d, 'admin')
+portal_apps.set_app_audiences(d['id'], [g['id']], auth.get_user_by_username('admin'))
+print(d['id'])
+""")
+        app_id = r.stdout.strip().splitlines()[-1] if r.returncode == 0 else ""
+        check("(an app over ds.orders is released to the audience)", app_id.startswith("dash_"), r.stdout[-200:])
+
+        # ---------------- the approver approves
+        print("the approver approves in the studio")
+        rctx, rp = context(dialog_answer="")
+        check("the approver signs in", rctx.request.post(f"{STUDIO}/api/auth/login", data={"username": "appr", "password": "approverpw1"}).ok)
+        rp.goto(STUDIO, wait_until="networkidle")
+        rp.wait_for_selector("[data-testid=portal-releases-view]", state="visible", timeout=15000)
+        check("the approver lands on the Releases view with only that in the navigation",
+              rp.locator("[data-testid=approver-nav]").is_visible() and not rp.locator("[data-testid=nav-portal]").is_visible())
+        rp.wait_for_selector("[data-release=orders]", timeout=15000); rp.click("[data-release=orders]")
+        rp.wait_for_selector("[data-testid=release-profile]", state="visible")
+        prof = rp.inner_text("[data-testid=release-profile]")
+        check("the review shows the profile's columns", all(c in prof for c in ("id", "amount", "note")), prof[:200])
+        check("approve is disabled without a GDPR reference", rp.locator("[data-testid=release-approve]").is_disabled())
+        rp.fill("[data-testid=release-gdpr]", "GDPR-2026-014"); rp.click("[data-testid=release-approve]")
+        rp.wait_for_function("() => !document.querySelector('[data-release=orders]')", timeout=15000)
+        check("after approving, the release leaves the review list", rp.locator("[data-release=orders]").count() == 0)
+        state = ""
+        for _ in range(120):
+            ds = actx.request.get(f"{STUDIO}/api/portal/datasets").json().get("datasets", [])
+            state = ds[0]["state"] if ds else ""
+            if state == "published":
+                break
+            time.sleep(1)
+        check("the first build publishes the copy", state == "published", state)
+
+        # ---------------- the supplier
+        print("the supplier enrols on the portal and looks at the data")
+        sctx, sp = context()
+        cdp = sctx.new_cdp_session(sp); cdp.send("WebAuthn.enable")
+        cdp.send("WebAuthn.addVirtualAuthenticator", {"options": {"protocol": "ctap2", "transport": "internal", "hasResidentKey": True, "hasUserVerification": True,
+                                                                  "isUserVerified": True, "automaticPresenceSimulation": True}})
+        sp.goto(link, wait_until="networkidle")
+        sp.wait_for_selector("#enroll", state="visible", timeout=15000)
+        check("the link opens the passkey set-up for the supplier", "jan.acme" in sp.inner_text("#enroll-for"))
+        check("...and the token leaves the address bar", "enroll=" not in sp.url, sp.url)
+        sp.click("#enroll-btn")
+        sp.wait_for_selector("[data-testid=app-list] [data-app]", timeout=20000)
+        check("enrolment signs the supplier in", "Signed in as" in sp.inner_text("[data-testid=who]"))
+        check("the header shows the organisation", sp.inner_text("[data-testid=org]").strip() == "supplier_acme", sp.inner_text("[data-testid=org]"))
+        apps = sp.locator("[data-testid=app-list] [data-app]")
+        check("exactly the released app is listed", apps.count() == 1 and apps.first.get_attribute("data-app") == app_id)
+        check("its name with the HTML payload shows as text", XSS in apps.first.inner_text())
+        apps.first.click(); sp.wait_for_selector("[data-testid=app-view]", state="visible")
+        sp.wait_for_function("() => document.querySelectorAll('[data-widget] [data-asof]').length === 2", timeout=20000)
+        check("the app title is text, not markup", XSS in sp.inner_text("#app-title"))
+        check("each data widget shows the copy's as-of time", sp.locator("[data-widget] [data-asof]").count() == 2)
+        rows = sp.locator("[data-widget] table tbody tr")
+        check("the table shows the four rows", rows.count() == 4, rows.count())
+        cells = sp.locator("[data-widget] table td").all_inner_texts()
+        check("the HTML payload in a cell renders as text", XSS in cells, cells)
+        check("no element came from a payload (no img anywhere in the app)", sp.locator("#app img").count() == 0)
+        check("the text block renders bold as an element and the payload as text", sp.locator(".text-block strong").count() == 1 and XSS in sp.inner_text(".text-block"))
+        sp.fill("[data-param=min_amount]", "30"); sp.dispatch_event("[data-param=min_amount]", "change")
+        sp.wait_for_function("() => document.querySelectorAll('[data-widget] table tbody tr').length === 2", timeout=15000)
+        check("changing the parameter re-queries the widgets", rows.count() == 2 and sp.inner_text("[data-widget] .kpi").strip() == "2")
+        sp.fill("[data-param=min_amount]", ""); sp.dispatch_event("[data-param=min_amount]", "change")
+        sp.wait_for_function("() => document.querySelectorAll('[data-widget] table tbody tr').length === 4", timeout=15000)
+        with sp.expect_download() as dl:
+            sp.locator("[data-widget]:has(table) [data-download=csv]").click()
+        csv_text = open(dl.value.path(), encoding="utf-8").read()
+        check("the CSV download escapes the formula-like cell", "'=1+1" in csv_text and "\n=1+1" not in csv_text, csv_text[:200])
+        sp.screenshot(path=f"{ART}/portal_app.png")
+        check("no dialog opened (no script ran from a payload)", not DIALOGS, DIALOGS)
+        check("no Content-Security-Policy violation on the portal", not CSP, CSP)
+
+        # ---------------- withdrawal
+        print("the admin withdraws the release")
+        ap.reload(wait_until="networkidle"); ap.click("[data-testid=nav-portal]")
+        ap.wait_for_selector("[data-dataset=orders] [data-testid=portal-ds-withdraw]", state="visible", timeout=15000)
+        ap.click("[data-dataset=orders] [data-testid=portal-ds-withdraw]")
+        ap.wait_for_function("() => { const e = document.querySelector('[data-dataset=orders] [data-testid=portal-ds-state]'); return e && e.textContent.trim() === 'withdrawn'; }", timeout=15000)
+        check("the admin sees the release withdrawn", ap.inner_text("[data-dataset=orders] [data-testid=portal-ds-state]").strip() == "withdrawn")
+        sp.goto(PORTAL, wait_until="networkidle")
+        sp.wait_for_selector("#home", state="visible")
+        check("after a reload the app is gone", sp.locator("[data-testid=app-list] [data-app]").count() == 0)
+        st = sp.evaluate(f"async () => (await fetch('/portal/api/apps/{app_id}/widgets/x/query', {{method: 'POST', headers: {{'Content-Type': 'application/json'}}, body: '{{}}'}})).status")
+        check("...and its queries are refused", st in (404, 503), st)
+
+        # ---------------- the supplier on the studio
+        print("the supplier's session on the studio")
+        sp.goto(STUDIO, wait_until="networkidle"); time.sleep(1)
+        authed = sp.evaluate("() => { try { return Alpine.$data(document.body).isAuthenticated; } catch (e) { return 'n/a'; } }")
+        check("the studio shows the supplier the sign-in page (not signed in)", authed is False, authed)
+        codes = sp.evaluate("async () => Promise.all(['/api/catalogs', '/api/users', '/api/portal/review'].map(async (u) => (await fetch(u)).status))")
+        check("every studio /api call is 401 for the supplier", codes == [401, 401, 401], codes)
+        b.close()
+except Exception as exc:
+    import traceback
+    traceback.print_exc()
+    FAIL.append("the script crashed")
+    for c in ("puistudio", "puiportal"):
+        r = sh("docker", "logs", "--tail", "30", c); print(f"--- {c} log tail"); print((r.stdout + r.stderr)[-3000:])
+finally:
+    cleanup()
+    print()
+    print("FAILED: " + ", ".join(FAIL) if FAIL else "ALL PASSED")
+    sys.exit(1 if FAIL else 0)

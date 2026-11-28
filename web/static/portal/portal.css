@@ -16,3 +16,30 @@ button { font: inherit; cursor: pointer; }
 .link { border: 0; background: none; color: var(--accent); padding: 0; }
 .error { color: #b91c1c; }
 [hidden] { display: none !important; }
+.org { font-weight: 600; color: var(--fg); }
+.muted { color: var(--muted); }
+.app-list { list-style: none; padding: 0; display: grid; gap: .75rem; grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr)); }
+.app-list button { width: 100%; text-align: left; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 1rem; color: var(--fg); }
+.app-list button:hover { border-color: var(--accent); }
+.app-list .name { display: block; font-weight: 600; }
+.pages { display: flex; gap: .25rem; border-bottom: 1px solid var(--line); margin: 1rem 0; }
+.pages button { border: 0; background: none; padding: .5rem .75rem; color: var(--muted); border-bottom: 2px solid transparent; }
+.pages button.active { color: var(--fg); border-bottom-color: var(--accent); }
+.params { display: flex; flex-wrap: wrap; gap: .75rem; align-items: flex-end; margin-bottom: 1rem; }
+.params label { margin: 0; }
+.params input, .params select { width: 12rem; }
+.widgets { display: grid; gap: 1rem; grid-template-columns: repeat(4, 1fr); }
+.widget { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 1rem; grid-column: span 2; min-width: 0; }
+.widget.w-1 { grid-column: span 1; } .widget.w-3 { grid-column: span 3; } .widget.w-4 { grid-column: span 4; }
+.widget h2 { font-size: .95rem; margin: 0 0 .5rem; }
+.widget .asof { font-size: .75rem; color: var(--muted); margin-top: .5rem; }
+.widget .kpi { font-size: 2rem; font-weight: 600; }
+.widget .err { color: #b91c1c; font-size: .85rem; }
+.widget .tools { display: flex; gap: .5rem; margin-top: .5rem; }
+.widget .tools button { font-size: .75rem; border: 1px solid var(--line); background: var(--bg); color: var(--fg); border-radius: 4px; padding: .2rem .5rem; }
+.tbl { overflow: auto; max-height: 24rem; }
+.tbl table { border-collapse: collapse; width: 100%; font-size: .8rem; }
+.tbl th, .tbl td { border-bottom: 1px solid var(--line); padding: .3rem .5rem; text-align: left; white-space: nowrap; }
+.chart { position: relative; height: 16rem; }
+.text-block p { margin: .3rem 0; } .text-block .h { font-weight: 700; margin: .4rem 0; }
+.text-block code { font-family: ui-monospace, monospace; background: var(--bg); padding: 0 .2rem; border-radius: 3px; }

@@ -5,12 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Supplier portal</title>
   <link rel="stylesheet" href="/static/portal/portal.css">
+  <script src="/static/portal/chart.min.js" defer></script>
   <script src="/static/portal/portal.js" defer></script>
 </head>
 <body>
   <header class="bar">
     <span class="brand">Data Kiln Works · Supplier portal</span>
-    <span id="who" class="who" hidden></span>
+    <span id="org" class="org" data-testid="org" hidden></span>
+    <span id="who" class="who" data-testid="who" hidden></span>
     <button id="signout" type="button" class="link" hidden>Sign out</button>
   </header>
   <main>
@@ -26,9 +28,18 @@
       <input id="enroll-name" type="text" maxlength="60" value="My passkey" autocomplete="off">
       <button id="enroll-btn" type="button" class="primary">Create passkey</button>
     </section>
-    <section id="home" class="card" hidden>
-      <h1>Welcome</h1>
-      <p id="home-text"></p>
+    <section id="home" hidden>
+      <h1>Your data</h1>
+      <p id="home-text" class="muted"></p>
+      <ul id="app-list" class="app-list" data-testid="app-list"></ul>
+    </section>
+    <section id="app" hidden data-testid="app-view">
+      <button id="back" type="button" class="link">&larr; All apps</button>
+      <h1 id="app-title"></h1>
+      <p id="app-desc" class="muted"></p>
+      <nav id="pages" class="pages"></nav>
+      <form id="params" class="params"></form>
+      <div id="widgets" class="widgets"></div>
     </section>
     <p id="error" class="error" role="alert" hidden></p>
   </main>

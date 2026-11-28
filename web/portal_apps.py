@@ -265,10 +265,20 @@ def _visible(dash: Optional[Dict[str, Any]], gid: str) -> bool:
     return bool(ds) and all(d is not None and d["state"] == "published" for d in ds.values())
 
 
-def _public_app(dash: Dict[str, Any]) -> Dict[str, Any]:
+def _public_app(dash: Dict[str, Any], gid: Optional[str] = None) -> Dict[str, Any]:
+    """The app as the portal page gets it: layout, labels and parameter choices; never a query."""
     params = [{k: p.get(k) for k in ("id", "type", "label", "required", "default", "options") if k in p} for p in dash.get("parameters") or []]
-    widgets = [{k: w.get(k) for k in ("id", "type", "title", "page", "width", "x_col", "y_col", "unit", "markdown") if w.get(k) is not None}
-               for w in dash.get("widgets") or []]
+    by_name = _datasets_of(dash, gid) if gid else {}
+    widgets = []
+    for w in dash.get("widgets") or []:
+        pw = {k: w.get(k) for k in ("id", "type", "title", "page", "width", "x_col", "y_col", "unit", "markdown") if w.get(k) is not None}
+        if w.get("type") != "text" and gid:
+            try:
+                names = referenced_datasets(_probe_sql(w.get("query") or "", dash.get("parameters") or []))
+                pw["downloadable"] = bool(names) and all((by_name.get(n) or {}).get("downloadable") for n in names)
+            except ValueError:
+                pw["downloadable"] = False
+        widgets.append(pw)
     return {"id": dash["id"], "name": dash.get("name"), "description": dash.get("description") or "",
             "pages": [{"id": p.get("id"), "title": p.get("title")} for p in dash.get("pages") or []], "parameters": params, "widgets": widgets}
 
@@ -305,7 +315,7 @@ def get_app(user: Dict[str, Any], app_id: str, session: str = "") -> Dict[str, A
         raise PortalError(404, "App not found.")
     if _once("view", session, app_id):
         portal_store.audit(user, "app_view", audience=gid, detail={"app": app_id})
-    return _public_app(dash)
+    return _public_app(dash, gid)
 
 
 _cache_lock = threading.Lock()

@@ -297,4 +297,5 @@ async def index():
                         headers={"Cache-Control": "no-store"})
 
 
-portal.mount("/static/portal", StaticFiles(directory=STATIC_DIR), name="portal-static")
+# follow_symlink: chart.min.js in that folder is a link to the studio's own copy in web/static (one file in the repository).
+portal.mount("/static/portal", StaticFiles(directory=STATIC_DIR, follow_symlink=True), name="portal-static")

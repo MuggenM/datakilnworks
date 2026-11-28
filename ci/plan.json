@@ -362,6 +362,9 @@
    "name": "dashboard_apps_ui"
   },
   {
+   "name": "portal_ui"
+  },
+  {
    "name": "csp_ui"
   },
   {
