@@ -63,6 +63,29 @@ ki.sync_duckdb_extensions()
 import glob
 check("DuckDB's delta extension is in the shared, root-owned directory", bool(glob.glob(os.path.join(ki.EXT_SHARED, "*", "*", "delta.duckdb_extension")))
       and os.stat(ki.EXT_SHARED).st_uid == 0 and (os.stat(ki.EXT_SHARED).st_mode & 0o022) == 0)
+_src = next(iter(glob.glob(os.path.expanduser("~/.duckdb/extensions/*/*"))), "")
+if _src:                                                 # DuckDB downloading an extension while the sync runs (CI run 46201536224)
+    _part = "iceberg.duckdb_extension.tmp-0123abcd.duckdb_extension.info"
+    open(os.path.join(_src, _part), "w").write("partial")
+    open(os.path.join(_src, "gone.duckdb_extension"), "w").write("x")
+    import shutil as _sh
+    _real_copy = _sh.copyfile
+    def _vanishing(s, d, *a, **k):
+        if os.path.basename(s) == "gone.duckdb_extension":
+            raise FileNotFoundError(s)                   # renamed away by DuckDB between the listing and the copy
+        return _real_copy(s, d, *a, **k)
+    _sh.copyfile = _vanishing
+    try:
+        _ok = True; ki.sync_duckdb_extensions()
+    except Exception as exc:
+        _ok = repr(exc)
+    finally:
+        _sh.copyfile = _real_copy
+    _rel = os.path.relpath(_src, os.path.expanduser("~/.duckdb/extensions"))
+    check("a file vanishing during the extension sync does not stop it", _ok is True, _ok)
+    check("an extension still being downloaded (.tmp-) is not copied", not os.path.exists(os.path.join(ki.EXT_SHARED, _rel, _part)))
+    for _f in (_part, "gone.duckdb_extension"):
+        os.remove(os.path.join(_src, _f))
 check(".metadata is root-only", (os.stat(os.path.join(WH, ".metadata")).st_mode & 0o777) == 0o700)
 check("second permission pass changes nothing", ki.harden_permissions()["changed"] == 0)
 

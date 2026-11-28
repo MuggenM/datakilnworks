@@ -152,14 +152,18 @@ def sync_duckdb_extensions() -> int:
         os.chmod(dst_dir, 0o755)
         for name in files:
             s, d = os.path.join(root, name), os.path.join(dst_dir, name)
-            if os.path.islink(s):
+            if os.path.islink(s) or ".tmp-" in name:     # .tmp-: DuckDB is still downloading it (renamed into place when done)
                 continue
-            if not os.path.exists(d) or os.path.getsize(d) != os.path.getsize(s):
-                tmp = f"{d}.{uuid.uuid4().hex}"
-                shutil.copyfile(s, tmp)
-                os.chmod(tmp, 0o644)
-                os.replace(tmp, d)
-                n += 1
+            tmp = f"{d}.{uuid.uuid4().hex}"
+            try:
+                if not os.path.exists(d) or os.path.getsize(d) != os.path.getsize(s):
+                    shutil.copyfile(s, tmp)
+                    os.chmod(tmp, 0o644)
+                    os.replace(tmp, d)
+                    n += 1
+            except FileNotFoundError:                    # gone between the listing and the copy: the next sync picks up what replaced it
+                if os.path.exists(tmp):
+                    os.remove(tmp)
     os.chmod(EXT_SHARED, 0o755)
     return n
 
