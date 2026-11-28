@@ -368,7 +368,13 @@ class Repo:
                 raise GitError("That is not a usable branch name.")
             return name
         who = re.sub(r"[^a-z0-9]+", "-", (actor or "user").lower()).strip("-")[:30] or "user"
-        return f"dkw/{who}-{datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%d-%H%M%S')}"
+        base = f"dkw/{who}-{datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%d-%H%M%S')}"
+        name, n = base, 1
+        # two automatic change branches in the same second (a quick commit after finishing one) would collide: number them
+        while self._has_ref(f"refs/heads/{name}") or self._has_ref(f"refs/remotes/origin/{name}"):
+            n += 1
+            name = f"{base}-{n}"
+        return name
 
     # ---- operations
     def status(self, fetch: bool = False) -> Dict[str, Any]:
