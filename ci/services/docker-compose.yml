@@ -154,7 +154,7 @@ services:
 
   # ---------------------------------------------------------------- profile s3
   garage:                                       # Deuxfleurs Garage, a real S3 implementation (stands in for S3 and GCS)
-    image: dxflrs/garage:v2.6.0
+    image: dxflrs/garage:v1.0.1                # v2 removed admin API v1, which seed/garage.py uses (Dependabot ignores >= 2)
     profiles: [s3]
     <<: *no-search
     volumes:

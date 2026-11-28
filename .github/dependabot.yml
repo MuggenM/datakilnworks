@@ -81,3 +81,7 @@ updates:
     groups:
       ci-services:
         patterns: ["*"]
+    ignore:
+      # Garage 2 removed the admin API v1 that ci/services/seed/garage.py uses (PR #23 broke every S3 test); move it by hand with the seed
+      - dependency-name: dxflrs/garage
+        versions: [">=2"]
