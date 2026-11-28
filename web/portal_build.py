@@ -317,3 +317,86 @@ def sync_job(dataset: Dict[str, Any]) -> Dict[str, Any]:
 def delete_job(dataset_id: str) -> None:
     from web import workflow
     workflow.delete_job(job_id_for(dataset_id))
+
+
+# ---------------------------------------------------------------- staleness, blocking, withdrawal (§6: rule changes win over the schedule)
+
+def _builds(dataset_id: str, ok_only: bool) -> Optional[Dict[str, Any]]:
+    portal_store.init_portal_db()
+    c = portal_store._conn()
+    try:
+        q = "SELECT * FROM portal_builds WHERE dataset_id = ?" + (" AND status = 'ok'" if ok_only else "") + " ORDER BY id DESC LIMIT 1"
+        r = c.execute(q, (dataset_id,)).fetchone()
+        return dict(r) if r else None
+    finally:
+        c.close()
+
+
+def _current_key(dataset: Dict[str, Any]) -> tuple:
+    from web.governance import store
+    return (store.get_version(), audience_state_hash(dataset["audience_group_id"]), source_hash(dataset))
+
+
+def copy_state(dataset: Dict[str, Any]) -> str:
+    """"ok" (the copy was built under the rules in force now), "stale" (a policy, a grant, a group attribute or the source changed
+    since: never served, a rebuild is queued) or "missing" (never built, or dropped)."""
+    last = _builds(dataset["id"], ok_only=True)
+    try:
+        loc = portal_store.copy_location(dataset)
+    except LookupError:
+        return "missing"
+    if not last or not os.path.isdir(os.path.join(loc, "_delta_log")):
+        return "missing"
+    if (last["gov_version"], last["state_hash"], last["source_hash"]) != _current_key(dataset):
+        return "stale"
+    return "ok"
+
+
+def drop_copy(dataset: Dict[str, Any], actor: Any, reason: str, event: str = "withdrawn") -> None:
+    """Removes the copy at once: its files (no version of it stays on disk) and its tags. Audited with the reason."""
+    from web.governance import tags
+    drop_copy_files(dataset)
+    slug = portal_store.audience_slug(dataset["audience_group_id"])
+    if slug:
+        try:
+            tags.drop_object(portal_store.CATALOG_ID, slug, dataset["name"], actor="portal-build")
+        except Exception as exc:
+            logger.warning(f"tags of the dropped copy {dataset['id']} not removed: {exc}")
+    portal_store.audit(actor, event, audience=dataset["audience_group_id"], dataset=dataset["id"], detail={"reason": reason})
+
+
+def portal_watch_tick() -> List[str]:
+    """Queues a rebuild of every approved/published dataset whose copy is stale (or not built yet), unless its job is running or the
+    last attempt was made under exactly these rules and failed or was blocked (a failing rebuild is not retried every tick).
+    Returns the dataset ids it started."""
+    from web import workflow
+    started = []
+    for ds in portal_store.list_datasets():
+        if ds["state"] not in ("approved", "published"):
+            continue
+        st = copy_state(ds)
+        if st == "ok":
+            continue
+        jid = job_id_for(ds["id"])
+        if not workflow.get_job(jid) or workflow.running_count(jid):
+            continue
+        last = _builds(ds["id"], ok_only=False)
+        if last and last["status"] in ("failed", "blocked") and (last["gov_version"], last["state_hash"], last["source_hash"]) == _current_key(ds):
+            continue
+        try:
+            workflow.start_run_in_background(jid, trigger="PORTAL_STALE")
+            started.append(ds["id"])
+        except Exception as exc:
+            logger.warning(f"could not queue the rebuild of portal dataset {ds['id']}: {exc}")
+    return started
+
+
+async def portal_watch_loop(interval_seconds: int = 15):
+    """Started in app.py's startup_event: stale copies are rebuilt within seconds of a rule change, not at the next schedule."""
+    import asyncio
+    while True:
+        try:
+            await asyncio.to_thread(portal_watch_tick)
+        except Exception as exc:
+            logger.warning(f"portal watch tick failed: {exc}")
+        await asyncio.sleep(interval_seconds)

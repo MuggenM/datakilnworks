@@ -126,6 +126,13 @@ docker compose exec datakilnworks-studio python scratch/test_sql_native_inferenc
   one (else `blocked`), records `portal_builds` + audit, `approved` -> `published` on the first good build. Each dataset has a
   managed job `portal_<id>` (`sync_job`: owner `system`, `managed_by: "portal"`, the dataset's cron); `validate_job` allows a
   materialize task only there, and `POST`/`DELETE /api/jobs` answer 409 for a managed job (or a payload naming `managed_by`).
+  **Stale copies and withdrawal**: `portal_build.copy_state(ds)` = `ok` only when the last good build's (governance version,
+  `audience_state_hash`, source hash) equals the current one, else `stale` (never served), or `missing`. A revoked grant or a
+  changed group attribute moves no policy version but changes the state hash. `portal_watch_tick` (`portal_watch_loop`, every
+  15 s in `startup_event`) starts the managed job of every stale/unbuilt approved or published dataset, once: not while it runs,
+  and not again for the same rules after a failed or blocked attempt. `drop_copy` deletes the copy's files and tags (audited with
+  the reason). `DELETE /api/portal/audiences/{gid}` (`portal_admin.delete_audience`) withdraws and drops every copy, removes the
+  managed jobs, deactivates the members (sessions revoked, accounts kept), deletes the group and its schema.
 - `web/ldap_auth.py` is that module for LDAP: real service-account bind, user search (filter-escaped), bind-as-user for the
   password check, group-to-role mapping, and `sync_user`/`sync_all` to re-resolve role/active status against the directory
   later (not just at login). `/api/auth/login` in `app.py` routes to it only when there is no local account yet or the

@@ -281,6 +281,95 @@ try:
     r = A.post("/api/jobs", json={"name": "sneaky2", "managed_by": "portal", "tasks": [{"id": "s", "type": "sql", "parameters": {"query": "SELECT 1"}}]})
     check("a client cannot mark a job as portal-managed", r.status_code in (400, 409) or not (workflow.get_job(r.json().get("id", "")) or {}).get("managed_by"), (r.status_code, r.text[:200]))
     check("the materialize task names the copy as its write target", workflow._task_write_targets(j["tasks"][0]) == ["portal.supplier_acme.acme_orders"])
+
+    print("part 3: staleness, blocking, withdrawal")
+    import time as _time
+
+    def wait_rebuild(ds_id, want, timeout=90):
+        end = _time.time() + timeout
+        while _time.time() < end:
+            if workflow.running_count(portal_build.job_id_for(ds_id)) == 0 and portal_build.copy_state(portal_store.get_dataset(ds_id)) == want:
+                return True
+            _time.sleep(0.5)
+        return False
+
+    def wait_idle(ds_id, timeout=90):
+        end = _time.time() + timeout
+        _time.sleep(0.5)
+        while _time.time() < end and workflow.running_count(portal_build.job_id_for(ds_id)):
+            _time.sleep(0.5)
+
+    ds = portal_store.get_dataset(d2["id"])
+    check("(the published copy starts ok)", ds["state"] == "published" and portal_build.copy_state(ds) == "ok", (ds["state"], portal_build.copy_state(ds)))
+    check("an ok copy queues nothing", d2["id"] not in portal_build.portal_watch_tick())
+
+    print("policy_change_blocks_copy")
+    pol = next(p for p in policies.list_policies() if p["name"] == "Hash PII")
+    policies.update_policy(pol["id"], {"description": "reviewed"}, "admin")
+    check("after a policy edit the copy is stale", portal_build.copy_state(portal_store.get_dataset(d2["id"])) == "stale")
+    queued = portal_build.portal_watch_tick()
+    check("portal_watch_tick queues the dataset's job", d2["id"] in queued, queued)
+    check("...once (no second start while it runs or for the same state)", d2["id"] not in portal_build.portal_watch_tick())
+    check("after the rebuild the copy is ok again", wait_rebuild(d2["id"], "ok"), portal_build.copy_state(portal_store.get_dataset(d2["id"])))
+
+    print("grant_revoke_blocks_copy")
+    v0 = __import__("web.governance.store", fromlist=["x"]).get_version()
+    groups.revoke("table", "warehouse.dbo.orders", f"group:{acme['id']}", "admin")
+    check("(revoking a grant does not move the governance version)", __import__("web.governance.store", fromlist=["x"]).get_version() == v0)
+    check("revoking the audience's table grant makes the copy stale", portal_build.copy_state(portal_store.get_dataset(d2["id"])) == "stale")
+    check("...the watcher queues a rebuild", d2["id"] in portal_build.portal_watch_tick())
+    wait_idle(d2["id"])
+    b = last_build(d2["id"])
+    check("...which fails closed", b.get("status") == "failed" and "warehouse.dbo.orders" in (b.get("error") or ""), b)
+    check("...so the copy stays stale (blocked, never served)", portal_build.copy_state(portal_store.get_dataset(d2["id"])) == "stale")
+    check("...and the same state is not retried every tick", d2["id"] not in portal_build.portal_watch_tick())
+    groups.grant("table", "warehouse.dbo.orders", f"group:{acme['id']}", "SELECT", "admin")
+    check("re-granting restores exactly the rules the copy was built under: it is ok again without a rebuild",
+          portal_build.copy_state(portal_store.get_dataset(d2["id"])) == "ok" and d2["id"] not in portal_build.portal_watch_tick())
+
+    print("attribute_change_blocks_copy")
+    row_filters.set_attribute_values("group", acme["id"], "supplier", ["acme", "beta"], "admin")
+    check("changing the group's attribute values makes the copy stale", portal_build.copy_state(portal_store.get_dataset(d2["id"])) == "stale")
+    row_filters.set_attribute_values("group", acme["id"], "supplier", ["acme"], "admin")
+    portal_build.portal_watch_tick(); wait_rebuild(d2["id"], "ok")
+
+    print("source edit")
+    with sqlite3.connect(portal_store.db_path()) as c:
+        c.execute("UPDATE portal_datasets SET source_sql = ? WHERE id = ?", (SRC + " WHERE amount > 0", d2["id"]))
+    check("a changed source SQL makes the copy stale", portal_build.copy_state(portal_store.get_dataset(d2["id"])) == "stale")
+    with sqlite3.connect(portal_store.db_path()) as c:
+        c.execute("UPDATE portal_datasets SET source_sql = ? WHERE id = ?", (SRC, d2["id"]))
+
+    print("withdraw_drops_copy")
+    loc = portal_store.copy_location(d2)
+    check("(the copy is on disk)", os.path.isdir(loc))
+    portal_build.drop_copy(portal_store.get_dataset(d2["id"]), admin, "contract ended")
+    check("drop_copy removes the table directory", not os.path.exists(loc))
+    check("copy_state is missing", portal_build.copy_state(portal_store.get_dataset(d2["id"])) == "missing")
+    w = [a for a in portal_store.audit_rows(dataset=d2["id"]) if a["event"] == "withdrawn"]
+    check("an audit row 'withdrawn' carries the reason", w and (w[-1]["detail"] or {}).get("reason") == "contract ended", w)
+    check("the copy's tags are gone too", tags.effective_tags("portal", "supplier_acme", "acme_orders", ["contact_email"])["contact_email"] == {})
+
+    print("audience_delete")
+    gamma = portal_admin.create_audience("supplier_gamma", "", "admin")
+    inv = portal_admin.invite(gamma["id"], "g.user", "G", "admin")
+    gtok = auth.create_access_token(auth.get_user_by_id(inv["user"]["id"]))
+    groups.grant("table", "warehouse.dbo.orders", f"group:{gamma['id']}", "SELECT", "admin")
+    d3 = portal_store.create_dataset({"name": "g_orders", "audience_group_id": gamma["id"], "source_sql": "SELECT id, amount FROM warehouse.dbo.orders",
+                                      "columns": ["id", "amount"]}, admin)
+    approve(d3["id"]); portal_build.sync_job(portal_store.get_dataset(d3["id"]))
+    check("(gamma's copy is built)", portal_build.run_task(d3["id"], conn())["status"] == "ok" and os.path.isdir(portal_store.copy_location(d3)))
+    gloc, gschema = portal_store.copy_location(d3), os.path.join(portal_store.catalog_path(), "supplier_gamma")
+    r = A.delete(f"/api/portal/audiences/{gamma['id']}")
+    check("an admin deletes the audience", r.status_code == 200, (r.status_code, r.text[:200]))
+    check("every copy is dropped", not os.path.exists(gloc) and not os.path.exists(gschema))
+    check("the dataset is withdrawn and its managed job removed", portal_store.get_dataset(d3["id"])["state"] == "withdrawn" and workflow.get_job(portal_build.job_id_for(d3["id"])) is None)
+    check("the schema grant is gone", groups.list_grants("schema", "portal.supplier_gamma") == [])
+    check("the member's session is revoked", auth.session_user(gtok, surface="portal") is None)
+    gu = auth.get_user_by_id(inv["user"]["id"])
+    check("the member is deactivated but kept for the audit trail", gu and gu["is_active"] == 0 and not gu.get("deleted_at"), gu)
+    check("the deletion is audited", any(a["event"] == "audience_deleted" for a in portal_store.audit_rows(audience=gamma["id"])))
+    check("deleting it is admin-only", pw.delete(f"/api/portal/audiences/{acme['id']}").status_code == 403)
 except BaseException:                       # a crash is a failure, never a silent pass
     import traceback
     traceback.print_exc()

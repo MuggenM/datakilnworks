@@ -187,6 +187,36 @@ def in_approver_team(user: Dict[str, Any]) -> bool:
     return bool(team and user and team in groups.group_ids_for(user))
 
 
+def delete_audience(gid: str, actor: Any) -> None:
+    """Ends an organisation's access at once: every copy dropped and its release withdrawn (managed job removed), the members' sessions
+    revoked and their accounts deactivated (kept for the audit trail), the group deleted (its grants go with it), the schema removed."""
+    import shutil
+    from web import portal_build, portal_store
+    g = _audience(gid)
+    actor_name = actor.get("username") if isinstance(actor, dict) else str(actor)
+    for ds in portal_store.list_datasets(gid):
+        if ds["state"] != "withdrawn":
+            portal_build.drop_copy(ds, actor, "audience deleted")
+            c = portal_store._conn()
+            try:
+                with c:
+                    c.execute("UPDATE portal_datasets SET state = 'withdrawn', updated_at = ? WHERE id = ?", (int(time.time()), ds["id"]))
+            finally:
+                c.close()
+        portal_build.delete_job(ds["id"])
+    for m in groups.list_members(gid):
+        auth.update_user(m["id"], is_active=False)          # revokes the sessions too
+        auth.revoke_user_sessions(m["id"], "audience deleted")
+    slug = portal_store.audience_slug(gid)
+    groups.delete_group(gid, actor_name)
+    if slug:
+        d = os.path.join(portal_store.catalog_path(), slug)
+        if os.path.isdir(d) and not os.path.islink(d):
+            shutil.rmtree(d)
+        portal_store.forget_audience(gid)
+    _audit(actor, "audience_deleted", f"group:{g['name']}", {"name": g["name"]}, audience=gid)
+
+
 def set_approver_team(gid: str, actor: str) -> Dict[str, Any]:
     return groups.set_kind(gid, "approver_team", actor)
 
@@ -285,3 +315,9 @@ async def update_dataset_endpoint(dataset_id: str, payload: DatasetPayload, curr
     from web import portal_store
     raw = {k: v for k, v in payload.model_dump().items() if v is not None and k != "audience_group_id"}
     return {"dataset": await asyncio.to_thread(_call, portal_store.update_dataset, dataset_id, raw, current_user)}
+
+
+@router.delete("/api/portal/audiences/{gid}")
+async def delete_audience_endpoint(gid: str, current_user: Dict[str, Any] = Depends(_admin)):
+    await asyncio.to_thread(_call, delete_audience, gid, current_user)
+    return {"success": True}
