@@ -14,9 +14,12 @@ def check(n, c, d=""):
 sh = lambda *a: subprocess.run(a, capture_output=True, text=True)
 def T(tid, deps=(), q="select 1"): return {"id": tid, "name": tid, "type": "sql", "depends_on": list(deps), "parameters": {"query": q}}
 OK, BAD = [T("a"), T("b", ["a"])], [T("a"), T("b", ["a"], "select * from table_zz_missing")]
+# One default workflow runs every hour, on the hour: a test that ran across it found that workflow run and failed instead of "never run"
+# (CI run 46315031168, 21:59:45 to 22:00:53). It is paused before the studio, and so its scheduler, starts.
+SEED = "from web import workflow as w; jobs = w.load_jobs(); [j.update(enabled=False) for j in jobs]; w.save_jobs(jobs)"
 sh("docker", "rm", "-f", "ovui")
 sh("docker", "run", "-d", *(["--network", os.environ["DOCKER_NETWORK"]] if os.getenv("DOCKER_NETWORK") else []), "--name", "ovui", "-p", "8117:8891", "-v", f"{ROOT}/web:/workspace/web", "-v", f"{ROOT}/docs:/workspace/docs", "-w", "/workspace", "-e", "WAREHOUSE_DIR=/workspace/warehouse",
-   "-e", "INIT_ADMIN_USERNAME=admin", "-e", f"INIT_ADMIN_PASSWORD_HASH={HASH}", "localspark-lakehouse-notebook", "python", "-m", "uvicorn", "web.app:app", "--host", "0.0.0.0", "--port", "8891", "--no-proxy-headers")
+   "-e", "INIT_ADMIN_USERNAME=admin", "-e", f"INIT_ADMIN_PASSWORD_HASH={HASH}", "localspark-lakehouse-notebook", "sh", "-c", f"python -c '{SEED}' && exec python -m uvicorn web.app:app --host 0.0.0.0 --port 8891 --no-proxy-headers")
 try:
     for _ in range(90):
         if sh("curl", "-s", "-o", "/dev/null", f"{BASE}/api/docs").returncode == 0 and sh("docker", "exec", "ovui", "python", "-c", "import sqlite3;sqlite3.connect('/workspace/warehouse/.metadata/auth.db').execute('select 1 from users')").returncode == 0: break
