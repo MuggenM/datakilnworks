@@ -274,6 +274,70 @@ try:
     check("an admin withdraws too", r.status_code == 200 and portal_store.get_dataset(D2)["state"] == "withdrawn", (r.status_code, r.text[:200]))
     check("a plain user cannot", client(auth.get_user_by_username("u1")).post(f"/api/portal/datasets/{ds3['id']}/withdraw", json={"reason": "x"}).status_code == 403)
     check("a release_approver cannot submit (admin only)", P1.post(f"/api/portal/datasets/{ds3['id']}/submit").status_code == 403)
+
+    print("withdrawn_name_reused")
+    import sqlite3, threading
+    from web import portal_apps
+    LOC = portal_store.copy_location({"audience_group_id": acme["id"], "name": "again"})
+    again = {"name": "again", "audience_group_id": acme["id"], "source_sql": "SELECT id, amount FROM warehouse.dbo.orders", "columns": ["id", "amount"]}
+
+    def release(did):
+        ok = A.post(f"/api/portal/datasets/{did}/submit").status_code == 200 and P1.post(f"/api/portal/review/{did}/approve", json={"gdpr_ref": "G-1"}).status_code == 200
+        return ok and wait_state(did, "published")
+    old = portal_store.create_dataset(again, admin)
+    check("a name in use is refused", A.post("/api/portal/datasets", json=again).status_code == 400)
+    check("(the first dataset is published)", release(old["id"]) and os.path.isdir(LOC))
+
+    def build_and_meanwhile(did, act):
+        """A build of `did` that has computed its result when `act` happens, and only then goes on to write."""
+        real, computed, go, out = portal_build.compute, threading.Event(), threading.Event(), {}
+
+        def held(d, cn):
+            res = real(d, cn)
+            if d["id"] == did and threading.current_thread().name == "held-build":
+                computed.set(); go.wait(60)
+            return res
+        portal_build.compute = held
+        t = threading.Thread(target=lambda: out.update(portal_build.run_task(did, conn())), name="held-build")
+        try:
+            t.start(); assert computed.wait(60), "the build never computed"
+            act(); go.set(); t.join(60)
+        finally:
+            go.set(); portal_build.compute = real
+        return out
+
+    out = build_and_meanwhile(old["id"], lambda: rel.withdraw(old["id"], admin, "ended"))
+    check("a build that was running when its dataset was withdrawn writes nothing back", out.get("status") == "blocked" and not os.path.exists(LOC), (out, os.path.exists(LOC)))
+    n_builds = portal_build._builds(old["id"], ok_only=True)["id"]
+    r = A.post("/api/portal/datasets", json=again)
+    new = (r.json().get("dataset") or r.json()) if r.status_code == 200 else {}
+    check("after the withdrawal the name can be used again, by a new dataset in draft", r.status_code == 200 and new.get("id") not in (None, old["id"])
+          and portal_store.get_dataset(new["id"])["state"] == "draft", (r.status_code, r.text[:200]))
+    check("...but not twice", A.post("/api/portal/datasets", json=again).status_code == 400)
+    check("the withdrawn one stays, withdrawn, with its approval", portal_store.get_dataset(old["id"])["state"] == "withdrawn" and portal_store.get_dataset(old["id"])["gdpr_ref"] == "G-1")
+    dash = {"id": "dash_again", "pages": [{"id": "p"}], "portal": {"audiences": [acme["id"]]},
+            "widgets": [{"id": "w", "type": "table", "title": "t", "query": "SELECT id FROM ds.again"}]}
+    check("a released app is not visible while the new one is a draft", not portal_apps._visible(dash, acme["id"]))
+    check("the new one needs its own approval and build", release(new["id"]))
+    check("then the app shows the new dataset, not the withdrawn one", portal_apps._visible(dash, acme["id"])
+          and portal_apps._datasets_of(dash, acme["id"])["again"]["id"] == new["id"])
+    check("...whichever comes first in the list", (lambda real: (setattr(portal_store, "list_datasets", lambda a=None: list(reversed(real(a)))),
+          portal_apps._datasets_of(dash, acme["id"])["again"]["id"] == new["id"], setattr(portal_store, "list_datasets", real))[1])(portal_store.list_datasets))
+    check("the withdrawn one never counts as having a copy (the folder is the new one's)", portal_build.copy_state(portal_store.get_dataset(old["id"])) == "missing"
+          and portal_build.copy_state(portal_store.get_dataset(new["id"])) == "ok")
+    v = DeltaTable(LOC).version()
+    with sqlite3.connect(portal_store.db_path()) as c:
+        c.execute("UPDATE portal_datasets SET state = 'withdrawn' WHERE id = ?", (new["id"],)); c.execute("UPDATE portal_datasets SET state = 'published' WHERE id = ?", (old["id"],))
+
+    def swap_back():
+        with sqlite3.connect(portal_store.db_path()) as c:
+            c.execute("UPDATE portal_datasets SET state = 'withdrawn' WHERE id = ?", (old["id"],)); c.execute("UPDATE portal_datasets SET state = 'published' WHERE id = ?", (new["id"],))
+    out = build_and_meanwhile(old["id"], swap_back)
+    check("a late build of the withdrawn one never overwrites the new one's copy", out.get("status") == "blocked" and DeltaTable(LOC).version() == v
+          and portal_build._builds(old["id"], ok_only=True)["id"] == n_builds, (out, DeltaTable(LOC).version(), v))
+    out = build_and_meanwhile(new["id"], lambda: portal_store.update_dataset(new["id"], {"row_cap": 50}, admin))
+    check("a build whose dataset was edited meanwhile writes nothing either", out.get("status") == "blocked" and DeltaTable(LOC).version() == v, out)
+    check("renaming onto a live name is refused", raises(lambda: portal_store.update_dataset(ds3["id"], {"name": "again"}, admin), ValueError))
 except BaseException:                       # a crash is a failure, never a silent pass
     import traceback
     traceback.print_exc()

@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import shutil
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
@@ -228,6 +229,12 @@ def write_copy(dataset: Dict[str, Any], result: BuildResult) -> int:
     return DeltaTable(loc).version()
 
 
+# Held while a copy is written and while a release is withdrawn or rejected together with dropping its copy (all in the studio process).
+# A copy's folder is named after the dataset, and a withdrawn name can be used again: without this a build that was already running
+# wrote the withdrawn data back, or over the copy of the dataset that has the name now.
+COPY_LOCK = threading.RLock()
+
+
 def drop_copy_files(dataset: Dict[str, Any]) -> None:
     loc = portal_store.copy_location(dataset)
     if os.path.isdir(loc) and not os.path.islink(loc):
@@ -286,13 +293,21 @@ def run_task(dataset_id: str, conn) -> Dict[str, Any]:
         from web import portal_release
         portal_release.needs_reapproval(ds, result)
         return {"status": "blocked", "reason": "The data profile differs from the approved one; it waits for re-approval."}
-    try:
-        version = write_copy(ds, result)
-    except Exception as exc:
-        _record(dataset_id, started, "failed", result, error=str(exc)[:300], source=source_hash(ds))
-        portal_store.audit("system", "build_failed", audience=aud, dataset=dataset_id, outcome="failed", detail={"error": str(exc)[:300]})
-        return {"status": "failed", "error": f"Writing the copy failed: {str(exc)[:300]}"}
-    _record(dataset_id, started, "ok", result, delta_version=version, source=source_hash(ds))
+    with COPY_LOCK:
+        now = portal_store.get_dataset(dataset_id)               # withdrawn, rejected or edited while this build was computing?
+        if not now or now["state"] not in ("approved", "published") or now.get("approved_hash") != result.profile_hash \
+                or (now["name"], source_hash(now)) != (ds["name"], source_hash(ds)):
+            why = "the release changed during the build"
+            _record(dataset_id, started, "blocked", result, error=why, source=source_hash(ds))
+            portal_store.audit("system", "build_blocked", audience=aud, dataset=dataset_id, outcome="blocked", detail={"reason": why})
+            return {"status": "blocked", "reason": "The release changed while its copy was being built; nothing was written."}
+        try:
+            version = write_copy(ds, result)
+        except Exception as exc:
+            _record(dataset_id, started, "failed", result, error=str(exc)[:300], source=source_hash(ds))
+            portal_store.audit("system", "build_failed", audience=aud, dataset=dataset_id, outcome="failed", detail={"error": str(exc)[:300]})
+            return {"status": "failed", "error": f"Writing the copy failed: {str(exc)[:300]}"}
+        _record(dataset_id, started, "ok", result, delta_version=version, source=source_hash(ds))
     portal_store.audit("system", "build_ok", audience=aud, dataset=dataset_id, profile_hash=result.profile_hash, detail={"rows": result.rows, "version": version})
     if ds["state"] == "approved" and _set_state(dataset_id, "approved", "published"):
         portal_store.audit("system", "published", audience=aud, dataset=dataset_id, profile_hash=result.profile_hash)
@@ -344,6 +359,8 @@ def _current_key(dataset: Dict[str, Any]) -> tuple:
 def copy_state(dataset: Dict[str, Any]) -> str:
     """"ok" (the copy was built under the rules in force now), "stale" (a policy, a grant, a group attribute or the source changed
     since: never served, a rebuild is queued) or "missing" (never built, or dropped)."""
+    if dataset.get("state") == "withdrawn":                     # its name, and so its folder, may be another dataset's now
+        return "missing"
     last = _builds(dataset["id"], ok_only=True)
     try:
         loc = portal_store.copy_location(dataset)

@@ -196,13 +196,14 @@ def delete_audience(gid: str, actor: Any) -> None:
     actor_name = actor.get("username") if isinstance(actor, dict) else str(actor)
     for ds in portal_store.list_datasets(gid):
         if ds["state"] != "withdrawn":
-            portal_build.drop_copy(ds, actor, "audience deleted")
-            c = portal_store._conn()
-            try:
-                with c:
-                    c.execute("UPDATE portal_datasets SET state = 'withdrawn', updated_at = ? WHERE id = ?", (int(time.time()), ds["id"]))
-            finally:
-                c.close()
+            with portal_build.COPY_LOCK:                        # no build writes the copy back
+                portal_build.drop_copy(ds, actor, "audience deleted")
+                c = portal_store._conn()
+                try:
+                    with c:
+                        c.execute("UPDATE portal_datasets SET state = 'withdrawn', updated_at = ? WHERE id = ?", (int(time.time()), ds["id"]))
+                finally:
+                    c.close()
         portal_build.delete_job(ds["id"])
     for m in groups.list_members(gid):
         auth.update_user(m["id"], is_active=False)          # revokes the sessions too

@@ -55,6 +55,38 @@ def _conn() -> sqlite3.Connection:
     return c
 
 
+_OLD_UNIQUE = re.compile(r",\s*UNIQUE\s*\(\s*audience_group_id\s*,\s*name\s*\)", re.I)
+
+
+def _migrate_dataset_names(c: sqlite3.Connection) -> None:
+    """An older portal.db has UNIQUE(audience_group_id, name) over withdrawn datasets too, so a withdrawn name could never be used again.
+    SQLite cannot drop a constraint: the table is rebuilt from its own stored DDL without it, in one transaction (the studio and the
+    portal may both get here: the second finds it done)."""
+    def ddl():
+        r = c.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'portal_datasets'").fetchone()
+        return r[0] if r else ""
+    if not _OLD_UNIQUE.search(ddl()):
+        return
+    c.commit()
+    c.execute("BEGIN IMMEDIATE")                              # Python's sqlite3 opens no transaction for DDL by itself
+    try:
+        sql = ddl()
+        if _OLD_UNIQUE.search(sql):
+            new = re.sub(r"^CREATE TABLE\s+\"?portal_datasets\"?", "CREATE TABLE portal_datasets_new", _OLD_UNIQUE.sub("", sql), count=1)
+            cols = ", ".join(r[1] for r in c.execute("PRAGMA table_info(portal_datasets)").fetchall())
+            c.execute(new)
+            c.execute(f"INSERT INTO portal_datasets_new ({cols}) SELECT {cols} FROM portal_datasets")
+            if c.execute("SELECT (SELECT count(*) FROM portal_datasets) - (SELECT count(*) FROM portal_datasets_new)").fetchone()[0] != 0:
+                raise RuntimeError("portal_datasets could not be copied completely")
+            c.execute("DROP TABLE portal_datasets")
+            c.execute("ALTER TABLE portal_datasets_new RENAME TO portal_datasets")
+        c.execute("COMMIT")
+    except BaseException:
+        if c.in_transaction:
+            c.execute("ROLLBACK")
+        raise
+
+
 def init_portal_db() -> None:
     c = _conn()
     try:
@@ -65,9 +97,11 @@ def init_portal_db() -> None:
                 row_cap INTEGER NOT NULL, schedule TEXT NOT NULL, downloadable INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT 'draft',
                 submitted_by TEXT, submitted_at INTEGER, decided_by TEXT, decided_at INTEGER, gdpr_ref TEXT,
                 approved_profile TEXT, approved_hash TEXT, pending_profile TEXT, pending_hash TEXT,
-                created_by TEXT, created_at INTEGER NOT NULL, updated_at INTEGER, UNIQUE(audience_group_id, name))""")
+                created_by TEXT, created_at INTEGER NOT NULL, updated_at INTEGER)""")
             if "reminded_at" not in {r[1] for r in c.execute("PRAGMA table_info(portal_datasets)")}:   # last review reminder (web/portal_notify.py)
                 c.execute("ALTER TABLE portal_datasets ADD COLUMN reminded_at INTEGER")
+            _migrate_dataset_names(c)
+            c.execute("CREATE UNIQUE INDEX IF NOT EXISTS uq_portal_datasets_live_name ON portal_datasets(audience_group_id, name) WHERE state != 'withdrawn'")
             c.execute("""CREATE TABLE IF NOT EXISTS portal_builds (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, dataset_id TEXT NOT NULL, started_at INTEGER NOT NULL, finished_at INTEGER,
                 status TEXT NOT NULL, rows INTEGER, delta_version INTEGER, gov_version INTEGER, state_hash TEXT, source_hash TEXT,
@@ -322,7 +356,7 @@ def create_dataset(raw: Dict[str, Any], actor: Dict[str, Any]) -> Dict[str, Any]
     did = "ds_" + uuid.uuid4().hex[:10]
     c = _conn()
     try:
-        if c.execute("SELECT 1 FROM portal_datasets WHERE audience_group_id = ? AND name = ?", (v["audience_group_id"], v["name"])).fetchone():
+        if c.execute("SELECT 1 FROM portal_datasets WHERE audience_group_id = ? AND name = ? AND state != 'withdrawn'", (v["audience_group_id"], v["name"])).fetchone():
             raise ValueError(f"The audience already has a dataset named '{v['name']}'.")
         with c:
             c.execute("""INSERT INTO portal_datasets (id, name, audience_group_id, source_sql, columns, row_cap, schedule, downloadable, state,
@@ -341,13 +375,13 @@ def update_dataset(dataset_id: str, raw: Dict[str, Any], actor: Dict[str, Any]) 
     if not cur:
         raise LookupError("Dataset not found.")
     if cur["state"] == "withdrawn":
-        raise ValueError("A withdrawn dataset cannot be edited; create a new one.")
+        raise ValueError("A withdrawn dataset cannot be edited; create a new one (it may have the same name).")
     merged = {k: cur[k] for k in ("name", "source_sql", "columns", "row_cap", "schedule", "downloadable")}
     merged.update({k: v for k, v in raw.items() if k in merged})
     v = validate_dataset(merged, cur["audience_group_id"])
     c = _conn()
     try:
-        if v["name"] != cur["name"] and c.execute("SELECT 1 FROM portal_datasets WHERE audience_group_id = ? AND name = ? AND id != ?",
+        if v["name"] != cur["name"] and c.execute("SELECT 1 FROM portal_datasets WHERE audience_group_id = ? AND name = ? AND id != ? AND state != 'withdrawn'",
                                                   (cur["audience_group_id"], v["name"], dataset_id)).fetchone():
             raise ValueError(f"The audience already has a dataset named '{v['name']}'.")
         with c:

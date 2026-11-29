@@ -364,7 +364,8 @@ def _audience(user: Dict[str, Any]) -> Tuple[str, str]:
 
 
 def _datasets_of(dash: Dict[str, Any], gid: str) -> Dict[str, Dict[str, Any]]:
-    by_name = {d["name"]: d for d in portal_store.list_datasets(gid)}
+    # a withdrawn name can be used again: the dataset in use counts, a withdrawn one only when there is no other (for its state)
+    by_name = {d["name"]: d for d in sorted(portal_store.list_datasets(gid), key=lambda d: d["state"] != "withdrawn")}
     names = set()
     for w in dash.get("widgets") or []:
         if w.get("type") != "text":
