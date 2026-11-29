@@ -130,6 +130,29 @@ print(d['id'])
         app_id = r.stdout.strip().splitlines()[-1] if r.returncode == 0 else ""
         check("(an app over ds.orders is released to the audience)", app_id.startswith("dash_"), r.stdout[-200:])
 
+        # ---------------- the user list shows every role as it is (it showed a supplier and an approver as "Admin")
+        print("the user list shows the portal's roles")
+        ap.evaluate("() => { Alpine.$data(document.querySelector('[x-data]')).openIamModal(); }")
+        role = lambda u: ap.evaluate("(u) => { const e = [...document.querySelectorAll('tr')].find(r => r.textContent.includes('@' + u))?.querySelector('select'); "
+                                     "return e ? {value: e.value, text: (e.selectedOptions[0] || {}).textContent || '', disabled: e.disabled} : null; }", u)
+        ap.wait_for_function("() => [...document.querySelectorAll('tr')].some(r => r.textContent.includes('@jan.acme') && r.querySelector('select'))", timeout=15000)
+        got = role("appr")
+        check("an approver is shown as an approver", got and got["value"] == "release_approver" and "Approver" in got["text"], got)
+        got = role("jan.acme")
+        check("a supplier is shown as a supplier, and its role cannot be changed", got and got["value"] == "external" and "Supplier" in got["text"] and got["disabled"], got)
+        check("the create-user form offers the approver role, never the supplier role", ap.evaluate(
+            "() => { const o = [...document.querySelectorAll('select[x-model=\"newUserData.role\"] option')].map(x => x.value); return o.includes('release_approver') && !o.includes('external'); }"))
+        ap.route("**/api/users/*", lambda rt: rt.fulfill(status=400, content_type="application/json", body='{"detail": "refused"}') if rt.request.method == "PUT" else rt.continue_())
+        ap.evaluate("() => { const e = [...document.querySelectorAll('tr')].find(r => r.textContent.includes('@appr')).querySelector('select'); e.value = 'user'; e.dispatchEvent(new Event('change')); }")
+        try:
+            ap.wait_for_function("() => [...document.querySelectorAll('tr')].find(r => r.textContent.includes('@appr')).querySelector('select').value === 'release_approver'", timeout=8000)
+        except Exception:
+            pass
+        got = role("appr")
+        check("a refused role change puts the menu back to the real role", got and got["value"] == "release_approver", got)
+        ap.unroute("**/api/users/*")
+        ap.evaluate("() => { Alpine.$data(document.querySelector('[x-data]')).showIamModal = false; }")
+
         # ---------------- the approver approves
         print("the approver approves in the studio")
         rctx, rp = context(dialog_answer="")

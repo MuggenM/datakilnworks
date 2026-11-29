@@ -16213,6 +16213,7 @@
               <option value="user">User (Query & Ingest)</option>
               <option value="power_user">Power User (Create Catalogs)</option>
               <option value="admin">Admin (Full IAM & Governance)</option>
+              <option value="release_approver">Release Approver (Supplier portal releases only)</option>
             </select>
           </div>
           <div class="col-span-2 md:col-span-5 flex justify-end space-x-2 pt-1">
@@ -16263,11 +16264,14 @@
                 </td>
                 <td class="py-3 px-4 hidden xl:table-cell text-slate-500 font-mono text-[11px]" x-text="u.email || '-'"></td>
                 <td class="py-3 px-4">
-                  <select :value="u.role" @change="updateUserRole(u, $event.target.value)" :disabled="u.username === 'admin'" class="bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded px-2 py-1 text-[11px] font-semibold cursor-pointer focus:outline-none focus:border-indigo-500"
+                  <select :value="u.role" @change="updateUserRole(u, $event.target.value, $event.target)" :disabled="u.username === 'admin' || u.role === 'external'" class="bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded px-2 py-1 text-[11px] font-semibold cursor-pointer focus:outline-none focus:border-indigo-500"
                           :class="u.role === 'admin' ? 'text-rose-600 dark:text-rose-400' : (u.role === 'power_user' ? 'text-amber-600 dark:text-amber-400' : 'text-sky-600 dark:text-sky-400')">
+                    <!-- every role of auth.ROLES: a missing one makes the browser show the first option (Admin) instead -->
                     <option value="admin">Admin</option>
                     <option value="power_user">Power User</option>
                     <option value="user">User</option>
+                    <option value="release_approver">Release Approver</option>
+                    <option value="external" disabled :hidden="u.role !== 'external'">Supplier (portal only)</option>
                   </select>
                 </td>
                 <td class="py-3 px-4">
@@ -22084,7 +22088,8 @@
           }
         },
 
-        async updateUserRole(user, newRole) {
+        async updateUserRole(user, newRole, select) {
+          const restore = () => { if (select) select.value = user.role; };     // a refused change must not stay on screen
           try {
             const res = await fetch(`/api/users/${user.id}`, {
               method: 'PUT',
@@ -22093,12 +22098,14 @@
             });
             const data = await res.json();
             if (!res.ok) {
+              restore();
               this.showToast(data.detail || 'Failed to update role', 'error');
               return;
             }
             user.role = newRole;
             this.showToast(`Updated role for ${user.username} to ${newRole}`, 'success');
           } catch (e) {
+            restore();
             this.showToast('Error updating role: ' + e.message, 'error');
           }
         },

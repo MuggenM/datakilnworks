@@ -69,6 +69,10 @@ services:
       - WEBAUTHN_RP_ID=${WEBAUTHN_RP_ID:-}
       - WEBAUTHN_ORIGINS=${WEBAUTHN_ORIGINS:-}
       - WEBAUTHN_PASSWORDLESS=${WEBAUTHN_PASSWORDLESS:-on}
+      # Public addresses in the links the studio creates: supplier enrolment links (the portal's address, same value as on
+      # datakilnworks-portal) and the review links in release notifications (the studio's own address).
+      - PORTAL_PUBLIC_URL=${PORTAL_PUBLIC_URL:-http://localhost:8892}
+      - STUDIO_PUBLIC_URL=${STUDIO_PUBLIC_URL:-http://localhost:8891}
       # Delta Sharing: the public address of the protocol in recipient profiles (blank = the request's origin), and the on/off switch.
       - DELTA_SHARING_ENDPOINT=${DELTA_SHARING_ENDPOINT:-}
       - DELTA_SHARING=${DELTA_SHARING:-on}
