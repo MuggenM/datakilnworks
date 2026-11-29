@@ -198,6 +198,77 @@ try:
     check("(saving it with the remaining audience repairs it)", put(acme) == 200 and listed()[appC["id"]]["status"][0]["visible"] is True)
     put()
 
+    print("studio_preview")
+    os.environ["PORTAL_QUERY_TIMEOUT"] = "4"
+    prev = lambda app, client=A, **q: client.get(f"/api/dashboards/{app['id']}", params={k: (json.dumps(v) if isinstance(v, dict) else v) for k, v in q.items()}).json()
+    res = lambda d, wid: next(w["result"] for w in d["widgets"] if w["id"] == wid)
+    audits = lambda: len(portal_store.audit_rows(events=["widget_query", "app_view", "export"]))
+    n_audit = audits()
+    cid = appC["widgets"][0]["id"]
+    d = prev(appC)
+    check("an admin sees a ds. widget's data in the studio before the app is released", res(d, cid).get("success") is True and [x["id"] for x in res(d, cid)["rows"]] == [1, 2, 3, 4, 5, 6], res(d, cid))
+    pp = d.get("portal_preview") or {}
+    check("...and which audience it is shown for, with the others to choose from", pp.get("audience") in (acme["id"], beta["id"]) and {a["id"] for a in pp.get("audiences", [])} == {acme["id"], beta["id"]}, pp)
+    d = prev(appC, preview_audience=beta["id"])
+    check("another audience can be chosen", (d.get("portal_preview") or {}).get("audience") == beta["id"] and res(d, cid).get("success") is True, d.get("portal_preview"))
+    d = prev(appA)
+    check("a released app is previewed for its own audience", (d.get("portal_preview") or {}).get("audience") == acme["id"] and len(res(d, "w_tab")["rows"]) == 6, d.get("portal_preview"))
+    check("...with the portal's row limit", len(res(d, "w_big")["rows"]) == 5000 and res(d, "w_big").get("truncated") is True, res(d, "w_big").get("row_count"))
+    check("...and its parameters", [x["id"] for x in res(prev(appA, params={"min_amount": 30}), "w_tab")["rows"]] == [3, 4, 5, 6])
+    r = A.post(f"/api/dashboards/{appA['id']}/query", json={"parameters": {"min_amount": 50}, "preview_audience": acme["id"]}).json()
+    check("applying parameters previews too", [x["id"] for x in res(r, "w_tab")["rows"]] == [5, 6], str(r)[:300])
+    e = res(prev(appA, preview_audience=beta["id"]), "w_big")
+    check("a dataset the chosen audience does not have is named, and nothing is shown", e.get("success") is False and "big" in e.get("error", "") and not e["rows"], e)
+    e = res(prev(appA, preview_audience="grp_nope"), "w_tab")
+    check("an unknown audience shows nothing", e.get("success") is False and not e["rows"], e)
+    e = res(prev(appB), appB["widgets"][0]["id"])
+    check("an unpublished dataset has no preview, and its state is named", e.get("success") is False and "pending" in e["error"] and "pending review" in e["error"] and not e["rows"], e)
+    pv = lambda sql, client=A, **kw: client.post("/api/dashboards/preview-widget", json={"query": sql, "dashboard_id": appC["id"], "type": "table", **kw}).json()
+    check("Test & Infer Columns reads ds. too", [c["name"] for c in pv("SELECT id, amount FROM ds.orders").get("columns", [])] == ["id", "amount"], pv("SELECT id, amount FROM ds.orders"))
+    check("...and refuses what a release would refuse", all(pv(q).get("success") is False and not pv(q)["rows"] for q in (
+        "SELECT o.id FROM ds.orders o JOIN warehouse.dbo.orders w ON o.id = w.id", "SELECT o.id FROM ds.orders o JOIN portal.supplier_beta.orders w ON o.id = w.id",
+        "SELECT read_text('/etc/passwd') AS t FROM ds.orders", "SELECT id FROM ds.orders; DROP TABLE x")))
+    e = pv("SELECT id FROM ds.orders", type="pie")
+    check("...also a chart type the portal does not show", e.get("success") is False and "kpi, table, bar, line, text" in e.get("error", ""), e)
+    e = pv("SELECT o.id FROM ds.orders o JOIN warehouse.dbo.orders w ON o.id = w.id", type="text")
+    check("...and 'text' as the type does not skip those checks", e.get("success") is False and not e["rows"], e)
+    check("a query without ds. still runs as before", pv("SELECT count(*) AS n FROM warehouse.dbo.orders").get("rows") == [{"n": 6}], pv("SELECT count(*) AS n FROM warehouse.dbo.orders"))
+    auth.create_user("pat", "PatPassword123!", "Pat", "power_user")
+    from web.dashboard_permissions import grant_permission
+    for x in (appA, appC):
+        grant_permission(x["id"], user="pat", level="editor")
+    with auth.get_db_connection() as c:
+        c.execute("UPDATE users SET must_change_password = 0")
+    P = TestClient(app_module.app, client=("203.0.113.72", 4000)); P.cookies.set(auth.COOKIE_NAME, auth.create_access_token(auth.get_user_by_username("pat")))
+    d = prev(appA, P, preview_audience=acme["id"])
+    check("an editor who is not an admin gets no supplier data and no audience list", res(d, "w_tab").get("success") is False and not res(d, "w_tab")["rows"]
+          and "administrator" in res(d, "w_tab")["error"] and not d.get("portal_preview"), (res(d, "w_tab"), d.get("portal_preview")))
+    e = pv("SELECT id FROM ds.orders", P)
+    check("...nor through Test & Infer Columns", e.get("success") is False and not e["rows"], e)
+    r = A.get(f"/api/dashboards/{appA['id']}/widgets/w_tab/export?format=csv")
+    check("the studio does not export supplier data (the portal's download rules and audit apply there)", r.status_code == 400 and "portal" in r.text, (r.status_code, r.text[:200]))
+    check("a preview is never recorded as a supplier's view", audits() == n_audit, (n_audit, audits()))
+    write_deltalake(os.path.join(WH, "ds", "orders"), pa.table({"id": [99]}))
+    check("a warehouse's own schema named ds is left alone in an app that is not released", not prev(appC).get("portal_preview"), prev(appC).get("portal_preview"))
+    check("...while a released app still previews its datasets", len(res(prev(appA), "w_tab")["rows"]) == 6)
+    import shutil
+    shutil.rmtree(os.path.join(WH, "ds"))
+    import asyncio, httpx
+
+    async def while_slow():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app_module.app, client=("203.0.113.70", 4000)), base_url="http://testserver",
+                                     cookies={auth.COOKIE_NAME: auth.create_access_token(admin)}, timeout=60) as h:
+            slow = asyncio.create_task(h.get(f"/api/dashboards/{appA['id']}"))
+            await asyncio.sleep(1.5)
+            t0 = time.time()
+            code = (await h.get("/healthz")).status_code
+            took, pending = time.time() - t0, not slow.done()
+            return code, took, pending, (await slow).json()
+    code, took, pending, d = asyncio.run(while_slow())
+    check("a slow preview does not stall the studio", code == 200 and took < 1.0 and pending, (code, round(took, 2), pending))
+    check("...and is stopped at the portal's timeout", "too long" in (res(d, "w_slow").get("error") or ""), res(d, "w_slow"))
+    os.environ.pop("PORTAL_QUERY_TIMEOUT")
+
     print("rewrite")
     out = portal_apps.rewrite_ds("SELECT a FROM ds.orders o JOIN ds.items i ON o.id = i.id", "acme")
     import sqlglot
@@ -267,6 +338,8 @@ try:
     r = J.post(f"/portal/api/apps/{appA['id']}/widgets/w_tab/query", json={})
     check("a stale copy answers 503 'being updated', nothing from the old copy", r.status_code == 503 and "rows" not in r.json() and "updated" in r.text.lower(), (r.status_code, r.text[:200]))
     check("...and its download too", J.get(f"/portal/api/apps/{appA['id']}/widgets/w_tab/export?format=csv").status_code == 503)
+    e = res(prev(appA), "w_tab")
+    check("the studio preview does not show a stale copy either", e.get("success") is False and not e["rows"] and "updated" in e["error"], e)
     check("the app stays listed (it is still released)", appA["id"] in [a["id"] for a in J.get("/portal/api/apps").json()["apps"]])
 except BaseException:                       # a crash is a failure, never a silent pass
     import traceback
