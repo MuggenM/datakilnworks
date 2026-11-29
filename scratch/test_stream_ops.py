@@ -154,10 +154,35 @@ mk_topic(B1, "coll"); send(B1, "coll", range(40))
 sc = st.create_stream({"name": "Coll", "connection": "c1", "topic": "coll", "target_table": "coll_t", "max_wait_seconds": 1}, "admin"); st.sync_runners()
 wait_for(lambda: n("coll_t") == 40); stop(sc["id"])
 mk_topic(B2, "coll"); send(B2, "coll", range(500, 510))
-plan = ops.move(sc["id"], {"connection": "c2"}, {"mode": "earliest"}, False, True, "admin")
+def dump_cluster_ids(why):
+    """Both clusters as move() sees them (stream_ops.broker_view) and as a plain metadata request does: the CI failure of run
+    46211400471 looked like both clusters reporting the same cluster id, which move() then takes for one cluster."""
+    print(f"  [FAIL] | cluster ids ({why}):")
+    for name, B in (("c1", B1), ("c2", B2)):
+        try:
+            wm, _bt, cid = ops.broker_view(st._connection(name), "coll")
+            print(f"  [FAIL] |   {name} ({B}) broker_view: cluster_id={cid!r} watermarks={wm}")
+        except Exception as e:
+            print(f"  [FAIL] |   {name} ({B}) broker_view: {type(e).__name__}: {e}")
+        try:
+            md = admins[B].list_topics(timeout=10)
+            print(f"  [FAIL] |   {name} ({B}) metadata: cluster_id={md.cluster_id!r} controller={md.controller_id} "
+                  f"brokers={sorted((b.id, f'{b.host}:{b.port}') for b in md.brokers.values())}")
+        except Exception as e:
+            print(f"  [FAIL] |   {name} ({B}) metadata: {type(e).__name__}: {e}")
+    sys.stdout.flush()
+try:
+    plan = ops.move(sc["id"], {"connection": "c2"}, {"mode": "earliest"}, False, True, "admin")
+except Exception:
+    dump_cluster_ids("the dry run of the move to c2 raised"); raise
 check("a different cluster is detected", plan["source_changed"] is True and any("different Kafka cluster" in x for x in plan["notes"]), plan)
+if FAIL and FAIL[-1] == "a different cluster is detected":
+    dump_cluster_ids("the move did not see a different cluster")
 check("without a start position it is refused", raises(lambda: ops.move(sc["id"], {"connection": "c2"}, None, False, False, "admin"), frag="where to start"))
-ops.move(sc["id"], {"connection": "c2"}, {"mode": "earliest"}, False, False, "admin")
+try:
+    ops.move(sc["id"], {"connection": "c2"}, {"mode": "earliest"}, False, False, "admin")
+except Exception:
+    dump_cluster_ids("the move to c2 raised"); raise
 start(sc["id"]); wait_for(lambda: n("coll_t") == 50); time.sleep(1.5)
 check("the new cluster's topic is read from its start although the old topic had the same name and higher offsets", ids_of("coll_t") == list(range(40)) + list(range(500, 510)), (n("coll_t"), ids_of("coll_t")[-12:]))
 stop(sc["id"])
