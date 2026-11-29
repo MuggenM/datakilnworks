@@ -58,6 +58,16 @@ try:
     r = A.get("/api/portal/audiences")
     check("the audiences are listed", r.status_code == 200 and {a["name"] for a in r.json().get("audiences", [])} == {"supplier_acme", "supplier_beta"}, r.text[:300])
 
+    print("compose gives the studio the public addresses its links are built from")
+    import yaml
+    with open(os.path.join(HERE, "..", "docker-compose.yml")) as f:
+        services = yaml.safe_load(f)["services"]
+    env = {n: dict(e.split("=", 1) for e in services[n]["environment"]) for n in ("datakilnworks-studio", "datakilnworks-portal")}
+    studio_env, portal_env = env["datakilnworks-studio"], env["datakilnworks-portal"]
+    check("the studio (it issues the enrolment links) gets the portal's own PORTAL_PUBLIC_URL",
+          studio_env.get("PORTAL_PUBLIC_URL") == portal_env["PORTAL_PUBLIC_URL"], studio_env.get("PORTAL_PUBLIC_URL"))
+    check("the studio gets STUDIO_PUBLIC_URL (review links in notifications)", "${STUDIO_PUBLIC_URL" in studio_env.get("STUDIO_PUBLIC_URL", ""), studio_env.get("STUDIO_PUBLIC_URL"))
+
     print("invite_creates_external")
     r = A.post(f"/api/portal/audiences/{acme.get('id')}/invite", json={"username": "jan.acme", "display_name": "Jan (ACME)"})
     j = r.json() if r.status_code == 200 else {}

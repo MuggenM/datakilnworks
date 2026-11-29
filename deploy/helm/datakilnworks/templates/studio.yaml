@@ -20,6 +20,9 @@
 - {name: DBT_PROJECT_DIR, value: /workspace/dbt_project}
 - {name: DKW_SECRETS_DIR, value: /workspace/secrets}  # keys + auth.db on their own volume; compute_token comes from the Secret, governance_salt stays in .metadata (the compute nodes read it)
 - {name: INIT_ADMIN_USERNAME, value: {{ .Values.secrets.initAdminUsername | quote }}}
+{{- if .Values.portal.enabled }}
+- {name: PORTAL_PUBLIC_URL, value: {{ .Values.portal.publicUrl | quote }}}  # the studio issues the suppliers' enrolment links
+{{- end }}
 - {name: CONTROLLER_URL, value: ""}           # the Docker-socket controller is not part of this chart: no container auto-suspend
 {{- range .Values.computeNodes }}
 - {name: {{ .endpointEnv }}, value: "http://{{ include "dkw.fullname" $ }}-{{ .name }}:{{ .port }}"}

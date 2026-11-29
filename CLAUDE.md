@@ -83,7 +83,9 @@ docker compose exec datakilnworks-studio python scratch/test_sql_native_inferenc
   body cap (no Content-Length with a body = 411), `PORTAL=off` = 503 everywhere; then `http_security.install(portal, "portal")`.
   The page is plain JS (`portal.js`, `textContent` only, nothing inline: the portal CSP is `script-src 'self'`, no eval). The
   supplier's passkey belongs to the portal's host (`WEBAUTHN_RP_ID=${PORTAL_RP_ID}`, `WEBAUTHN_ORIGINS=${PORTAL_PUBLIC_URL}` on
-  that service). Test: `scratch/test_portal_surface.py` (route list, every studio operation 404 on the portal and 401 to an
+  that service). **The STUDIO issues the enrolment links and the review links**, so compose passes it `PORTAL_PUBLIC_URL` and
+  `STUDIO_PUBLIC_URL` too, and Helm gives it `portal.publicUrl` (only the portal had it: every link read `http://localhost:8892`;
+  in Helm, `STUDIO_PUBLIC_URL` goes in `studio.env`). Test: `scratch/test_portal_surface.py` (route list, every studio operation 404 on the portal and 401 to an
   external session, enrol + sign in with the software passkey of `scratch/_soft_passkey.py`).
   **Audiences, approver team, invitations** (`web/portal_admin.py`, admin-only `/api/portal/*`; `user_groups.kind` = '' |
   `audience` | `approver_team`, `groups.set_kind`, `audience_of`, `approver_team_id`): an audience is one local group per supplier
