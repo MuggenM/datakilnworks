@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The supplier portal end to end (Playwright, host /usr/bin/python3): a throwaway studio (`puistudio`, localhost:8123) and portal
 (`puiportal`, localhost:8124) on one shared warehouse volume. An admin creates an audience, invites a supplier and prepares a dataset
-in the studio; an approver (a second account, release_approver) approves it in the studio with a GDPR reference; the supplier enrols
+in the studio and releases an app with the "Release to audience" button; an approver (a second account, release_approver) approves it in the studio with a GDPR reference; the supplier enrols
 through the link on the portal with Chromium's virtual authenticator, sees only the released app, changes a parameter, sees the as-of
 time and downloads a CSV whose formula-like cell is escaped; an HTML payload in a title and a cell renders as text (no dialog, no
 element, no CSP violation); after the admin withdraws the release the app is gone and its query refused; the supplier's session is
@@ -117,18 +117,41 @@ write_deltalake('/workspace/warehouse/dbo/orders', pa.table({{'id': [1, 2, 3, 4]
         ap.wait_for_function("() => { const e = document.querySelector('[data-dataset=orders] [data-testid=portal-ds-state]'); return e && e.textContent.trim() === 'pending_review'; }", timeout=30000)
         check("the dataset is submitted for review", ap.inner_text("[data-dataset=orders] [data-testid=portal-ds-state]").strip() == "pending_review")
         r = py(f"""
-from web import dashboard_apps, groups, portal_apps, auth
-g = next(x for x in groups.list_groups() if x['name'] == 'supplier_acme')
+from web import dashboard_apps
 spec = {{'parameters': [{{'id': 'min_amount', 'type': 'number', 'label': 'Minimum amount'}}], 'pages': [{{'id': 'p1', 'title': 'Orders'}}],
         'widgets': [{{'type': 'kpi', 'title': 'Orders', 'page': 'p1', 'query': 'SELECT count(*) AS n FROM ds.orders WHERE (:min_amount IS NULL OR amount >= :min_amount)'}},
                     {{'type': 'table', 'title': 'Lines ' + {XSS!r}, 'page': 'p1', 'query': 'SELECT id, amount, note FROM ds.orders WHERE (:min_amount IS NULL OR amount >= :min_amount) ORDER BY id'}},
                     {{'type': 'text', 'title': 'About', 'page': 'p1', 'markdown': '**Weekly** figures ' + {XSS!r}}}]}}
 d = dashboard_apps.materialize(spec, 'ACME orders ' + {XSS!r}, 'For ACME', 'admin'); dashboard_apps._save_new(d, 'admin')
-portal_apps.set_app_audiences(d['id'], [g['id']], auth.get_user_by_username('admin'))
 print(d['id'])
 """)
         app_id = r.stdout.strip().splitlines()[-1] if r.returncode == 0 else ""
-        check("(an app over ds.orders is released to the audience)", app_id.startswith("dash_"), r.stdout[-200:])
+        check("(an app over ds.orders exists, not released yet)", app_id.startswith("dash_"), r.stdout[-200:])
+        row = f"[data-portal-app={app_id}]"
+        status = lambda: ap.inner_text(f"{row} [data-testid=portal-app-status]")
+        dlg = "[data-testid=app-release-dlg]"
+
+        def save_release():
+            ap.click("[data-testid=app-release-save]"); ap.wait_for_selector(dlg, state="hidden", timeout=15000)
+
+        # the button on the app's card under Apps (admins)
+        ap.evaluate("() => { const d = Alpine.$data(document.querySelector('[x-data]')); d.currentView = 'apps'; d.loadApps(); }")
+        card = ap.locator("[data-testid=dash-app-card]", has_text="ACME orders")
+        card.wait_for(state="visible", timeout=15000)
+        card.locator("[data-testid=dash-app-release]").click()
+        ap.wait_for_selector(dlg, state="visible", timeout=15000)
+        box = ap.locator(f"{dlg} [data-release-audience=supplier_acme]")
+        box.wait_for(state="visible", timeout=15000)
+        check("the dialog offers the audience, not ticked, and the name's HTML stays text", not box.is_checked() and XSS in ap.inner_text(dlg) and ap.locator(f"{dlg} img").count() == 0)
+        ap.route("**/api/portal/apps/*", lambda rt: rt.fulfill(status=400, content_type="application/json", body='{"detail": "refused because"}') if rt.request.method == "PUT" else rt.continue_())
+        box.check(); ap.click("[data-testid=app-release-save]")
+        ap.wait_for_function("() => document.querySelector('[data-testid=app-release-error]')?.textContent.includes('refused because')", timeout=8000)
+        check("a refused release keeps the dialog open with the reason", ap.locator(dlg).is_visible())
+        ap.unroute("**/api/portal/apps/*")
+        save_release()
+        ap.click("[data-testid=nav-portal]"); ap.wait_for_selector(row, state="visible", timeout=15000)
+        ap.wait_for_function("(s) => document.querySelector(s)?.textContent.includes('orders')", arg=f"{row} [data-testid=portal-app-status]", timeout=15000)
+        check("the Supplier portal page lists the app, and says it waits for the dataset", "supplier_acme" in status() and "pending_review" in status(), status())
 
         # ---------------- the user list shows every role as it is (it showed a supplier and an approver as "Admin")
         print("the user list shows the portal's roles")
@@ -177,6 +200,24 @@ print(d['id'])
                 break
             time.sleep(1)
         check("the first build publishes the copy", state == "published", state)
+
+        # ---------------- the release again, now from the Supplier portal page
+        print("the admin takes the app off the portal and releases it again")
+        note = "[data-dataset=orders] [data-testid=portal-ds-unshown]"
+        ap.click("[data-testid=portal-refresh]")
+        ap.wait_for_function("(s) => document.querySelector(s)?.textContent.includes('Visible')", arg=f"{row} [data-testid=portal-app-status]", timeout=15000)
+        check("once the dataset is published the app shows as visible, and the dataset has no note", "supplier_acme" in status() and not ap.locator(note).is_visible(), status())
+        ap.click(f"{row} [data-testid=portal-app-release]"); box.wait_for(state="visible", timeout=15000)
+        check("the dialog opens with the released audience ticked", box.is_checked())
+        box.uncheck(); save_release()
+        ap.wait_for_selector(note, state="visible", timeout=15000)
+        check("a published dataset that no app shows says so", "supplier" in ap.inner_text(note).lower(), ap.inner_text(note))
+        check("...and the app shows as not released", "Not released" in status(), status())
+        ap.screenshot(path=f"{ART}/portal_admin_unreleased.png")
+        ap.click(f"{row} [data-testid=portal-app-release]"); box.wait_for(state="visible", timeout=15000)
+        box.check(); ap.screenshot(path=f"{ART}/portal_release_dialog.png"); save_release()
+        ap.wait_for_function("(s) => document.querySelector(s)?.textContent.includes('Visible')", arg=f"{row} [data-testid=portal-app-status]", timeout=15000)
+        check("released again: visible, and the note is gone", not ap.locator(note).is_visible())
 
         # ---------------- the supplier
         print("the supplier enrols on the portal and looks at the data")

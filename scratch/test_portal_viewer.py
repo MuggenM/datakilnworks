@@ -169,6 +169,35 @@ try:
     r = A.put(f"/api/dashboards/{appA['id']}/widgets/w_tab", json={"query": "SELECT id FROM warehouse.dbo.orders"})
     check("the studio refuses to save a released app's widget that reads outside its datasets", r.status_code == 400 and "portal" in r.text.lower(), (r.status_code, r.text[:200]))
 
+    print("release_list")
+    listed = lambda: {a["id"]: a for a in A.get("/api/portal/apps").json()["apps"]}
+    appC = dashboard_apps.materialize({"pages": [{"id": "p1", "title": "x"}], "widgets": [{"type": "table", "title": "t", "page": "p1", "query": "SELECT id FROM ds.orders"}]},
+                                      "Shared orders", "", "admin")
+    dashboard_apps._save_new(appC, "admin")
+    row = listed().get(appC["id"]) or {}
+    check("the list also has apps that are not released yet", row.get("audiences") == [] and row.get("status") == [], row)
+    st = (listed()[appA["id"]].get("status") or [{}])[0]
+    check("a released app over published datasets is visible to its audience, and names its datasets",
+          st.get("audience") == acme["id"] and st.get("visible") is True and not st.get("problem") and "orders" in st.get("datasets", []), st)
+    st = (listed()[appB["id"]].get("status") or [{}])[0]
+    check("a released app over an unpublished dataset is not visible, and says what it waits for",
+          st.get("visible") is False and st.get("waiting") == [{"name": "pending", "state": "pending_review"}], st)
+    events = lambda: [(r["event"], r["audience"]) for r in portal_store.audit_rows(events=["app_released", "app_unreleased"]) if (r["detail"] or {}).get("app") == appC["id"]]
+    put = lambda *auds: A.put(f"/api/portal/apps/{appC['id']}", json={"audiences": [a["id"] for a in auds]}).status_code
+    check("(released to acme, then to both, then saved unchanged)", [put(acme), put(acme, beta), put(acme, beta)] == [200, 200, 200])
+    check("only a newly added audience is audited as released", events() == [("app_released", acme["id"]), ("app_released", beta["id"])], events())
+    check("(beta sees it)", appC["id"] in [a["id"] for a in B.get("/portal/api/apps").json()["apps"]])
+    check("taking an audience off is audited, and that supplier loses the app", put(acme) == 200 and events()[-1] == ("app_unreleased", beta["id"])
+          and appC["id"] not in [a["id"] for a in B.get("/portal/api/apps").json()["apps"]], events())
+    check("taking the last one off too", put() == 200 and events()[-1] == ("app_unreleased", acme["id"]) and listed()[appC["id"]]["audiences"] == [], events())
+    gone = load_dashboards_store()
+    next(x for x in gone if x["id"] == appC["id"])["portal"] = {"audiences": [acme["id"], "grp_deleted"]}
+    save_dashboards_store(gone)
+    sts = listed()[appC["id"]].get("status") or []
+    check("an app the portal would refuse to query is never reported as visible", len(sts) == 2 and not any(x["visible"] for x in sts) and all(x["problem"] for x in sts), sts)
+    check("(saving it with the remaining audience repairs it)", put(acme) == 200 and listed()[appC["id"]]["status"][0]["visible"] is True)
+    put()
+
     print("rewrite")
     out = portal_apps.rewrite_ds("SELECT a FROM ds.orders o JOIN ds.items i ON o.id = i.id", "acme")
     import sqlglot

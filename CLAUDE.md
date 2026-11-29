@@ -170,7 +170,14 @@ docker compose exec datakilnworks-studio python scratch/test_sql_native_inferenc
   `reminded_at` (cleared on submit). Test: `scratch/test_portal_notifications.py` (the three send functions recorded).
   **Released apps on the portal** (`web/portal_apps.py`; portal routes `GET /portal/api/apps[/{id}]`,
   `POST .../widgets/{wid}/query` `{params}`, `GET .../widgets/{wid}/export?format=csv|xlsx|parquet&params=`; studio admin
-  `GET/PUT /api/portal/apps/{dashboard id}` `{audiences}`): a dashboard app with `portal: {"audiences": [...]}`. Widget SQL reads
+  `GET /api/portal/apps`, `PUT /api/portal/apps/{dashboard id}` `{audiences}`): a dashboard app with `portal: {"audiences": [...]}`.
+  Publishing a dataset shows a supplier nothing until an app that reads it is released. The PUT replaces the app's whole audience
+  list and audits only the difference (`app_released` / `app_unreleased`); the GET lists every dashboard with pages, with per
+  released audience (`_release_status`) `visible` (what `_visible` says AND `validate_portal_app` passes), `datasets`, `waiting`
+  (datasets not published) and `problem`. UI: *Release to audience* (`appRelease` dialog, `openAppRelease` / `saveAppRelease`) on
+  an app's card under Apps and in the Supplier portal view's Apps table, both admin-only; `portalUnshown` marks a published dataset no visible
+  app reads. A deleted audience's id stays on an app and makes it fail validation for its other audiences; saving the
+  dialog drops it (no checkbox). Widget SQL reads
   datasets as `ds.<name>` (`rewrite_ds` -> `portal.<slug>.<name>`). `validate_portal_app` runs at release, on every studio save of
   that app (`dashboard_apps._portal_rule`) AND at every portal query: kpi/table/bar/line/text only, one SELECT, every table a
   `ds.` dataset of every audience or a CTE (none named `ds`), no table functions, no file functions, no time travel, select
