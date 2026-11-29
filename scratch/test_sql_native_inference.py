@@ -12,6 +12,12 @@ Tests:
 import os
 import sys
 import json
+import tempfile
+
+# A throwaway warehouse: every module reads WAREHOUSE_DIR at import, and the default is the live one in the studio container.
+_TMP = tempfile.mkdtemp(prefix="sni_test_")
+os.environ["WAREHOUSE_DIR"] = _TMP
+
 import duckdb
 import numpy as np
 import pandas as pd
@@ -24,6 +30,7 @@ if BASE_DIR not in sys.path:
 from web.ai_sql import register_duckdb_ai_functions, parse_features
 from web.serving import score_model, init_serving_db
 from web import mlflow_shim as mlflow
+from web.experiments import init_experiments_db
 
 def run_tests():
     print("================================================================")
@@ -31,6 +38,10 @@ def run_tests():
     print("================================================================")
 
     init_serving_db()
+    # The studio creates the experiments DB at startup. Without it mlflow.start_run fails quietly (the shim then invents a run id
+    # nothing is stored under), the trained model is never saved and predict() falls back to its built-in heuristic: every
+    # applicant came out as "1" (the failure that kept this test out of CI, wrongly put down to the scikit-learn version).
+    init_experiments_db()
     con = duckdb.connect()
     register_duckdb_ai_functions(con)
 
@@ -184,4 +195,8 @@ def run_tests():
     print("================================================================")
 
 if __name__ == "__main__":
-    run_tests()
+    import shutil
+    try:
+        run_tests()
+    finally:
+        shutil.rmtree(_TMP, ignore_errors=True)

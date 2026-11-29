@@ -161,6 +161,10 @@
    "extras": ""
   },
   {
+   "name": "sql_native_inference",
+   "extras": "scikit-learn==1.9.1"
+  },
+  {
    "name": "table_grants",
    "extras": ""
   },
