@@ -66,7 +66,8 @@ docker compose exec datakilnworks-studio python scratch/test_sql_native_inferenc
   untouched. A switch to or from `external` is refused (`update_user`), and the studio's `POST /api/users` and
   `/api/users/passkey-only` refuse that role (suppliers come only from a portal invitation). The default `warehouse` catalog is
   implicitly open to admin, power_user and user only (`permissions.can_user_access_catalog`): an audience and an approver read what
-  they were granted. An auth.db from before these roles is migrated by `auth._migrate_role_check` (SQLite cannot alter a CHECK: the
+  they were granted. The role menus in IAM must list every role (the user list: `external` too, disabled): a missing option makes
+  the browser show the first one, "Admin", and correcting it overwrote an approver's role. An auth.db from before these roles is migrated by `auth._migrate_role_check` (SQLite cannot alter a CHECK: the
   `users` table is rebuilt from its own stored DDL inside a savepoint, indexes recreated, integrity-checked). Test:
   `scratch/test_portal_roles.py`.
 - **Shared HTTP security** (`web/http_security.py`): the network-policy, CSRF, IP-allowlist and security-header (CSP) middlewares,
