@@ -6310,7 +6310,7 @@
             <h2 class="text-sm font-bold text-slate-900 dark:text-white">Supplier portal</h2>
             <span class="text-[10px] text-slate-500">Audiences, supplier accounts and the datasets released to them</span>
           </div>
-          <button @click="loadPortalAdmin()" class="px-3 py-1.5 bg-dbx-panel hover:bg-dbx-hover border border-dbx-border rounded text-xs text-slate-700 dark:text-slate-200">Refresh</button>
+          <button @click="loadPortalAdmin()" data-testid="portal-refresh" class="px-3 py-1.5 bg-dbx-panel hover:bg-dbx-hover border border-dbx-border rounded text-xs text-slate-700 dark:text-slate-200">Refresh</button>
         </div>
         <div class="flex-1 overflow-y-auto p-6 space-y-6">
           <p x-show="portal.error" class="text-xs text-rose-600" x-text="portal.error" data-testid="portal-error"></p>
@@ -6389,7 +6389,8 @@
               <tbody>
                 <template x-for="d in portal.datasets" :key="d.id">
                   <tr class="border-t border-slate-200 dark:border-dbx-border" :data-dataset="d.name">
-                    <td class="py-1.5" x-text="d.name"></td>
+                    <td class="py-1.5"><span x-text="d.name"></span>
+                      <div x-show="portalUnshown(d)" class="text-[11px] text-amber-700 dark:text-amber-400" data-testid="portal-ds-unshown">Published, but suppliers can't see it: no visible app uses it. Release one under Apps below.</div></td>
                     <td x-text="portalAudienceName(d.audience_group_id)"></td>
                     <td><span class="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-dbx-panel" x-text="d.state" data-testid="portal-ds-state"></span></td>
                     <td class="text-right space-x-2">
@@ -6397,6 +6398,28 @@
                       <button x-show="d.state === 'draft'" @click="portalSubmit(d)" data-testid="portal-ds-submit" class="text-orange-700 hover:underline">Submit for review</button>
                       <button x-show="['published','approved','needs_reapproval'].includes(d.state)" @click="portalWithdraw(d)" data-testid="portal-ds-withdraw" class="text-rose-600 hover:underline">Withdraw</button>
                     </td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+          </section>
+          <!-- apps: what the suppliers actually open -->
+          <section class="space-y-2" data-testid="portal-apps">
+            <h3 class="text-xs font-bold uppercase tracking-wider text-slate-500">Apps (what suppliers open)</h3>
+            <p x-show="!portal.apps.length" class="text-xs text-slate-500">No apps yet. Create one under Apps, with widgets that read a dataset as <code>ds.&lt;dataset name&gt;</code>.</p>
+            <table x-show="portal.apps.length" class="w-full text-xs">
+              <thead><tr class="text-left text-slate-500"><th class="py-1">App</th><th>On the portal</th><th></th></tr></thead>
+              <tbody>
+                <template x-for="p in portal.apps" :key="p.id">
+                  <tr class="border-t border-slate-200 dark:border-dbx-border" :data-portal-app="p.id">
+                    <td class="py-1.5" x-text="p.name"></td>
+                    <td data-testid="portal-app-status">
+                      <span x-show="!p.status.length" class="text-slate-500">Not released</span>
+                      <template x-for="s in p.status" :key="s.audience">
+                        <div><span class="font-semibold" x-text="portalAudienceName(s.audience)"></span>: <span :class="s.visible ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-400'" x-text="portalAppStatus(s)"></span></div>
+                      </template>
+                    </td>
+                    <td class="text-right"><button @click="openAppRelease(p)" data-testid="portal-app-release" class="text-orange-700 hover:underline" x-text="p.status.length ? 'Change audiences' : 'Release to audience'"></button></td>
                   </tr>
                 </template>
               </tbody>
@@ -6535,6 +6558,9 @@
                     <button @click="openClone('app', a)" title="Make a copy" class="p-1.5 bg-slate-100 dark:bg-dbx-hover hover:bg-slate-200 dark:hover:bg-dbx-border text-slate-600 dark:text-slate-300 rounded-lg">
                       <i class="ph ph-copy"></i>
                     </button>
+                    <button x-show="currentUser?.role === 'admin'" @click="openAppRelease(a)" title="Release to audience (supplier portal)" data-testid="dash-app-release" class="p-1.5 bg-slate-100 dark:bg-dbx-hover hover:bg-slate-200 dark:hover:bg-dbx-border text-slate-600 dark:text-slate-300 rounded-lg">
+                      <i class="ph ph-storefront"></i>
+                    </button>
                   </div>
                 </div>
               </template>
@@ -6659,6 +6685,25 @@
           <div class="flex justify-end space-x-2 pt-1">
             <button @click="cloneDlg.open = false" class="px-3 py-1.5 bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-300 rounded-lg font-medium">Cancel</button>
             <button @click="submitAppClone()" :disabled="cloneDlg.busy || !cloneDlg.name.trim()" data-testid="clone-submit" class="px-3 py-1.5 bg-violet-600 hover:bg-violet-700 disabled:opacity-50 text-white rounded-lg font-semibold" x-text="cloneDlg.busy ? 'Creating...' : 'Create'"></button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Release an app to supplier audiences (admins; PUT /api/portal/apps/{id}) -->
+      <div x-show="appRelease.open" x-cloak class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4" @keydown.escape.window="appRelease.open = false">
+        <div class="bg-white dark:bg-dbx-panel border border-slate-200 dark:border-dbx-border rounded-xl w-full max-w-md shadow-2xl p-5 space-y-3 text-xs" @click.outside="appRelease.open = false" data-testid="app-release-dlg">
+          <h3 class="text-sm font-bold text-slate-900 dark:text-white" x-text="'Release ' + appRelease.name + ' to audiences'"></h3>
+          <p class="text-[11px] text-slate-500">Suppliers in a ticked audience see this app once every dataset it uses is published. Its widgets may read only their datasets, as <code>ds.&lt;dataset name&gt;</code>; in the studio those widgets show an error.</p>
+          <div class="space-y-1.5 max-h-60 overflow-y-auto">
+            <template x-for="a in appRelease.audiences" :key="a.id">
+              <label class="flex items-center space-x-2"><input type="checkbox" :value="a.id" x-model="appRelease.selected" :data-release-audience="a.name"><span x-text="a.name"></span></label>
+            </template>
+            <p x-show="appRelease.loaded && !appRelease.audiences.length" class="text-slate-500">There are no audiences yet. Create one on the Supplier portal page.</p>
+          </div>
+          <div x-show="appRelease.error" class="text-rose-600 dark:text-rose-400" x-text="appRelease.error" data-testid="app-release-error"></div>
+          <div class="flex justify-end space-x-2 pt-1">
+            <button @click="appRelease.open = false" class="px-3 py-1.5 bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-300 rounded-lg font-medium">Cancel</button>
+            <button @click="saveAppRelease()" :disabled="appRelease.busy || !appRelease.loaded" data-testid="app-release-save" class="px-3 py-1.5 bg-orange-600 hover:bg-orange-700 disabled:opacity-50 text-white rounded-lg font-semibold" x-text="appRelease.busy ? 'Saving...' : 'Save'"></button>
           </div>
         </div>
       </div>
@@ -19095,7 +19140,8 @@
         // that belongs to an earlier session (a 401 from the revoked session, or the previous user's data). Not shown in the UI.
         authEpoch: 0,
         // Supplier portal (web/portal_admin.py, web/portal_release.py): the admin view and the approver team's review.
-        portal: { audiences: [], datasets: [], groups: [], teamId: '', newAudience: '', invite: {}, link: '', error: '',
+        appRelease: { open: false, id: '', name: '', audiences: [], selected: [], before: [], loaded: false, busy: false, error: '' },
+        portal: { audiences: [], datasets: [], apps: [], groups: [], teamId: '', newAudience: '', invite: {}, link: '', error: '',
                   form: { id: '', name: '', audience_group_id: '', source_sql: '', columns: '', schedule: '0 6 * * *', row_cap: 100000, downloadable: false } },
         rel: { list: [], detail: null, error: '', gdprRef: '', rejectReason: '', busy: false, tab: 'review', report: { audiences: [], downloads: [] }, reportError: '' },
         showLoginModal: false,
@@ -21469,8 +21515,9 @@
         async loadPortalAdmin() {
           this.portal.error = '';
           try {
-            const [a, d, g] = await Promise.all([this.portalJson('/api/portal/audiences'), this.portalJson('/api/portal/datasets'), this.portalJson('/api/groups')]);
-            if (!a || !d || !g) return;
+            const [a, d, g, p] = await Promise.all([this.portalJson('/api/portal/audiences'), this.portalJson('/api/portal/datasets'), this.portalJson('/api/groups'), this.portalJson('/api/portal/apps')]);
+            if (!a || !d || !g || !p) return;
+            this.portal.apps = p.apps || [];
             this.portal.audiences = a.audiences || [];
             this.portal.datasets = d.datasets || [];
             this.portal.groups = (g.groups || []).filter(x => x.kind !== 'audience');
@@ -21520,6 +21567,43 @@
           const reason = prompt(`Withdraw ${d.name}? The supplier loses it at once. Reason (audited):`, '');
           if (!reason || !reason.trim()) return;
           return this.portalAct(() => this.portalJson(`/api/portal/datasets/${encodeURIComponent(d.id)}/withdraw`, { body: { reason: reason.trim() } }));
+        },
+        // A published dataset that no app its audience can see reads (an app is what a supplier opens, never a dataset by itself).
+        portalUnshown(d) {
+          return d.state === 'published' && !this.portal.apps.some(p => p.status.some(s => s.visible && s.audience === d.audience_group_id && s.datasets.includes(d.name)));
+        },
+        portalAppStatus(s) {
+          if (s.visible) return 'Visible to suppliers';
+          if (s.problem) return 'Not visible: ' + s.problem;
+          return 'Not visible yet, waiting for ' + s.waiting.map(w => `${w.name} (${w.state})`).join(', ');
+        },
+        async openAppRelease(app) {
+          const r = this.appRelease = { open: true, id: app.id, name: app.name, audiences: [], selected: [], before: [], loaded: false, busy: false, error: '' };
+          try {
+            const [a, p] = await Promise.all([this.portalJson('/api/portal/audiences'), this.portalJson('/api/portal/apps')]);
+            if (!a || !p || this.appRelease.id !== r.id) return;
+            const now = ((p.apps || []).find(x => x.id === app.id) || {}).audiences || [];
+            this.appRelease.audiences = a.audiences || [];
+            // a deleted audience has no checkbox, so saving drops it
+            this.appRelease.before = this.appRelease.audiences.filter(x => now.includes(x.id)).map(x => x.id);
+            this.appRelease.selected = [...this.appRelease.before];
+            this.appRelease.loaded = true;
+          } catch (e) { this.appRelease.error = e.message; }
+        },
+        async saveAppRelease() {
+          const r = this.appRelease;
+          if (r.busy || !r.loaded) return;
+          const off = r.audiences.filter(a => r.before.includes(a.id) && !r.selected.includes(a.id)).map(a => a.name);
+          if (off.length && !confirm(`Take ${r.name} off the portal for ${off.join(', ')}? Those suppliers lose it at once.`)) return;
+          r.busy = true; r.error = '';
+          try {
+            if (!await this.portalJson(`/api/portal/apps/${encodeURIComponent(r.id)}`, { method: 'PUT', body: { audiences: [...r.selected] } })) return;
+            r.open = false;
+            await this.loadPortalAdmin();
+            const now = this.portal.apps.find(p => p.id === r.id);
+            this.showToast(now && now.status.length ? now.status.map(s => `${this.portalAudienceName(s.audience)}: ${this.portalAppStatus(s)}`).join('; ') : `${r.name} is not released to any audience.`, 'success');
+          } catch (e) { r.error = e.message; }
+          finally { r.busy = false; }
         },
         async loadPortalReview() {
           this.rel.error = '';

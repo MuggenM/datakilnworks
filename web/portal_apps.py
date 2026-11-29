@@ -212,6 +212,7 @@ def set_app_audiences(dashboard_id: str, audiences: List[str], actor: Dict[str, 
     if not d:
         raise LookupError("App not found.")
     auds = list(dict.fromkeys(str(a) for a in audiences or []))
+    before = list((d.get("portal") or {}).get("audiences") or [])
     cand = dict(d, portal={"audiences": auds})
     if auds:
         validate_portal_app(cand)
@@ -219,15 +220,36 @@ def set_app_audiences(dashboard_id: str, audiences: List[str], actor: Dict[str, 
     else:
         d.pop("portal", None)
     save_dashboards_store(store)
-    for gid in auds:
-        portal_store.audit(actor, "app_released", audience=gid, detail={"app": dashboard_id, "name": d.get("name")})
+    detail = {"app": dashboard_id, "name": d.get("name")}
+    for gid in [a for a in auds if a not in before]:
+        portal_store.audit(actor, "app_released", audience=gid, detail=detail)
+    for gid in [a for a in before if a not in auds]:
+        portal_store.audit(actor, "app_unreleased", audience=gid, detail=detail)
     return {"id": d["id"], "name": d.get("name"), "portal": d.get("portal")}
 
 
+def _release_status(dash: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Per audience the app is released to: does its supplier see it (`_visible`, and the portal would run its queries), and if not,
+    which datasets it waits for or what is wrong."""
+    problem = ""
+    try:
+        validate_portal_app(dash)
+    except ValueError as e:
+        problem = str(e)
+    out = []
+    for gid in (dash.get("portal") or {}).get("audiences") or []:
+        ds = _datasets_of(dash, gid)
+        out.append({"audience": gid, "visible": not problem and _visible(dash, gid), "datasets": sorted(ds),
+                    "waiting": [{"name": n, "state": d["state"] if d else "missing"} for n, d in sorted(ds.items()) if not d or d["state"] != "published"],
+                    "problem": problem or ("" if ds else "No widget reads a dataset yet.")})
+    return out
+
+
 def list_portal_apps() -> List[Dict[str, Any]]:
+    """Every app (a dashboard with pages) that is or can be released, with its audiences and what each of them sees."""
     from web.dashboards import load_dashboards_store
-    return [{"id": d["id"], "name": d.get("name"), "audiences": (d.get("portal") or {}).get("audiences", [])}
-            for d in load_dashboards_store() if d.get("portal")]
+    return [{"id": d["id"], "name": d.get("name"), "audiences": (d.get("portal") or {}).get("audiences", []), "status": _release_status(d) if d.get("portal") else []}
+            for d in load_dashboards_store() if d.get("pages") or d.get("portal")]
 
 
 # ---------------------------------------------------------------- the portal side
