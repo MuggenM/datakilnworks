@@ -135,11 +135,12 @@ def reject(dataset_id: str, actor: Dict[str, Any], reason: str) -> Dict[str, Any
     _decision_checks(d, actor)
     if d["state"] not in ("pending_review", "needs_reapproval"):
         raise ReleaseConflict(f"This release is {d['state']}; there is nothing to reject.")
-    _transition(dataset_id, ("pending_review", "needs_reapproval"),
-                {"state": "draft", "pending_profile": None, "pending_hash": None, "decided_by": actor.get("username"), "decided_at": int(time.time())})
-    portal_store.audit(actor, "rejected", audience=d["audience_group_id"], dataset=dataset_id, profile_hash=d.get("pending_hash"), detail={"reason": why})
-    if d["state"] == "needs_reapproval":
-        portal_build.drop_copy(d, actor, why, event="copy_dropped")
+    with portal_build.COPY_LOCK:
+        _transition(dataset_id, ("pending_review", "needs_reapproval"),
+                    {"state": "draft", "pending_profile": None, "pending_hash": None, "decided_by": actor.get("username"), "decided_at": int(time.time())})
+        portal_store.audit(actor, "rejected", audience=d["audience_group_id"], dataset=dataset_id, profile_hash=d.get("pending_hash"), detail={"reason": why})
+        if d["state"] == "needs_reapproval":
+            portal_build.drop_copy(d, actor, why, event="copy_dropped")
     _notify("rejected", dataset_id, actor)
     return _get(dataset_id)
 
@@ -153,8 +154,9 @@ def withdraw(dataset_id: str, actor: Dict[str, Any], reason: str) -> Dict[str, A
         _team_member(actor)
     if d["state"] not in ("published", "approved", "needs_reapproval"):
         raise ReleaseConflict(f"This release is {d['state']}; only a released dataset can be withdrawn.")
-    _transition(dataset_id, ("published", "approved", "needs_reapproval"), {"state": "withdrawn"})
-    portal_build.drop_copy(d, actor, why)
+    with portal_build.COPY_LOCK:                                # no build writes between the two, or after them
+        _transition(dataset_id, ("published", "approved", "needs_reapproval"), {"state": "withdrawn"})
+        portal_build.drop_copy(d, actor, why)
     portal_build.delete_job(dataset_id)
     _notify("withdrawn", dataset_id, actor)
     return _get(dataset_id)

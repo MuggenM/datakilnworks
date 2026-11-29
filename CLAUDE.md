@@ -177,7 +177,20 @@ docker compose exec datakilnworks-studio python scratch/test_sql_native_inferenc
   (datasets not published) and `problem`. UI: *Release to audience* (`appRelease` dialog, `openAppRelease` / `saveAppRelease`) on
   an app's card under Apps and in the Supplier portal view's Apps table, both admin-only; `portalUnshown` marks a published dataset no visible
   app reads. A deleted audience's id stays on an app and makes it fail validation for its other audiences; saving the
-  dialog drops it (no checkbox). Widget SQL reads
+  dialog drops it (no checkbox). **Studio preview of `ds.` widgets** (`reads_datasets` / `preview_widget` / `preview_info`; async
+  `dashboard_apps.portal_previews`, used by the dashboard GET / `POST .../query`, widget add / edit and `preview-widget` with
+  `dashboard_id`, `type`): ADMIN only, under the admin's own principal (grants nothing new), only `published` datasets whose copy is
+  `ok`, after the same `validate_portal_app` (a `text` type is refused: validation skips its query), row limit and timeout; each in a
+  worker thread on its own connection, never on the loop (a slow one froze the studio). `preview_audience` picks the audience
+  (default: a released one, else the one with most of the datasets; unknown = nothing shown); UI = the `portal-preview-bar`. No
+  portal audit row (not a supplier's view); the studio export of such a widget is 400 (the portal's download rules and audit). A warehouse schema
+  named `ds` wins in an app that is not released. **A withdrawn dataset is final, its name is free again** (unique index `uq_portal_datasets_live_name` over the
+  datasets that are not withdrawn; `portal_store._migrate_dataset_names` rebuilds an older table without its UNIQUE constraint): a copy's
+  FOLDER is named after the dataset, so look a dataset up by name only with the live one first (`_datasets_of`), `copy_state` of a
+  withdrawn one is always `missing`, and `portal_build.COPY_LOCK` makes writing a copy (`run_task`, which first re-reads the release:
+  state, approved hash, name, source) and withdraw / reject / audience deletion exclude each other. Before that, a build running during
+  a withdrawal wrote the withdrawn data back. Tests: `withdrawn_name_reused` in `test_portal_releases.py`, the upgrade in
+  `test_portal_datasets.py`. Widget SQL reads
   datasets as `ds.<name>` (`rewrite_ds` -> `portal.<slug>.<name>`). `validate_portal_app` runs at release, on every studio save of
   that app (`dashboard_apps._portal_rule`) AND at every portal query: kpi/table/bar/line/text only, one SELECT, every table a
   `ds.` dataset of every audience or a CTE (none named `ds`), no table functions, no file functions, no time travel, select

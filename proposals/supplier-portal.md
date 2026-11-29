@@ -1,6 +1,7 @@
 # Design: supplier portal (outside viewers of released, materialized datasets)
 
-Status: design, approved approach B (2026-11-28). Not built. Related: `proposals/declarative-apps.md` (the app engine),
+Status: **built** (design approved 2026-11-28, approach B). This is the design as approved, with later changes marked; how it works now
+is in `CLAUDE.md` (Supplier portal) and, for users, in the manual (`docs/index.html`, *Supplier portal*). Related: `proposals/declarative-apps.md` (the app engine),
 `proposals/app-write-back.md` (a later step: suppliers sending data in).
 
 Decisions made with the product owner are written plainly. Calls made by the designer are marked *(designer's call)* and
@@ -148,7 +149,9 @@ published / approved / needs_reapproval ──withdraw (reason)──> withdrawn
   publishes nothing new: the previous copy stays blocked and the release goes to `needs_reapproval` with a diff of
   the two profiles. Row count changes do not count as drift *(designer's call; a large relative change could be added
   as a warning)*.
-- **Withdrawal**: by an admin or an approver team member, with a reason; immediate (section 6).
+- **Withdrawal**: by an admin or an approver team member, with a reason; immediate (section 6). Final for that dataset. *Added
+  2026-11-29:* its name may be used by a new dataset of the audience (unique among datasets that are not withdrawn), which needs its
+  own approval. Dropping a copy and writing one exclude each other, and a build checks the release again before it writes.
 
 ## 8. Notifications to the approver team
 
@@ -185,7 +188,9 @@ Apps for the portal reuse the dashboard-app spec (`web/dashboard_apps.py`) with 
 validation rule: every table a widget query references must be a dataset released to that app's audience. Widget SQL
 names datasets as `ds.<dataset name>`; the server rewrites that to `portal.<audience>.<table>` with sqlglot before
 governing *(designer's call: one app definition can then be released to several audiences)*. The app itself is part of
-the release: an app is visible to an audience only while all its datasets are `published` for it.
+the release: an app is visible to an audience only while all its datasets are `published` for it. *As built:* the dashboard holds
+`portal: {"audiences": [...]}`, set with *Release to audience* (releases and removals are audited); admins preview `ds.` widgets in
+the studio under their own rights, from published, up-to-date copies only.
 
 Limits (missing today for dashboards as well, required here): rows per widget result (default 5,000; export 1,000,000),
 query timeout (30 s, via `interrupt`), rate limit per user (60 queries/min, 20 exports/hour), request body cap.

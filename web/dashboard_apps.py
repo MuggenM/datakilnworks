@@ -19,6 +19,7 @@ What lives here:
 
 import copy
 import datetime
+import asyncio
 import logging
 import math
 import re
@@ -331,7 +332,20 @@ def hydrate_widget(conn, widget: Dict[str, Any], params: Optional[Dict[str, Any]
     return execute_widget_query(conn, query, params or {}, principal)
 
 
-def hydrate_dashboard(conn, dashboard: Dict[str, Any], params: Optional[Dict[str, Any]], principal) -> List[Dict[str, Any]]:
+async def portal_previews(dashboard: Dict[str, Any], widgets: List[Dict[str, Any]], params: Optional[Dict[str, Any]], principal,
+                          audience: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
+    """widget id -> result of every widget that reads supplier portal datasets (`ds.<name>`; admins only). Each runs in a worker thread
+    on its own connection (portal_apps.preview_widget): a slow one must not stall the studio, and a thread never gets the shared one."""
+    from web import portal_apps
+    out: Dict[str, Dict[str, Any]] = {}
+    for w in widgets:
+        if w.get("type") != "text" and portal_apps.reads_datasets(dashboard, w.get("query") or ""):
+            out[w["id"]] = await asyncio.to_thread(portal_apps.preview_widget, principal, dashboard, w, params, audience)
+    return out
+
+
+def hydrate_dashboard(conn, dashboard: Dict[str, Any], params: Optional[Dict[str, Any]], principal,
+                      previews: Optional[Dict[str, Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
     declared = dashboard.get("parameters") or []
     literals: Optional[Dict[str, str]] = None
     err: Optional[str] = None
@@ -348,6 +362,10 @@ def hydrate_dashboard(conn, dashboard: Dict[str, Any], params: Optional[Dict[str
     out = []
     for w in dashboard.get("widgets", []):
         wc = dict(w)
+        if w.get("id") in (previews or {}):
+            wc["result"] = previews[w["id"]]
+            out.append(wc)
+            continue
         wc["result"] = _failed(err, w.get("query", "")) if (err and w.get("type") != "text") else \
             hydrate_widget(conn, w, params, principal, declared or None, literals)
         out.append(wc)
@@ -851,5 +869,6 @@ async def update_widget(dashboard_id: str, widget_id: str, payload: WidgetUpdate
     save_dashboards_store(dashboards)
     principal = await resolve_principal(request)
     out = dict(cleaned)
-    out["result"] = hydrate_widget(get_duckrun_conn(), cleaned, None, principal, d.get("parameters") or None)
+    out["result"] = (await portal_previews(d, [cleaned], None, principal)).get(widget_id) or \
+        hydrate_widget(get_duckrun_conn(), cleaned, None, principal, d.get("parameters") or None)
     return out

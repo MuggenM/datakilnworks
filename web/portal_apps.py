@@ -252,6 +252,101 @@ def list_portal_apps() -> List[Dict[str, Any]]:
             for d in load_dashboards_store() if d.get("pages") or d.get("portal")]
 
 
+# ---------------------------------------------------------------- the studio side: previewing ds. widgets
+
+def reads_datasets(dash: Optional[Dict[str, Any]], query: str) -> bool:
+    """Is this studio widget query a portal one (some table is `ds.<name>`)? A warehouse may have a schema of its own called `ds`:
+    then only a released app's queries are."""
+    if not dash or not re.search(r'\bds"?\s*\.', query or "", re.I):
+        return False
+    if not dash.get("portal") and os.path.isdir(os.path.join(os.getenv("WAREHOUSE_DIR", "/workspace/warehouse"), "ds")):
+        return False
+    import sqlglot
+    from sqlglot import exp
+    try:
+        stmts = sqlglot.parse(_probe_sql(query, dash.get("parameters") or []), read="duckdb")
+    except Exception:
+        return False
+    return any((t.db or "").lower() == "ds" and not t.catalog for s in stmts if s is not None for t in s.find_all(exp.Table))
+
+
+def preview_audience(dash: Dict[str, Any], wanted: Optional[str] = None) -> Tuple[Optional[str], List[Dict[str, str]]]:
+    """(the audience a preview is shown for, every audience to choose from). Without a choice: one the app is released to, else the
+    one that has most of the app's datasets. An unknown choice is None, never another audience."""
+    from web import groups
+    auds = [{"id": g["id"], "name": g["name"]} for g in groups.list_groups() if g.get("kind") == "audience"]
+    ids = [a["id"] for a in auds]
+    if wanted:
+        return (wanted if wanted in ids else None), auds
+    released = [g for g in (dash.get("portal") or {}).get("audiences") or [] if g in ids]
+    if released or not ids:
+        return (released[0] if released else None), auds
+    return max(ids, key=lambda gid: sum(1 for d in _datasets_of(dash, gid).values() if d and d["state"] != "withdrawn")), auds
+
+
+def preview_info(dash: Dict[str, Any], user: Any, wanted: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """What the studio's audience picker needs; None for anyone but an admin and for an app without ds. widgets."""
+    if not isinstance(user, dict) or user.get("role") != "admin" or \
+            not any(w.get("type") != "text" and reads_datasets(dash, w.get("query") or "") for w in dash.get("widgets") or []):
+        return None
+    gid, auds = preview_audience(dash, wanted)
+    return {"audience": gid, "audiences": auds}
+
+
+def _preview_sql(user: Any, dash: Dict[str, Any], widget: Dict[str, Any], params: Optional[Dict[str, Any]], wanted: Optional[str]):
+    """(query to run, as-of time) or PortalError / ValueError with a text for the author."""
+    from web import dashboard_apps, portal_build
+    if not isinstance(user, dict) or user.get("role") != "admin":
+        raise PortalError(403, "This widget shows supplier portal data (ds.); only an administrator can preview it in the studio.")
+    gid, auds = preview_audience(dash, wanted)
+    slug = portal_store.audience_slug(gid) if gid else None
+    if not gid or not slug:
+        raise PortalError(404, "Choose an existing audience to preview this widget." if auds else "There is no audience yet to preview this widget for.")
+    name = next(a["name"] for a in auds if a["id"] == gid)
+    declared, query = dash.get("parameters") or [], widget.get("query") or ""
+    if widget.get("type") == "text":                                # validation skips a text block's query, so it must never run
+        raise PortalError(400, "A text block has no query.")
+    datasets = _datasets_of(dict(dash, widgets=[widget]), gid)
+    for n, ds in sorted(datasets.items()):
+        if ds is None:
+            raise PortalError(404, f"The audience {name} has no dataset named {n}.")
+        if ds["state"] != "published":
+            raise PortalError(404, f"No preview: ds.{n} is not published for {name} (it is {ds['state'].replace('_', ' ')}).")
+    validate_portal_app(dict(dash, widgets=[widget], portal={"audiences": [gid]}))      # what a release and every portal query check
+    for ds in datasets.values():
+        if portal_build.copy_state(ds) != "ok":
+            raise PortalError(503, "This data is being updated. Try again in a few minutes.")
+    literals = dashboard_apps.resolve_values(None, declared, params or {}, user) if declared else {}
+    builds = [portal_build._builds(d["id"], ok_only=True) for d in datasets.values()]
+    return (rewrite_ds(dashboard_apps.bind_sql(query, literals) if declared else query, slug),
+            min((b or {}).get("finished_at") or 0 for b in builds) or None)
+
+
+def preview_widget(user: Any, dash: Dict[str, Any], widget: Dict[str, Any], params: Optional[Dict[str, Any]] = None,
+                   wanted: Optional[str] = None) -> Dict[str, Any]:
+    """A ds. widget in the studio (the result shape of dashboards.execute_widget_query): admins only, under the admin's OWN rights
+    and policies (nothing is read that they could not read anyway), from the published copies only, with the portal's checks, row
+    limit and timeout. Not a supplier's view: no portal audit row, the query is in the studio's history like any widget's."""
+    from web.governance import gateway
+    from web.audit import log_query
+    query = widget.get("query") or ""
+    out: Dict[str, Any] = {"success": False, "query_id": None, "query_executed": query, "columns": [], "rows": [], "row_count": 0,
+                           "elapsed_ms": 0, "error": None, "from_cache": False, "masked_columns": [], "portal_preview": True}
+    start = time.perf_counter()
+    try:
+        sql, as_of = _preview_sql(user, dash, widget, params, wanted)
+        raw, gov = _govern(user, sql)
+        table = _execute(raw, gov, MAX_ROWS)
+    except (PortalError, ValueError) as exc:
+        return dict(out, error=str(exc))
+    rows = [{k: _json_value(v) for k, v in r.items()} for r in table.slice(0, MAX_ROWS).to_pylist()]
+    ms = round((time.perf_counter() - start) * 1000, 2)
+    qid = log_query(query_text=query, duration_ms=ms, rows_produced=len(rows), status="SUCCESS", client="DASHBOARD")
+    return dict(out, success=True, query_id=qid, columns=[{"name": f.name, "type": str(f.type)} for f in table.schema], rows=rows,
+                row_count=len(rows), elapsed_ms=ms, truncated=table.num_rows > MAX_ROWS, as_of=as_of,
+                masked_columns=gateway.masked_columns_payload(gov))
+
+
 # ---------------------------------------------------------------- the portal side
 
 def _dash(app_id: str) -> Optional[Dict[str, Any]]:
@@ -269,7 +364,8 @@ def _audience(user: Dict[str, Any]) -> Tuple[str, str]:
 
 
 def _datasets_of(dash: Dict[str, Any], gid: str) -> Dict[str, Dict[str, Any]]:
-    by_name = {d["name"]: d for d in portal_store.list_datasets(gid)}
+    # a withdrawn name can be used again: the dataset in use counts, a withdrawn one only when there is no other (for its state)
+    by_name = {d["name"]: d for d in sorted(portal_store.list_datasets(gid), key=lambda d: d["state"] != "withdrawn")}
     names = set()
     for w in dash.get("widgets") or []:
         if w.get("type") != "text":

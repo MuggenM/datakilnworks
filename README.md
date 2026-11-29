@@ -64,7 +64,8 @@ docker compose up -d
 
 | Interface | URL | Credentials / Notes |
 | :--- | :--- | :--- |
-| **Data Kiln Works** | [http://localhost:8891](http://localhost:8891) | **No password required.** Includes Data Ingestion wizard, Unity Catalog tree, Monaco SQL Workbench, Time Travel, and Compute stats. |
+| **Data Kiln Works** (the studio) | [http://localhost:8891](http://localhost:8891) | **Sign-in required.** A new warehouse has no accounts: set `INIT_ADMIN_USERNAME` and `INIT_ADMIN_PASSWORD_HASH` in `.env` before the first start (see `.env.example`); that admin chooses a new password at the first sign-in. |
+| **Supplier portal** | [http://localhost:8892](http://localhost:8892) | For invited suppliers only, with a passkey; studio accounts are refused (section 27c). `PORTAL=off` switches it off. |
 
 ---
 
@@ -92,8 +93,8 @@ docker compose up -d
 * **Persistent Storage**: Dashboard definitions and widget layouts are persisted in `warehouse/.metadata/dashboards.json`.
 
 ### 3. ⏱️ Query History & Audit Logging
-* **Universal Execution Tracking**: Automatically logs every SQL statement executed across the Monaco SQL Workbench, Lakeview Dashboards, Data Ingestion, and JupyterLab notebooks (`%%sql`, `spark.sql()`, `conn.sql()`).
-* **Persistent SQLite WAL Backend**: High-performance SQLite engine (`warehouse/.metadata/history.db`) operating with Write-Ahead Logging (`WAL`) to prevent lock contention between concurrent JupyterLab and FastAPI web workers.
+* **Universal Execution Tracking**: Automatically logs every SQL statement executed across the Monaco SQL Workbench, Lakeview Dashboards, Data Ingestion, and notebooks (`%%sql`, `spark.sql()`, `conn.sql()`).
+* **Persistent SQLite WAL Backend**: High-performance SQLite engine (`warehouse/.metadata/history.db`) operating with Write-Ahead Logging (`WAL`) to prevent lock contention between concurrent readers and writers.
 * **Granular Audit Metrics**:
   - `query_id`, `query_text`, `executed_at`, `duration_ms`, `rows_produced`, `status` (`SUCCESS` / `FAILED`), `error_message`, `client` (`SQL_EDITOR`, `NOTEBOOK`, `DASHBOARD`, `INGESTION`), and `user`.
 * **Search & Multi-Dimensional Filtering**:
@@ -541,6 +542,16 @@ spec:
 * **Tables in an S3 mount can be shared too**: query and metadata responses hand out a pre-signed URL straight to the mount's own S3-compatible endpoint instead of proxying the file through this server, so it never passes through here (verified end to end against a real throwaway Garage server with the standard `delta-sharing` client). A pre-signed link keeps its own short expiry once issued, like a real cloud Delta Sharing server -- revoking a recipient stops new links, not ones already handed out. Snapshot reads and time travel work for one; the change data feed does not (it reads the Delta log off local disk) and is refused with a clear reason.
 * **TLS reverse proxy (optional)**: `docker compose --profile proxy up -d` adds Traefik (file provider only, no Docker socket, dashboard off) with your certificate, Let's Encrypt or its self-signed one, http→https redirect and the right `DELTA_SHARING_ENDPOINT` / `TRUSTED_PROXIES` hints; see `deploy/traefik/README.md`.
 
+### 27c. 🏪 Supplier portal (show approved data to outside organisations)
+
+* **A separate site** (`web/portal.py`, compose service `datakilnworks-portal`, port 8892): suppliers never reach the studio, and studio accounts cannot sign in to the portal. It is passkey-only: no passwords and no authenticator-app codes. An admin invites a person and sends them a one-time enrolment link. A security key needs a PIN.
+* **Audiences, datasets, apps**: an *audience* is one supplier organisation. A *dataset* is one `SELECT` with explicit columns, built **as the audience** (its grants, masks and row filters) into a separate copy; suppliers never query the source tables. Suppliers open *apps* (dashboards with pages) whose widgets read `ds.<dataset>`. **Publishing a dataset shows nothing on its own**: an app that reads it must be released (*Release to audience*), and it is visible only while all its datasets are published.
+* **Four-eyes approval**: an admin submits a dataset; a member of the approver team who did not submit it approves it with a GDPR reference. An edit returns the dataset to draft, and a changed data profile (columns, types, tags, masks, filters, settings) needs a new approval. A copy built under older rules is not served until it is rebuilt.
+* **Withdrawal is final for that dataset**: its copy is deleted at once and it cannot be edited or submitted again. Its name can be used by a **new** dataset, which needs its own approval; apps that read the name show the new dataset once it is published.
+* **Studio preview**: admins see `ds.` widgets in the studio for a chosen audience (published, up-to-date copies only, under the admin's own rights, which can differ from the supplier's). These widgets are not exported from the studio.
+* **Limits and records**: 5,000 rows per widget, a 30 s query limit, rate limits, downloads only where allowed (spreadsheet formulas escaped), an append-only audit trail, reports, and email / Slack / Teams / webhook notifications without data in them.
+* How to use it and its settings: the built-in manual (`/docs/`, *Supplier portal*). Design: `proposals/supplier-portal.md`. Do a security review before opening the portal to the internet.
+
 ### 28. 🛡️ Data Governance: Tags, Tag-Driven Column Masking & Row-Level Security
 * **Tags** on catalogs, schemas, tables and columns (`pii=email`, `sensitivity=confidential`), stored in `warehouse/.metadata/governance.db`. Tags **inherit downward** (catalog → schema → table → column, most specific wins), so new columns from schema evolution or the Auto-Loader are covered automatically. Optional allowed-value lists, an audit trail, orphan detection when a column is dropped, and a name-based **classifier** that suggests tags without reading any data.
 * **Masking policies** point at a tag, not at objects: *"mask everything tagged `pii` for everyone except admins"* protects every current and future column carrying that tag. Mask types: `redact`, `hash` (stable keyed pseudonym, joins still work), `partial`, `email`, `null`, `generalize` and validated `custom` expressions. Masks are type-aware and always cast back to the column's type; a mask that does not fit a type yields `NULL`, so a policy can never leak because it did not apply. Exemptions by role and by user, priorities, and a per-type filter.
@@ -564,8 +575,8 @@ spec:
 | `GOVERNANCE_NOTEBOOK_EXECUTION` | `sandbox` | Where notebook code runs. `sandbox`: users no masking policy applies to use the Studio's kernels, users a policy applies to use the notebook sandbox. `exempt`: only users no policy applies to may run notebooks (others can open and edit them). `all`: everyone uses the Studio's kernels (masking is then not enforced for notebook code). |
 | `SANDBOX_URL` / `SANDBOX_TOKEN` / `SANDBOX_GATEWAY_URL` | `http://notebook-sandbox:8000` / generated / `http://datakilnworks-studio:8000` | Where the studio finds the sandbox worker, its token (generated by the worker on a volume the studio mounts read-only; set `SANDBOX_TOKEN` to override), and where kernels reach the studio. |
 | `SANDBOX_TOKEN_TTL` / `SANDBOX_MAX_ROWS` / `SANDBOX_MAX_KERNELS` | `900` / `1000000` / `32` | Lifetime in seconds of the per-user token a kernel presents (renewed on every cell run), rows a sandboxed kernel may pull in one query, and concurrent sandbox kernels. |
-| `JWT_SECRET_KEY` | per-install random | Session signing key. If unset, a random key is created in `warehouse/.metadata/jwt_secret` (existing sessions are signed out once after upgrading). |
-| `COMPUTE_TOKEN` | per-install random | Shared secret (`X-Compute-Token`) the studio sends to compute workers, which reject requests without it. Stored in `warehouse/.metadata/compute_token` when unset. |
+| `JWT_SECRET_KEY` | per-install random | Session signing key. If unset, a random key is created in `DKW_SECRETS_DIR` (compose: the `dkw-secrets` volume; `warehouse/.metadata` when that is not set) (existing sessions are signed out once after upgrading). |
+| `COMPUTE_TOKEN` | per-install random | Shared secret (`X-Compute-Token`) the studio sends to compute workers, which reject requests without it. Stored in `DKW_COMPUTE_SECRETS_DIR` (compose: the `dkw-compute-secrets` volume; `warehouse/.metadata` when that is not set) when unset. |
 | `GOVERNANCE_ENFORCEMENT` | `enforce` | `enforce` applies masking and statement gating; `audit` computes and logs what would be masked but never changes or blocks a query; `off` disables the gateway. |
 | `GOVERNANCE_ALLOWED_PATHS` | empty | Extra directories (`:`-separated) non-admins may read with file functions, besides warehouse tables, volumes, exports and `/tmp/uploads`. |
 
@@ -582,7 +593,7 @@ spec:
 
 ---
 
-## 🧪 Interactive Notebook Verification (Port 8890)
+## 🧪 Interactive Notebook Verification
 
 Open [`notebooks/sample_lakehouse_pipeline.ipynb`](notebooks/sample_lakehouse_pipeline.ipynb) in the Studio Workspace:
 1. **PySpark DataFrame Transformations**: Create PySpark DataFrames, apply window functions (`dense_rank`), and view rich tables with `display()`.

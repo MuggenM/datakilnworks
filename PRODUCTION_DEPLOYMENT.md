@@ -4,6 +4,11 @@
 
 ---
 
+> **Run exactly one studio pod, and prefer the Helm chart.** The chart in [`deploy/helm/`](deploy/helm/README.md) is the maintained, CI-tested way to
+> deploy on Kubernetes; the hand-written manifests below are older examples that are not tested, so compare them with the chart before you use
+> them. The studio keeps its metadata in SQLite files on a shared volume and runs its scheduler and background loops in one process: several
+> replicas, a rolling update or an autoscaler on it can damage data and run jobs twice. Scale the compute (compute nodes, Ray workers) instead.
+
 ## **📋 Table of Contents**
 
 1. [Production-Ready Use Case Assessment](#production-ready-use-case-assessment)
@@ -63,14 +68,13 @@ Data Kiln Works is **production-ready** for:
 │                                                     │
 │  ┌──────────────────────────────────────────┐    │
 │  │  Worker Node 1                           │    │
-│  │  - Data Kiln Works (2 replicas)         │    │
+│  │  - Data Kiln Works (1 studio pod)        │    │
 │  │  - Ray Head Node                          │    │
 │  │  CPU: 8 cores, RAM: 32GB                  │    │
 │  └──────────────────────────────────────────┘    │
 │                                                     │
 │  ┌──────────────────────────────────────────┐    │
 │  │  Worker Node 2                           │    │
-│  │  - Data Kiln Works (1 replica)          │    │
 │  │  - Ray Workers (4 workers)                │    │
 │  │  CPU: 16 cores, RAM: 64GB                 │    │
 │  └──────────────────────────────────────────┘    │
@@ -104,7 +108,7 @@ Data Kiln Works is **production-ready** for:
 │  Control Plane: 1 node (4 CPU, 8GB RAM)           │
 │                                                     │
 │  Application Nodes: 2 nodes                        │
-│  ├─ Data Kiln Works (3 replicas)                 │
+│  ├─ Data Kiln Works (1 studio pod)               │
 │  ├─ Ray Head Node                                  │
 │  └─ 8 CPU, 32GB RAM each                          │
 │                                                     │
@@ -144,7 +148,7 @@ Data Kiln Works is **production-ready** for:
 
 ### **✅ Application Components**
 
-- [ ] Data Kiln Works deployed (3+ replicas for HA)
+- [ ] Data Kiln Works deployed (exactly 1 studio pod, strategy `Recreate`)
 - [ ] Ray cluster deployed (head + workers)
 - [ ] Compute workers configured
 - [ ] Health checks configured (liveness/readiness)
@@ -187,7 +191,7 @@ Data Kiln Works is **production-ready** for:
 ### **✅ Operations**
 
 - [ ] Auto-scaling policies configured
-- [ ] Rolling update strategy defined
+- [ ] Update window planned (the single studio pod restarts; no rolling update)
 - [ ] Rollback procedures documented
 - [ ] Incident response plan created
 - [ ] On-call rotation established
@@ -427,12 +431,9 @@ metadata:
   labels:
     app: datakilnworks
 spec:
-  replicas: 3  # HA with 3 replicas
+  replicas: 1  # exactly one studio pod (SQLite metadata, one scheduler)
   strategy:
-    type: RollingUpdate
-    rollingUpdate:
-      maxSurge: 1
-      maxUnavailable: 0
+    type: Recreate  # the old pod must stop before the new one starts
   selector:
     matchLabels:
       app: datakilnworks
@@ -490,7 +491,7 @@ spec:
           readOnly: true
         livenessProbe:
           httpGet:
-            path: /api/health
+            path: /healthz
             port: 8000
           initialDelaySeconds: 30
           periodSeconds: 10
@@ -498,7 +499,7 @@ spec:
           failureThreshold: 3
         readinessProbe:
           httpGet:
-            path: /api/ready
+            path: /readyz
             port: 8000
           initialDelaySeconds: 10
           periodSeconds: 5
@@ -685,54 +686,10 @@ kubectl apply -f servicemonitor.yaml
 
 ---
 
-### **Step 8: Configure Auto-Scaling (Optional)**
+### **Step 8: Scaling**
 
-**Horizontal Pod Autoscaler:**
-```yaml
-# hpa.yaml
-apiVersion: autoscaling/v2
-kind: HorizontalPodAutoscaler
-metadata:
-  name: datakilnworks-hpa
-  namespace: datakilnworks
-spec:
-  scaleTargetRef:
-    apiVersion: apps/v1
-    kind: Deployment
-    name: datakilnworks
-  minReplicas: 3
-  maxReplicas: 10
-  metrics:
-  - type: Resource
-    resource:
-      name: cpu
-      target:
-        type: Utilization
-        averageUtilization: 70
-  - type: Resource
-    resource:
-      name: memory
-      target:
-        type: Utilization
-        averageUtilization: 80
-  behavior:
-    scaleDown:
-      stabilizationWindowSeconds: 300
-      policies:
-      - type: Percent
-        value: 50
-        periodSeconds: 60
-    scaleUp:
-      stabilizationWindowSeconds: 0
-      policies:
-      - type: Percent
-        value: 100
-        periodSeconds: 30
-      - type: Pods
-        value: 2
-        periodSeconds: 30
-      selectPolicy: Max
-```
+Do not put a HorizontalPodAutoscaler on the studio: it must stay at one pod. Give that pod more CPU and memory, and scale the Ray workers
+(see [Scaling Guidelines](#scaling-guidelines)).
 
 ```bash
 kubectl apply -f hpa.yaml
@@ -1063,8 +1020,8 @@ kubectl run restore --rm -it --restart=Never \
   }
 }'
 
-# 3. Scale up application
-kubectl scale deployment datakilnworks --replicas=3 -n datakilnworks
+# 3. Start the application again (exactly one studio pod)
+kubectl scale deployment datakilnworks --replicas=1 -n datakilnworks
 ```
 
 **Recovery Time Objectives:**
@@ -1099,12 +1056,7 @@ kubectl patch deployment datakilnworks -n datakilnworks -p '
 
 ### **Horizontal Scaling (More Pods)**
 
-```bash
-# Increase replica count
-kubectl scale deployment datakilnworks --replicas=5 -n datakilnworks
-
-# Or use HPA (see Step 8)
-```
+Not for the studio, which runs as exactly one pod. Scale the Ray workers instead:
 
 ### **Ray Worker Scaling**
 

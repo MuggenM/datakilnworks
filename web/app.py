@@ -4914,8 +4914,8 @@ async def list_dashboards(request: Request):
     }
 
 @app.get("/api/dashboards/{dashboard_id}")
-async def get_dashboard(dashboard_id: str, request: Request, params: Optional[str] = None):
-    from web import dashboard_apps as da
+async def get_dashboard(dashboard_id: str, request: Request, params: Optional[str] = None, preview_audience: Optional[str] = None):
+    from web import dashboard_apps as da, portal_apps
     dashboards = load_dashboards_store()
     target = next((d for d in dashboards if d["id"] == dashboard_id), None)
     if not target:
@@ -4936,7 +4936,8 @@ async def get_dashboard(dashboard_id: str, request: Request, params: Optional[st
     conn = get_duckrun_conn()
     filter_data = get_dashboard_filter_options(conn, target["id"], principal=current_user)
     declared = target.get("parameters") or []
-    hydrated_widgets = da.hydrate_dashboard(conn, target, parsed_params, current_user)
+    previews = await da.portal_previews(target, target.get("widgets", []), parsed_params, current_user, preview_audience)
+    hydrated_widgets = da.hydrate_dashboard(conn, target, parsed_params, current_user, previews)
 
     return {
         "id": target["id"],
@@ -4949,11 +4950,13 @@ async def get_dashboard(dashboard_id: str, request: Request, params: Optional[st
         "parameter_options": da.parameter_options(conn, declared, current_user) if declared else {},
         "pages": target.get("pages", []),
         "my_access": my_access,
+        "portal_preview": portal_apps.preview_info(target, current_user, preview_audience),
         "widgets": hydrated_widgets
     }
 
 class DashboardQueryParams(BaseModel):
     parameters: Optional[Dict[str, Any]] = {}
+    preview_audience: Optional[str] = None   # which audience ds. widgets are previewed for (web/portal_apps.py)
 
 @app.post("/api/dashboards/{dashboard_id}/query")
 async def query_dashboard(dashboard_id: str, payload: DashboardQueryParams, request: Request):
@@ -4966,7 +4969,8 @@ async def query_dashboard(dashboard_id: str, payload: DashboardQueryParams, requ
     current_user = await resolve_principal(request)
     da.require_level(dashboard_id, current_user, "viewer")
     conn = get_duckrun_conn()
-    hydrated_widgets = da.hydrate_dashboard(conn, target, payload.parameters or {}, current_user)
+    previews = await da.portal_previews(target, target.get("widgets", []), payload.parameters or {}, current_user, payload.preview_audience)
+    hydrated_widgets = da.hydrate_dashboard(conn, target, payload.parameters or {}, current_user, previews)
 
     return {
         "id": target["id"],
@@ -5089,7 +5093,8 @@ async def add_widget(dashboard_id: str, payload: WidgetPayload, request: Request
 
     conn = get_duckrun_conn()
     new_widget_copy = dict(new_widget)
-    new_widget_copy["result"] = da.hydrate_widget(conn, new_widget, None, current_user, target.get("parameters") or None)
+    new_widget_copy["result"] = (await da.portal_previews(target, [new_widget], None, current_user)).get(widget_id) or \
+        da.hydrate_widget(conn, new_widget, None, current_user, target.get("parameters") or None)
     return new_widget_copy
 
 @app.delete("/api/dashboards/{dashboard_id}/widgets/{widget_id}")
@@ -5127,6 +5132,10 @@ async def export_widget(dashboard_id: str, widget_id: str, request: Request, for
     target_widget = next((w for w in target_dashboard.get("widgets", []) if w["id"] == widget_id), None)
     if not target_widget:
         raise HTTPException(status_code=404, detail="Widget not found")
+
+    from web import portal_apps
+    if portal_apps.reads_datasets(target_dashboard, target_widget.get("query") or ""):
+        raise HTTPException(status_code=400, detail="Supplier portal data (ds.) is not exported from the studio; downloads, with their rules and audit, are on the portal.")
 
     # Parse filter parameters
     filter_params = {}
@@ -6498,10 +6507,20 @@ async def cleanup_widget_exports(days: int = 7, current_user: dict = Depends(req
 
 class PreviewWidgetRequest(BaseModel):
     query: str
+    dashboard_id: Optional[str] = None       # with these, a query over ds.<dataset> is previewed like the saved widget would be
+    type: Optional[str] = "table"
+    preview_audience: Optional[str] = None
 
 @app.post("/api/dashboards/preview-widget")
 async def preview_widget(payload: PreviewWidgetRequest, request: Request):
     current_user = await resolve_principal(request)
+    if payload.dashboard_id:
+        from web import dashboard_apps as da, portal_apps
+        dash = next((d for d in load_dashboards_store() if d["id"] == payload.dashboard_id), None)
+        if dash and portal_apps.reads_datasets(dash, payload.query):
+            da.require_level(dash["id"], current_user, "viewer")
+            return await asyncio.to_thread(portal_apps.preview_widget, current_user, dash, {"title": "Preview", "type": payload.type, "query": payload.query.strip()},
+                                           None, payload.preview_audience)
     conn = get_duckrun_conn()
     exec_res = execute_widget_query(conn, payload.query.strip(), principal=current_user)
     return exec_res

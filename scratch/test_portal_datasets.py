@@ -121,6 +121,49 @@ try:
     pw = client(auth.create_user("pw1", "powerpw123", "Power", role="power_user"))
     check("a power user gets 403 on the dataset routes", pw.get("/api/portal/datasets").status_code == 403 and pw.post("/api/portal/datasets", json=good).status_code == 403)
 
+    print("upgrade of a portal.db from before names could be reused")
+    _db, _real = os.path.join(TMP, "old_portal.db"), portal_store.db_path
+    with sqlite3.connect(_db) as c:
+        c.execute("""CREATE TABLE portal_datasets (
+                id TEXT PRIMARY KEY, name TEXT NOT NULL, audience_group_id TEXT NOT NULL, source_sql TEXT NOT NULL, columns TEXT NOT NULL,
+                row_cap INTEGER NOT NULL, schedule TEXT NOT NULL, downloadable INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT 'draft',
+                submitted_by TEXT, submitted_at INTEGER, decided_by TEXT, decided_at INTEGER, gdpr_ref TEXT,
+                approved_profile TEXT, approved_hash TEXT, pending_profile TEXT, pending_hash TEXT,
+                created_by TEXT, created_at INTEGER NOT NULL, updated_at INTEGER, UNIQUE(audience_group_id, name))""")
+        c.execute("ALTER TABLE portal_datasets ADD COLUMN reminded_at INTEGER")
+        for i, st in (("ds_a", "withdrawn"), ("ds_b", "published")):
+            c.execute("INSERT INTO portal_datasets (id, name, audience_group_id, source_sql, columns, row_cap, schedule, state, gdpr_ref, approved_hash, created_at, reminded_at)"
+                      " VALUES (?, ?, 'g1', 'SELECT 1', '[\"x\"]', 10, '0 6 * * *', ?, 'G-9', 'h9', 5, 7)", (i, i, st))
+        c.row_factory = sqlite3.Row
+        before = [dict(r) for r in c.execute("SELECT * FROM portal_datasets ORDER BY id")]
+    portal_store.db_path = lambda: _db
+    try:
+        import threading
+        errs = []
+
+        def _init():
+            try:
+                portal_store.init_portal_db()
+            except Exception as e:
+                errs.append(repr(e))
+        ts = [threading.Thread(target=_init) for _ in range(6)]
+        [t.start() for t in ts]; [t.join() for t in ts]
+        portal_store.init_portal_db()
+        with sqlite3.connect(_db) as c:
+            c.row_factory = sqlite3.Row
+            after = [dict(r) for r in c.execute("SELECT * FROM portal_datasets ORDER BY id")]
+            check("every row and column survives, also when several processes upgrade at once", after == before and not errs, (errs, after))
+            ins = "INSERT INTO portal_datasets (id, name, audience_group_id, source_sql, columns, row_cap, schedule, created_at) VALUES (?, ?, 'g1', 'x', '[]', 1, 'x', 1)"
+            c.execute(ins, ("ds_c", "ds_a"))
+            check("a withdrawn name is free", True)
+            try:
+                c.execute(ins, ("ds_d", "ds_b")); dup = True
+            except sqlite3.IntegrityError:
+                dup = False
+            check("a live one is still unique, by the database itself", not dup)
+    finally:
+        portal_store.db_path = _real
+
     print("portal_grants_guarded")
     check("a schema grant on another audience's schema is refused",
           refused(lambda: groups.grant("schema", "portal.supplier_acme", f"group:{beta['id']}", "SELECT", "admin")))

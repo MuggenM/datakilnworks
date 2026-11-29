@@ -75,6 +75,8 @@ By pairing **DuckDB's vectorized columnar engine** and **Ray's distributed actor
 
 **Domain Verdict:** **Databricks & DataKilnWorks** provide open-format Unity Catalog parity without proprietary lock-in. DataKilnWorks delivers superior visual volume browsing and lineage exploration for local and enterprise private clouds.
 
+*Not scored above:* DataKilnWorks also has a **supplier portal**: a separate, passkey-only site where outside organisations open released apps over governed copies, each approved by a second person with a GDPR reference. It is not a row in the table because the comparable Databricks and Snowflake features have not been assessed.
+
 ---
 
 ### **Domain 2: SQL Analytics & Query Engine Performance**
@@ -252,7 +254,7 @@ By pairing **DuckDB's vectorized columnar engine** and **Ray's distributed actor
 | **LDAP / Active Directory Sync** | ✅ SCIM / Enterprise only | ✅ SCIM / Enterprise only | ✅ **Real bind-as-user auth, group-to-role mapping, auto-provisioning, and a sync that deactivates accounts removed from the directory (all tiers)** | 🏆 **Data Kiln Works** |
 | **SCIM 2.0 Provisioning** | ✅ Users, groups (Entra, Okta) | ✅ Users, roles (Entra, Okta) | ✅ **`/scim/v2` Users and Groups with PATCH and filters, hashed bearer tokens, role mapping capped by a maximum role, isolation from local accounts, audit** (no bulk, no sort, no ETag) | 🤝 **Parity** |
 | **Multi-User Workspace Isolation**| ✅ Personal folders | ⚠️ Worksheets list | ✅ **Personal home directories (`Users/<username>/`) with 403 enforcement** | 🏆 **Databricks / Data Kiln** |
-| **Role-Based Access Control (RBAC)**| ✅ Full RBAC | ✅ Hierarchical RBAC | ✅ **Admin, Power User, User roles with UI & API enforcement** | ✅ Tie |
+| **Role-Based Access Control (RBAC)**| ✅ Full RBAC | ✅ Hierarchical RBAC | ✅ **Admin, Power User, User and Release Approver roles, plus External (supplier portal only), with UI & API enforcement** | ✅ Tie |
 | **Groups (local + directory)** | ✅ Groups, SCIM-synced | ✅ Roles / SCIM groups | ✅ **IAM groups of local, LDAP and OIDC users; access granted to groups (catalogs, tables, schemas, dashboards, saved queries, pipelines, policy exemptions); membership synced from an LDAP group or OIDC claim, manual members preserved** | 🤝 **Parity** (SCIM 2.0 provisioning for Entra ID / Okta; LDAP/OIDC/SAML membership refreshes at sign-in) |
 | **Table / Schema-Level Grants** | ✅ `GRANT SELECT` on tables, schemas, catalogs | ✅ `GRANT` on tables, schemas, databases | ✅ **Select / Modify on a table or schema for users and groups, additive to catalog ACLs; column-level `SELECT` grants (built on masking policies); `WITH GRANT OPTION` / `GRANT OPTION FOR` on tables and schemas; managed in the UI or with SQL `GRANT` / `REVOKE` / `SHOW GRANTS` (incl. `FUTURE TABLES IN SCHEMA`); fail-closed SQL verification** | ⚠️ **Databricks / Snowflake** (no column-level MODIFY grants, no `WITH GRANT OPTION` on a catalog or grants on all tables of one; the default `warehouse` catalog stays open to all users) |
 | **Network Policies / IP Allowlists**| ⚠️ Workspace/account-level IP access lists only, no per-user policy | ✅ Account-wide or per-user `NETWORK_POLICY` (no per-role) | ✅ **Per-deployment CIDR allowlist (IPv4/IPv6) as middleware (monitor mode, trusted-proxy setting, lock-out guard), plus per-user AND per-role network policies on top (independent of the deployment-wide mode; a user's own policy wins over their role's)** | 🏆 **Data Kiln Works / Snowflake** |

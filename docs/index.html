@@ -47,7 +47,7 @@
 
     <!-- Right Header Actions -->
     <div class="header-actions">
-      <a href="#tutorial-quickstart" class="action-btn">
+      <a href="#hands-on-tutorial" class="action-btn">
         <i class="ph ph-play-circle"></i>
         <span>Quickstart</span>
       </a>
@@ -167,6 +167,10 @@
           <i class="ph ph-sparkle"></i>
           <span>Genie Space (Text-to-SQL)</span>
           <span class="sidebar-badge">AI</span>
+        </a>
+        <a href="#supplier-portal" class="sidebar-nav-item">
+          <i class="ph ph-storefront"></i>
+          <span>Supplier Portal</span>
         </a>
         <a href="#sql-warehouses-compute" class="sidebar-nav-item">
           <i class="ph ph-hard-drives"></i>
@@ -783,7 +787,8 @@ SELECT name, region FROM warehouse.hr.employees;
         <ul>
           <li>An app contains no code. Values are checked against their type before they reach SQL, and text blocks are escaped.</li>
           <li>Every query runs with the <strong>viewer's</strong> permissions, so masks, row filters and catalog access apply to them, not the author.</li>
-          <li>Viewers can export each widget (CSV, Excel, Parquet, JSON) with the current parameter values. Only editors see the editing tools.</li>
+          <li>Viewers can export each widget (CSV, Excel, Parquet, JSON) with the current parameter values, except widgets over supplier portal data. Only editors see the editing tools.</li>
+          <li>An app can also be released to outside suppliers: see <a href="#supplier-portal">Supplier portal</a>.</li>
         </ul>
         <h4 id="html-apps">Uploaded HTML apps</h4>
         <p>
@@ -880,6 +885,57 @@ SELECT name, region FROM warehouse.hr.employees;
           <li><strong>Tables in an S3 mount:</strong> can be shared like local ones. The recipient gets presigned links straight to the mount's S3 endpoint, so the files never pass through this server. Unlike this server's own file links, a presigned link is not checked again once issued: revoking a recipient stops new links, not ones already handed out (the same as a cloud Delta Sharing server). Snapshot reads and time travel work; the change feed does not.</li>
           <li><strong>Not implemented:</strong> <code>startingVersion</code> inside a table query (use <code>/changes</code>), historical metadata inside a change range (the current metadata is sent), the change feed of a table in an S3 mount, and tables with deletion vectors or column mapping. The Delta format has been checked against the specification and the Rust kernel of the <code>delta-sharing</code> client parses it, but a full read of it has not been verified: the Rust kernel of the Python client only fetches files on S3, Azure or GCS hosts (also over https), so it cannot read files served by this server; use the default Parquet format with that client.</li>
         </ul>
+
+        <h3 id="supplier-portal">Supplier portal (show approved data to outside organisations)</h3>
+        <p>The <strong>supplier portal</strong> is a separate site (default <code>http://localhost:8892</code>) where people of an outside organisation see the data that was approved for them, and nothing else. Suppliers cannot sign in to the studio and studio accounts cannot sign in to the portal. Administrators prepare everything under <em>Supplier portal</em>; the approver team decides under <em>Releases</em>.</p>
+        <h4 id="supplier-portal-steps">Putting the first dataset on the portal</h4>
+        <ol>
+          <li><strong>Approver team:</strong> create a group in <em>Users &amp; IAM</em>, add the people who decide on releases (the role <em>release approver</em> sees only the <em>Releases</em> page) and choose it under <em>Approver team</em>.</li>
+          <li><strong>Audience:</strong> create one audience per supplier organisation. Give it <em>SELECT</em> on each source table (or its schema), in the <em>Access</em> tab of the table.</li>
+          <li><strong>People:</strong> <em>Invite</em> a person and send them the enrolment link, which is shown once. They open it on their own device and create a passkey. <em>New enrolment link</em> replaces a lost one.</li>
+          <li><strong>Dataset:</strong> write one <code>SELECT</code> that lists its columns explicitly (no <code>*</code>) and choose the refresh schedule, the row cap and whether it may be downloaded. Choose <em>Submit for review</em>.</li>
+          <li><strong>Approval:</strong> a member of the approver team <strong>other than the person who submitted it</strong> checks the data profile and approves it with a GDPR reference. The first successful build makes it <em>published</em>.</li>
+          <li><strong>App:</strong> under <em>Apps</em> create an app and add widgets that read <code>ds.&lt;dataset&gt;</code>, for example <code>SELECT region, total FROM ds.sales ORDER BY region</code>. The portal shows KPI, table, bar, line and text widgets only, and refuses any other table name (also <code>portal.&lt;audience&gt;.&lt;dataset&gt;</code>). A choice parameter needs a fixed list of options.</li>
+          <li><strong>Release:</strong> choose <em>Release to audience</em> (the storefront icon on the app's card, or the <em>Apps</em> table of the <em>Supplier portal</em> page). That table says whether suppliers see the app and, if not, what it waits for. Taking an audience off hides the app from it at once.</li>
+        </ol>
+        <p>Publishing a dataset alone shows a supplier nothing: an app that reads it has to be released, and it is visible only while <strong>all</strong> its datasets are published.</p>
+        <h4 id="supplier-portal-preview">Previewing in the studio</h4>
+        <ul>
+          <li>An app with <code>ds.</code> widgets has a bar <em>Supplier portal preview for</em> in which an administrator picks the audience. <em>Test &amp; Infer Columns</em> works on such queries too.</li>
+          <li>The preview shows only published, up-to-date copies, with the portal's checks, row limit and time limit; otherwise the widget says why there is nothing to show.</li>
+          <li>It runs under <strong>your own</strong> access rights. Masks or row filters that treat you differently can make a supplier's view differ, so check the result with a supplier account as well.</li>
+          <li>These widgets cannot be exported from the studio: downloads, with their rules and audit, are on the portal. In a warehouse that has a schema named <code>ds</code>, apps that are not released keep reading that schema and have no preview.</li>
+        </ul>
+        <h4 id="supplier-portal-changes">Changes and withdrawal</h4>
+        <ul>
+          <li><strong>Editing</strong> a dataset returns it to draft, so every app that reads it is hidden until it is approved and published again. In an app that is already released, use a new dataset only once it is published.</li>
+          <li>A rebuild whose <strong>data profile</strong> changed (columns, types, tags, masks, row filters, settings) publishes nothing and asks for approval again. When a policy, a grant or a group attribute changes, the copy is not served ("being updated") until it is rebuilt.</li>
+          <li><strong>Withdraw</strong> deletes the portal's copy at once (the source table is not touched) and is <strong>final for that dataset</strong>: it cannot be edited or submitted again, and stays in the list and the audit trail. To bring the data back, create a <strong>new</strong> dataset, with the same name if you like, and have it approved. Released apps that read that name show the new dataset once it is published. A build that was already running when its dataset was withdrawn or edited writes nothing.</li>
+          <li><strong>Deleting an audience</strong> ends that organisation's access: its copies are deleted and its accounts deactivated. An app that was also released to other audiences stops loading its data for them until you open its <em>Release to audience</em> dialog and save it.</li>
+        </ul>
+        <h4 id="supplier-portal-signin">Sign-in and accounts</h4>
+        <ul>
+          <li>The portal is <strong>passkey-only</strong>: a phone, a computer or a security key. There is no password and no authenticator-app code. The passkey has to verify the person, so a <strong>security key needs a FIDO2 PIN</strong>; without one, creating the passkey fails with "could not be verified".</li>
+          <li>A passkey belongs to the portal's host name. Set the address before you invite people: after a change of host name they need a new enrolment link.</li>
+          <li>A supplier session ends after 30 minutes without activity. An account expires 12 months after the invitation, and an administrator can renew it.</li>
+        </ul>
+        <h4 id="supplier-portal-settings">Settings</h4>
+        <div class="table-wrapper">
+          <table>
+            <thead><tr><th>Setting</th><th>Default</th><th>Purpose</th></tr></thead>
+            <tbody>
+              <tr><td><code>PORTAL</code></td><td><code>on</code></td><td><code>off</code>: the portal answers 503 to everything.</td></tr>
+              <tr><td><code>PORTAL_PORT</code></td><td><code>8892</code></td><td>The port Compose publishes the portal on.</td></tr>
+              <tr><td><code>PORTAL_PUBLIC_URL</code>, <code>PORTAL_RP_ID</code></td><td><code>http://localhost:8892</code>, <code>localhost</code></td><td>The portal's public address (also in the enrolment links the studio makes) and its host name, which passkeys belong to. Anything but localhost needs https.</td></tr>
+              <tr><td><code>STUDIO_PUBLIC_URL</code></td><td><code>http://localhost:8891</code></td><td>The studio's address in the review links of notifications.</td></tr>
+              <tr><td><code>PORTAL_HOST</code></td><td><code>portal.localhost</code></td><td>The portal's host name in the optional Traefik proxy (see <code>deploy/traefik/README.md</code>).</td></tr>
+              <tr><td><code>PORTAL_COOKIE_SECURE</code></td><td><code>auto</code></td><td>Like <code>COOKIE_SECURE</code>, for the portal's cookie.</td></tr>
+              <tr><td><code>PORTAL_IDLE_MINUTES</code>, <code>PORTAL_QUERY_TIMEOUT</code>, <code>PORTAL_QUERIES_PER_MINUTE</code>, <code>PORTAL_EXPORTS_PER_HOUR</code></td><td><code>30</code>, <code>30</code> s, <code>60</code>, <code>20</code></td><td>Session idle time, query time limit, and queries and downloads per user. Read by the portal (the query time limit by the studio's preview too). The Compose file does not pass these on: a line in <code>.env</code> has no effect, add them to the service's <code>environment</code> in a <code>docker-compose.override.yml</code>.</td></tr>
+              <tr><td><code>PORTAL_ACCOUNT_MONTHS</code>, <code>PORTAL_REMINDER_DAYS</code></td><td><code>12</code>, <code>3</code></td><td>How long an account lives, and after how many days a waiting release is reminded of. Read by the studio; set them on <code>datakilnworks-studio</code> in the same way.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>On Kubernetes the portal is off by default (<code>portal.enabled</code>, see <code>deploy/helm/README.md</code>). Keep it on an internal network until you have done a security review for opening it to the internet. Never expose the studio along with it.</p>
 
         <h3 id="sql-warehouses-compute">SQL Warehouses (Dynamic Compute Sizing)</h3>
         <p>
@@ -1401,83 +1457,11 @@ docker compose ps</code></pre>
 
         <h3 id="kubernetes-deployment">Enterprise Kubernetes Deployment (k3s / k8s / KubeRay)</h3>
         <p>
-          For high availability and multi-node clusters, deploy DataKilnWorks to Kubernetes using native manifests:
+          Use the Helm chart in <code>deploy/helm/datakilnworks</code>; its values and limits are described in <code>deploy/helm/README.md</code>. The same initialisation step as in Compose runs as the init container, and the probes use <code>/healthz</code> and <code>/readyz</code>, which need no sign-in (every <code>/api</code> path does).
         </p>
-
-        <div class="code-container">
-          <div class="code-header">
-            <div class="code-title">
-              <i class="ph ph-file-code"></i>
-              <span>k8s-datakilnworks-deployment.yaml</span>
-            </div>
-            <span class="code-lang-tag">YAML</span>
-            <button class="copy-btn"><i class="ph ph-copy"></i> Copy</button>
-          </div>
-          <pre><code class="language-yaml">apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: datakilnworks-studio
-  namespace: lakehouse
-  labels:
-    app: datakilnworks-studio
-spec:
-  replicas: 3
-  selector:
-    matchLabels:
-      app: datakilnworks-studio
-  template:
-    metadata:
-      labels:
-        app: datakilnworks-studio
-    spec:
-      containers:
-      - name: studio
-        image: datakilnworks/studio:2.4.0
-        command: ["python", "-m", "uvicorn", "web.app:app", "--host", "0.0.0.0", "--port", "8000"]
-        ports:
-        - containerPort: 8000
-          name: http
-        resources:
-          requests:
-            cpu: "2000m"
-            memory: "4Gi"
-          limits:
-            cpu: "8000m"
-            memory: "16Gi"
-        livenessProbe:
-          httpGet:
-            path: /api/status
-            port: 8000
-          initialDelaySeconds: 15
-          periodSeconds: 10
-        readinessProbe:
-          httpGet:
-            path: /api/status
-            port: 8000
-          initialDelaySeconds: 5
-          periodSeconds: 5
-        volumeMounts:
-        - name: lakehouse-storage
-          mountPath: /workspace/warehouse
-      volumes:
-      - name: lakehouse-storage
-        persistentVolumeClaim:
-          claimName: lakehouse-shared-pvc
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: datakilnworks-service
-  namespace: lakehouse
-spec:
-  type: ClusterIP
-  ports:
-  - port: 80
-    targetPort: 8000
-    name: http
-  selector:
-    app: datakilnworks-studio</code></pre>
-        </div>
+        <p>
+          <strong>The studio runs as exactly one pod</strong> (<code>replicas: 1</code>, strategy <code>Recreate</code>). Its metadata is in SQLite files on the shared volume, and the scheduler, the stream runners and the sign-in throttle belong to one process. Do not scale it out or put an autoscaler on it, and expect a short interruption during an update. Give the studio pod more CPU and memory, or add compute capacity (compute nodes, Ray workers), instead.
+        </p>
 
         <h3 id="hands-on-tutorial">Hands-on Tutorial: End-to-End Lakehouse Pipeline</h3>
         <p>
@@ -1903,6 +1887,7 @@ with mlflow.start_run(run_name="fare_tip_estimator"):
         <li class="toc-item"><a href="#lakeview-dashboards" class="toc-link" style="padding-left: 1rem;">Dashboards & Exports</a></li>
         <li class="toc-item"><a href="#genie-spaces-ai" class="toc-link" style="padding-left: 1rem;">Genie Space (AI)</a></li>
         <li class="toc-item"><a href="#delta-sharing" class="toc-link" style="padding-left: 1rem;">Delta Sharing</a></li>
+        <li class="toc-item"><a href="#supplier-portal" class="toc-link" style="padding-left: 1rem;">Supplier Portal</a></li>
         <li class="toc-item"><a href="#sql-warehouses-compute" class="toc-link" style="padding-left: 1rem;">SQL Warehouses</a></li>
         <li class="toc-item"><a href="#data-ingestion-wizard" class="toc-link">Data Engineering</a></li>
         <li class="toc-item"><a href="#dbt-core-transformations" class="toc-link" style="padding-left: 1rem;">dbt Transformations</a></li>
