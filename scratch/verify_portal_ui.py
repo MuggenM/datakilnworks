@@ -179,9 +179,17 @@ print(d['id'])
             ap.evaluate("(n) => { const d = Alpine.$data(document.querySelector('[x-data]')); return d.selectGroup(d.groupsList.find(g => g.name === n)); }", name)
             ap.wait_for_function("(n) => document.querySelector('[data-testid=group-name]')?.value === n", arg=name, timeout=8000)
         pick("supplier_acme")
+        try:
+            ap.wait_for_selector("[data-testid=group-audience-note]", state="visible", timeout=8000)
+        except Exception:
+            pass
         check("an audience has no Delete group button in IAM, but a pointer to the Supplier portal page",
               not ap.locator("[data-testid=group-delete]").is_visible() and ap.locator("[data-testid=group-audience-note]").is_visible())
         pick("release approvers")
+        try:
+            ap.wait_for_selector("[data-testid=group-delete]", state="visible", timeout=8000)      # Alpine hides at once but shows in a later task
+        except Exception:
+            pass
         check("an ordinary group keeps the button", ap.locator("[data-testid=group-delete]").is_visible() and not ap.locator("[data-testid=group-audience-note]").is_visible())
         ap.evaluate("() => { Alpine.$data(document.querySelector('[x-data]')).showIamModal = false; }")
 
