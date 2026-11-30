@@ -8,7 +8,7 @@ reason it does not need to. `file.py::*` covers every function in a file.
 
 | Site | Status | Why it does not read governed data |
 | :--- | :--- | :--- |
-| alerts.py::* | sqlite | SQLite alert store; the alert query itself runs in `execute_alert_check`, which is governed as the alert's owner |
+| alerts.py::* | sqlite | SQLite alert store; the alert query itself runs in `execute_alert_check`, which checks the owner's catalog access (enforce_sql_permissions) and is governed as the alert's owner |
 | apps.py::_conn | sqlite | The `apps` metadata table (auth.db, SQLite): id/name/owner/visibility only, no warehouse data |
 | apps.py::create_app | sqlite | Writes the `apps` metadata row; the zip's files go straight to disk, never through DuckDB |
 | apps.py::get_app | sqlite | Reads the `apps` metadata row |

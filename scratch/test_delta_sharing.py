@@ -371,4 +371,7 @@ else:
 os.environ["DELTA_SHARING"] = "off"
 check("DELTA_SHARING=off switches the protocol off", anon.get("/delta-sharing/shares", headers=H).status_code == 404)
 srv.should_exit = True; shutil.rmtree(TMP, ignore_errors=True)
-print("FAILED: " + ", ".join(FAIL) if FAIL else "ALL PASS"); sys.exit(1 if FAIL else 0)
+print("FAILED: " + ", ".join(FAIL) if FAIL else "ALL PASS"); sys.stdout.flush()
+# The studio still runs in its daemon thread: a normal exit tears the interpreter down under its background loops, which can abort the
+# process (exit 134, CI run 46501296650) after every check passed.
+os._exit(1 if FAIL else 0)

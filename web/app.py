@@ -6546,22 +6546,7 @@ class SavedQueryUpdateRequest(BaseModel):
     schema_name: Optional[str] = None
     tags: Optional[List[str]] = None
 
-def _saved_query_access(q: Dict[str, Any], user: Dict[str, Any]) -> Optional[str]:
-    """owner | edit | view | None for a user on a saved query. Sharing (web/groups.py) can grant VIEW or EDIT to users and groups; only the
-    owner or an admin changes who it is shared with or deletes it. Starter/default queries are visible to everyone and editable by admins."""
-    from web.groups import permission_of
-    from web.saved_queries import get_default_saved_queries
-    if user.get("role") == "admin":
-        return "owner"
-    name = user.get("username", "")
-    if name and name in (q.get("owner"), q.get("created_by")):
-        return "owner"
-    granted = permission_of(user, "saved_query", q.get("id", ""))
-    if granted == "EDIT":
-        return "edit"
-    if granted == "VIEW" or q.get("is_starter") or q.get("id") in {d["id"] for d in get_default_saved_queries()}:
-        return "view"
-    return None
+from web.saved_queries import access_level as _saved_query_access      # owner | edit | view | None
 
 
 @app.get("/api/queries")
@@ -7909,7 +7894,6 @@ class AlertCreatePayload(BaseModel):
     is_enabled: Optional[bool] = True
     is_muted: Optional[bool] = False
     is_shared: Optional[bool] = True
-    user: Optional[str] = "admin"
 
 
 class AlertUpdatePayload(BaseModel):
@@ -7925,31 +7909,54 @@ class AlertUpdatePayload(BaseModel):
     is_enabled: Optional[bool] = None
     is_muted: Optional[bool] = None
     is_shared: Optional[bool] = None
-    user: Optional[str] = "admin"
 
+
+def _alert_for(alert_id: str, user: Dict[str, Any], manage: bool = False) -> Dict[str, Any]:
+    """The stored alert, if this user may see it (404 otherwise, like an unknown one) and, with `manage`, change or run it (403)."""
+    from web import alerts
+    alert = alerts.get_alert(alert_id)
+    level = alerts.access_level(alert, user) if alert else None
+    if not level:
+        raise HTTPException(status_code=404, detail="Alert not found")
+    if manage and level != "manage":
+        raise HTTPException(status_code=403, detail="Only the owner of this alert or an administrator can do this.")
+    return alert
+
+
+def _record_recent_alert(alert: Dict[str, Any], user: Dict[str, Any]) -> None:
+    from web.recents import record_recent
+    try:
+        record_recent(
+            item_type="alert",
+            item_id=alert["id"],
+            title=alert.get("name", "SQL Alert"),
+            subtitle=f"{alert.get('target_column', '')} {alert.get('operator', '')} {alert.get('threshold_value', '')}",
+            metadata={"state": alert.get("state"), "schedule": alert.get("schedule_interval")},
+            user_id=user["username"]
+        )
+    except Exception:
+        pass
+
+
+# Who is asking is always the session (resolve_principal), never a name in the request: a check runs with its owner's rights.
 
 @app.get("/api/alerts/summary")
-async def get_alerts_summary_endpoint(request: Request, user: Optional[str] = "admin"):
+async def get_alerts_summary_endpoint(request: Request):
     from web.alerts import get_alerts_summary
-    user_id = request.headers.get("X-User") or user or "admin"
+    user = await resolve_principal(request)
     try:
-        return get_alerts_summary(user_id=user_id)
+        return get_alerts_summary(user)
     except Exception as e:
         logger.error(f"Failed to get alerts summary: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 
 @app.get("/api/alerts")
-async def get_alerts_endpoint(
-    request: Request,
-    state: Optional[str] = None,
-    search: Optional[str] = None,
-    user: Optional[str] = "admin"
-):
+async def get_alerts_endpoint(request: Request, state: Optional[str] = None, search: Optional[str] = None):
     from web.alerts import get_alerts
-    user_id = request.headers.get("X-User") or user or "admin"
+    user = await resolve_principal(request)
     try:
-        return get_alerts(user_id=user_id, state_filter=state, search=search)
+        return get_alerts(user, state_filter=state, search=search)
     except Exception as e:
         logger.error(f"Failed to get alerts: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -7957,112 +7964,95 @@ async def get_alerts_endpoint(
 
 @app.post("/api/alerts")
 async def create_alert_endpoint(payload: AlertCreatePayload, request: Request):
-    from web.alerts import create_alert
-    from web.recents import record_recent
-    user_id = request.headers.get("X-User") or payload.user or "admin"
+    from web.alerts import create_alert, public_view
+    user = await resolve_principal(request)
     try:
-        alert = create_alert(payload.dict(), user_id=user_id)
-        try:
-            record_recent(
-                item_type="alert",
-                item_id=alert["id"],
-                title=alert.get("name", "SQL Alert"),
-                subtitle=f"{alert.get('target_column', '')} {alert.get('operator', '')} {alert.get('threshold_value', '')}",
-                metadata={"state": alert.get("state"), "schedule": alert.get("schedule_interval")},
-                user_id=user_id
-            )
-        except Exception:
-            pass
-        return alert
+        alert = create_alert(payload.dict(), user)
     except Exception as e:
         logger.error(f"Failed to create alert: {e}")
         raise HTTPException(status_code=400, detail=str(e))
+    _record_recent_alert(alert, user)
+    return public_view(alert, user)
 
 
 @app.get("/api/alerts/{alert_id}")
-async def get_alert_endpoint(alert_id: str, request: Request, user: Optional[str] = "admin"):
-    from web.alerts import get_alert
-    from web.recents import record_recent
-    user_id = request.headers.get("X-User") or user or "admin"
-    alert = get_alert(alert_id)
-    if not alert:
-        raise HTTPException(status_code=404, detail="Alert not found")
-    try:
-        record_recent(
-            item_type="alert",
-            item_id=alert_id,
-            title=alert.get("name", "SQL Alert"),
-            subtitle=f"{alert.get('target_column', '')} {alert.get('operator', '')} {alert.get('threshold_value', '')}",
-            metadata={"state": alert.get("state"), "schedule": alert.get("schedule_interval")},
-            user_id=user_id
-        )
-    except Exception:
-        pass
-    return alert
+async def get_alert_endpoint(alert_id: str, request: Request):
+    from web.alerts import public_view
+    user = await resolve_principal(request)
+    alert = _alert_for(alert_id, user)
+    _record_recent_alert(alert, user)
+    return public_view(alert, user)
 
 
 @app.put("/api/alerts/{alert_id}")
 async def update_alert_endpoint(alert_id: str, payload: AlertUpdatePayload, request: Request):
-    from web.alerts import update_alert
-    user_id = request.headers.get("X-User") or payload.user or "admin"
-    data = payload.dict(exclude_unset=True)
-    alert = update_alert(alert_id, data, user_id=user_id)
+    from web.alerts import AlertError, public_view, update_alert
+    user = await resolve_principal(request)
+    _alert_for(alert_id, user, manage=True)
+    try:
+        alert = update_alert(alert_id, payload.dict(exclude_unset=True), user)
+    except AlertError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     if not alert:
         raise HTTPException(status_code=404, detail="Alert not found")
-    return alert
+    return public_view(alert, user)
 
 
 @app.delete("/api/alerts/{alert_id}")
-async def delete_alert_endpoint(alert_id: str, request: Request, user: Optional[str] = "admin"):
+async def delete_alert_endpoint(alert_id: str, request: Request):
     from web.alerts import delete_alert
     from web.recents import delete_recent
-    user_id = request.headers.get("X-User") or user or "admin"
-    success = delete_alert(alert_id, user_id=user_id)
-    if not success:
+    user = await resolve_principal(request)
+    _alert_for(alert_id, user, manage=True)
+    if not delete_alert(alert_id):
         raise HTTPException(status_code=404, detail="Alert not found or already deleted")
     try:
-        delete_recent("alert", alert_id, user_id=user_id)
+        delete_recent("alert", alert_id, user_id=user["username"])
     except Exception:
         pass
     return {"success": True, "alert_id": alert_id}
 
 
 @app.post("/api/alerts/{alert_id}/run")
-async def run_alert_check_endpoint(alert_id: str, request: Request, user: Optional[str] = "admin"):
+async def run_alert_check_endpoint(alert_id: str, request: Request):
     from web.alerts import execute_alert_check
-    user_id = request.headers.get("X-User") or user or "admin"
+    user = await resolve_principal(request)
+    _alert_for(alert_id, user, manage=True)
     try:
-        result = execute_alert_check(alert_id, triggered_by="manual", user_id=user_id)
-        return result
+        return execute_alert_check(alert_id, triggered_by="manual", user_id=user["username"])
     except Exception as e:
         logger.error(f"Failed to run alert check for {alert_id}: {e}")
         raise HTTPException(status_code=400, detail=str(e))
 
 
 @app.post("/api/alerts/{alert_id}/mute")
-async def toggle_mute_alert_endpoint(alert_id: str, request: Request, user: Optional[str] = "admin"):
-    from web.alerts import toggle_mute_alert
-    user_id = request.headers.get("X-User") or user or "admin"
-    alert = toggle_mute_alert(alert_id, user_id=user_id)
+async def toggle_mute_alert_endpoint(alert_id: str, request: Request):
+    from web.alerts import public_view, toggle_mute_alert
+    user = await resolve_principal(request)
+    _alert_for(alert_id, user, manage=True)
+    alert = toggle_mute_alert(alert_id)
     if not alert:
         raise HTTPException(status_code=404, detail="Alert not found")
-    return alert
+    return public_view(alert, user)
 
 
 @app.post("/api/alerts/{alert_id}/toggle")
-async def toggle_enable_alert_endpoint(alert_id: str, request: Request, user: Optional[str] = "admin"):
-    from web.alerts import toggle_enable_alert
-    user_id = request.headers.get("X-User") or user or "admin"
-    alert = toggle_enable_alert(alert_id, user_id=user_id)
+async def toggle_enable_alert_endpoint(alert_id: str, request: Request):
+    from web.alerts import public_view, toggle_enable_alert
+    user = await resolve_principal(request)
+    _alert_for(alert_id, user, manage=True)
+    alert = toggle_enable_alert(alert_id)
     if not alert:
         raise HTTPException(status_code=404, detail="Alert not found")
-    return alert
+    return public_view(alert, user)
 
 
 @app.get("/api/alerts/{alert_id}/history")
-async def get_alert_history_endpoint(alert_id: str, limit: int = 50):
-    from web.alerts import get_alert_evaluations
-    return get_alert_evaluations(alert_id, limit=limit)
+async def get_alert_history_endpoint(alert_id: str, request: Request, limit: int = 50):
+    from web import alerts
+    user = await resolve_principal(request)
+    alert = _alert_for(alert_id, user)
+    return alerts.public_evaluations(alerts.get_alert_evaluations(alert_id, limit=limit), alerts.access_level(alert, user) == "manage")
 
 
 # =========================================================================

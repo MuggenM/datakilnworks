@@ -2,6 +2,10 @@
  "_comment": "tests run inside the built image (ci/run_test.sh); ui = scratch/verify_<name>.py (Playwright, starts its own throwaway containers). \"services\" = profiles of ci/services the test runs against (ci/run_test.sh CI_SERVICES). Keep out: tests that need a running studio. \"host\": true = runs on the runner itself with /usr/bin/python3 (it starts its own containers), not in the image.",
  "tests": [
   {
+   "name": "alert_access",
+   "extras": ""
+  },
+  {
    "name": "autoloader",
    "extras": ""
   },
@@ -367,6 +371,9 @@
   },
   {
    "name": "portal_ui"
+  },
+  {
+   "name": "alert_access_ui"
   },
   {
    "name": "csp_ui"
