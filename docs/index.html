@@ -729,6 +729,92 @@ SELECT name, region FROM warehouse.hr.employees;
           <li>Interactive <code>EXPLAIN</code> and <code>EXPLAIN ANALYZE</code> query plan visualizer.</li>
         </ul>
 
+        <h3 id="saved-queries">Saved Queries</h3>
+        <p><em>Saved Queries</em> (<em>Queries</em> in the studio menu) is a library of named SQL queries with a description, tags and a warehouse. You can search it by name, description, SQL or tag, and filter it by tag. A new installation starts with sample queries; some of them need demo tables that your warehouse may not have.</p>
+        <h4 id="saved-queries-use">Saving and running</h4>
+        <ul>
+          <li><strong>From the SQL editor:</strong> <em>Save</em> (<kbd>Ctrl+S</kbd>, or <kbd>Cmd+S</kbd> on a Mac) updates the saved query you opened. If none is open, it asks for a name and saves a new one. <em>Save As...</em> always makes a new one.</li>
+          <li><strong>From the library:</strong> choose <em>New Query</em>. In the list, <em>Run</em> opens a query in the SQL editor and runs it, and <em>Open in SQL Editor</em> only opens it. Both select the query's warehouse. You can also edit, duplicate or delete a query here. Click its name to see its details and SQL.</li>
+          <li><strong>Copies are yours:</strong> you own a query you duplicate, and the original's sharing is not copied.</li>
+          <li><strong>Run count:</strong> it counts each time the query is started from the SQL editor, including runs that fail. Alerts that use the query are not counted.</li>
+        </ul>
+        <h4 id="saved-queries-sharing">Who can see and change a query</h4>
+        <p>A query you save is private to you and administrators until you share it. Open its details and choose <em>Share</em> to give access to users or groups.</p>
+        <div class="table-wrapper">
+          <table>
+            <thead><tr><th>Access</th><th>See, run and duplicate</th><th>Change</th><th>Share and delete</th></tr></thead>
+            <tbody>
+              <tr><td>Owner or administrator</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
+              <tr><td>Shared with <em>Edit</em></td><td>Yes</td><td>Yes</td><td>No</td></tr>
+              <tr><td>Shared with <em>View</em></td><td>Yes</td><td>No</td><td>No</td></tr>
+              <tr><td>Sample query (every user)</td><td>Yes</td><td>No</td><td>No</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>Sharing a query <strong>does not share its data</strong>. In the SQL editor it runs with the rights of the person who runs it, including masks and row filters. The buttons for changing and deleting are shown to everyone, but the server refuses them without the right access. To change a query you can only view, duplicate it or use <em>Save As...</em>.</p>
+
+        <h3 id="alerts-webhooks">Alerts &amp; Notifications</h3>
+        <p>An <strong>alert</strong> runs a query on a schedule and compares one value from the result with a threshold. Alerts and <strong>notification channels</strong> (email, Slack and webhooks) are separate features.</p>
+        <div class="callout important">
+          <div class="callout-icon"><i class="ph ph-warning"></i></div>
+          <div class="callout-body">
+            <div class="callout-title">Alerts appear only in the studio</div>
+            <p>An alert <strong>does not send</strong> email, Slack or webhook messages. <em>Notify on state change only</em> is saved but has no effect. For a message when something goes wrong, use a job with notifications (see below).</p>
+          </div>
+        </div>
+        <h4 id="alerts-create">Creating an alert</h4>
+        <ol>
+          <li>Open <em>Alerts</em> and choose <em>Create Alert</em>.</li>
+          <li>Enter a query or choose a saved one. An alert on a saved query always uses its current SQL, so changing that query also changes the alert. If the saved query is deleted, checks stop working and the alert keeps its last status. Choose another query for it.</li>
+          <li>Choose the <strong>target column</strong>, the operator and the threshold. For example: <code>SELECT count(*) AS late FROM warehouse.dbo.orders WHERE status = 'late'</code>, column <code>late</code>, operator <code>&gt;</code>, threshold <code>0</code>.</li>
+          <li>Choose how often it is checked, from every minute to once a day. The studio looks for due alerts every 15 seconds. The first check starts as soon as you create the alert, even when its schedule is off.</li>
+        </ol>
+        <h4 id="alerts-conditions">How a check works</h4>
+        <ul>
+          <li>Only the <strong>first row</strong> is checked, so use a query that returns one row. If the target column is not in the result, the <strong>first column</strong> is used without a warning: check the spelling.</li>
+          <li>Values are compared as numbers when both are numeric, otherwise as text. Text comparisons with equals and not equals ignore upper and lower case.</li>
+          <li>If there is no row, or the value is NULL, only <em>IS NULL</em> triggers the alert. <em>IS NULL</em> also treats empty text, <code>NaN</code> and the words <code>none</code> and <code>null</code> as empty.</li>
+          <li>Checks run in the studio. The <em>Compute Endpoint</em> choice has no effect. Write table names in full (<code>catalog.schema.table</code>).</li>
+        </ul>
+        <div class="table-wrapper">
+          <table>
+            <thead><tr><th>Status</th><th>Meaning</th></tr></thead>
+            <tbody>
+              <tr><td><em>PENDING</em></td><td>Not checked yet.</td></tr>
+              <tr><td><em>OK</em></td><td>The condition is not met.</td></tr>
+              <tr><td><em>TRIGGERED</em></td><td>The condition is met.</td></tr>
+              <tr><td><em>ERROR</em></td><td>The query failed. A sample alert whose demo table is missing also shows this.</td></tr>
+              <tr><td><em>MUTED</em></td><td>Still checked, but left out of the triggered count and the bell.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>The <strong>bell</strong> at the top shows how many alerts are triggered. <em>Run Check Now</em> checks an alert at once. The last 100 checks of each alert are kept, and <em>Evaluation Audit History</em> shows the latest 50. To stop the scheduled checks, edit the alert and turn off <em>Enable background evaluation scheduler</em>.</p>
+        <div class="callout important">
+          <div class="callout-icon"><i class="ph ph-warning"></i></div>
+          <div class="callout-body">
+            <div class="callout-title">Do not use alerts for confidential data</div>
+            <p><em>Share alert with entire team / workspace</em> only controls whose list the alert appears in. <strong>It does not protect the alert</strong>, its query or its results. Do not put confidential values in an alert.</p>
+          </div>
+        </div>
+        <h4 id="notification-channels">Notification channels</h4>
+        <p>Administrators manage the channels under <em>Platform Settings</em>. Turn each channel on and save before you use it.</p>
+        <ul>
+          <li><strong>Slack</strong> (<em>Integrations</em>): add one or more Slack webhooks, choose a default and test them.</li>
+          <li><strong>Webhooks</strong> (<em>Integrations</em>): generic JSON, Discord, Microsoft Teams or PagerDuty. You can set the number of attempts, the delay and the timeout, and see what was sent.</li>
+          <li><strong>Email</strong> (<em>Email</em>): an SMTP server with a sender address and password. <strong>The Email tab cannot store these settings at the moment:</strong> saving reports success, but nothing changes.</li>
+        </ul>
+        <div class="table-wrapper">
+          <table>
+            <thead><tr><th>Feature</th><th>Channels</th><th>Sent when</th></tr></thead>
+            <tbody>
+              <tr><td><a href="#jobs-pipelines-workflows">Jobs</a></td><td>Email, Slack, webhook</td><td>A run succeeds, fails or is cancelled, as set in the job's notifications.</td></tr>
+              <tr><td><a href="#supplier-portal">Supplier portal</a> releases</td><td>Email, Slack, Teams, webhook</td><td>A release needs attention or changes, through the approver team's channel.</td></tr>
+              <tr><td>Scheduled dashboard exports</td><td>Email</td><td>An export is ready and email is on for that schedule.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>To be warned about bad data, create a scheduled job with a SQL task that <strong>fails</strong> when something is wrong, and add a Slack or webhook notification for failed runs. For example: <code>SELECT CASE WHEN count(*) &gt; 0 THEN error('Late orders found') END FROM warehouse.dbo.orders WHERE status = 'late'</code>.</p>
+
         <h3 id="lakeview-dashboards">Lakeview BI Dashboards</h3>
         <p>
           The <strong>Lakeview Dashboards</strong> system delivers enterprise BI directly on top of Delta Lake tables. Powered by the high-performance Apache ECharts engine, Lakeview supports 13+ native widget types:
@@ -1327,6 +1413,42 @@ WHERE active = true;</code></pre>
           <li><strong>Column masking:</strong> tag-driven masking policies with role, user and group exemptions (see <a href="#tags-masking-policies">Tags, Masking Policies & Row-Level Security</a>).</li>
           <li><strong>Row-Level Security (RLS):</strong> tag-driven row filter policies (owner, attribute, or custom expression modes), enforced by the same query-rewrite gateway as column masking, with role and user exemptions.</li>
         </ul>
+
+        <h3 id="platform-settings-branding">Platform Settings &amp; Branding</h3>
+        <p>Administrators open <em>Platform Settings</em> from the menu under their name. <em>Save Settings</em> saves all tabs together. <strong>Some settings are saved but not used yet.</strong></p>
+        <div class="table-wrapper">
+          <table>
+            <thead><tr><th>Tab</th><th>What it does now</th></tr></thead>
+            <tbody>
+              <tr><td><em>General</em></td><td>Saved, <strong>but not used</strong>: application name, default SQL warehouse and default query limit.</td></tr>
+              <tr><td><em>Governance</em></td><td>Saved, <strong>but not used</strong>. The table below shows what to use instead.</td></tr>
+              <tr><td><em>AI &amp; LLM Endpoints</em></td><td>Sets the Ollama and LM Studio addresses, the cloud providers' API keys, and the default provider and model.</td></tr>
+              <tr><td><em>Authentication</em></td><td>Sets up LDAP and single sign-on. See <a href="#iam-security-auth">Identity, Authentication &amp; Governance</a>.</td></tr>
+              <tr><td><em>Email</em></td><td><strong>Cannot be saved at the moment.</strong> See <a href="#notification-channels">Notification channels</a>.</td></tr>
+              <tr><td><em>Integrations</em></td><td>Sets up Slack and webhooks. See <a href="#notification-channels">Notification channels</a>.</td></tr>
+              <tr><td><em>Branding</em></td><td>Saved, <strong>but not shown in the studio</strong>. See below.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <h4 id="platform-settings-governance">Instead of the Governance tab</h4>
+        <div class="table-wrapper">
+          <table>
+            <thead><tr><th>Setting without effect</th><th>What applies</th></tr></thead>
+            <tbody>
+              <tr><td>Public Default Warehouse Access</td><td>Turning this off <strong>does not close</strong> the default <code>warehouse</code> catalog: administrators, power users and users can always use it. Use masks and row filters, or put restricted data in a separate catalog.</td></tr>
+              <tr><td>Default Catalog Authorization Tier</td><td>Give access to other catalogs in each catalog's <em>Access</em> dialog.</td></tr>
+              <tr><td>JWT Session Timeout</td><td>Studio sessions last at most 24 hours. To end inactive sessions sooner, set <code>SESSION_IDLE_MINUTES</code> (see <a href="#security-settings">Security Settings</a>).</td></tr>
+              <tr><td>Universal Audit Trail Logging</td><td>This setting does not turn <a href="#query-history-audit">Query History</a> on or off.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <h4 id="platform-branding">Branding</h4>
+        <p>The <em>Branding</em> tab stores a company name, title, logo (an image of up to 2 MB), theme colours, footer and sign-in message. These values <strong>do not change</strong> the studio, its sign-in page, its browser tab or the supplier portal. The logo appears only as a preview in this tab.</p>
+        <ul>
+          <li>A logo is saved or removed as soon as you upload or remove it. The other values are saved with <em>Save Settings</em>.</li>
+          <li><em>Reset to Defaults</em> takes effect at once and keeps the logo.</li>
+          <li>Uploaded logos can be opened <strong>without signing in</strong> by anyone who can reach the studio and knows their address. Do not upload confidential images.</li>
+        </ul>
       </section>
 
       <!-- SECTION 8: RESOURCES & DEPLOYMENT -->
@@ -1884,6 +2006,8 @@ with mlflow.start_run(run_name="fare_tip_estimator"):
         <li class="toc-item"><a href="#interactive-data-lineage" class="toc-link" style="padding-left: 1rem;">Data Lineage DAG</a></li>
         <li class="toc-item"><a href="#tags-masking-policies" class="toc-link" style="padding-left: 1rem;">Tags, Masking & Row Security</a></li>
         <li class="toc-item"><a href="#monaco-sql-editor" class="toc-link">SQL & Lakeview BI</a></li>
+        <li class="toc-item"><a href="#saved-queries" class="toc-link" style="padding-left: 1rem;">Saved Queries</a></li>
+        <li class="toc-item"><a href="#alerts-webhooks" class="toc-link" style="padding-left: 1rem;">Alerts &amp; Notifications</a></li>
         <li class="toc-item"><a href="#lakeview-dashboards" class="toc-link" style="padding-left: 1rem;">Dashboards & Exports</a></li>
         <li class="toc-item"><a href="#genie-spaces-ai" class="toc-link" style="padding-left: 1rem;">Genie Space (AI)</a></li>
         <li class="toc-item"><a href="#delta-sharing" class="toc-link" style="padding-left: 1rem;">Delta Sharing</a></li>
@@ -1900,6 +2024,7 @@ with mlflow.start_run(run_name="fare_tip_estimator"):
         <li class="toc-item"><a href="#model-registry-serving" class="toc-link" style="padding-left: 1rem;">Model Serving</a></li>
         <li class="toc-item"><a href="#sql-native-ai-inference" class="toc-link" style="padding-left: 1rem;">SQL-Native AI</a></li>
         <li class="toc-item"><a href="#ray-distributed-engine" class="toc-link">Platform & Admin</a></li>
+        <li class="toc-item"><a href="#platform-settings-branding" class="toc-link" style="padding-left: 1rem;">Settings &amp; Branding</a></li>
         <li class="toc-item"><a href="#resources-deployment" class="toc-link">Resources & Deploy</a></li>
         <li class="toc-item"><a href="#security-settings" class="toc-link" style="padding-left: 1rem;">Security Settings</a></li>
         <li class="toc-item"><a href="#docker-local-install" class="toc-link" style="padding-left: 1rem;">Docker Compose</a></li>
