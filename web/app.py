@@ -3023,8 +3023,41 @@ async def drop_table_api(schema_name: str, table_name: str, request: Request, ca
         "message": f"Successfully dropped table {table_ref}"
     }
 
+def _check_table_names(*names: str) -> None:
+    """Schema and table names become parts of a path (and of SQL text): no path parts, hidden folders or quotes."""
+    for name in names:
+        if not name or name.startswith(".") or any(ch in name for ch in "/\\\0'\""):
+            raise HTTPException(status_code=400, detail="Invalid schema or table name.")
+
+
+def _plain_local_path(root: str, path: str) -> bool:
+    """`path` exists and is reached from its catalog's folder `root` without a link: notebook kernels can create links in the
+    warehouse, and the studio would follow them as root, past the access check."""
+    return bool(root) and os.path.exists(path) and os.path.realpath(path) == os.path.join(os.path.realpath(root), os.path.relpath(path, root))
+
+
+def _find_local_table(user: Dict[str, Any], schema_name: str, table_name: str, catalog: Optional[str]) -> tuple[str, str]:
+    """(path, catalog) of a table in the local catalogs. Without a catalog the default one is searched first, then the others this user
+    may read the table in: access always belongs to the catalog the path is in. (It used to be checked for the default catalog only.)"""
+    from web import table_access
+    if catalog:
+        cat = {"id": "warehouse", "path": WAREHOUSE_DIR} if catalog == "warehouse" else get_catalog(catalog)
+        candidates = [cat] if cat and cat.get("id") == catalog else []
+    else:
+        candidates = [{"id": "warehouse", "path": WAREHOUSE_DIR}] + [c for c in load_catalogs() if c["id"] != "warehouse"]
+    for cat in candidates:
+        if not cat.get("path") or not table_access.can_access_table(user, cat["id"], schema_name, table_name, "READ"):
+            continue
+        flat = [os.path.join(cat["path"], table_name)] if catalog or cat["id"] == "warehouse" else []
+        for path in [os.path.join(cat["path"], schema_name, table_name)] + flat:
+            if _plain_local_path(cat["path"], path):
+                return path, cat["id"]
+    raise HTTPException(status_code=404, detail=f"Table {schema_name}.{table_name} not found in catalog '{catalog or 'warehouse'}'")
+
+
 @app.get("/api/table/{schema_name}/{table_name}")
 async def get_table_details(schema_name: str, table_name: str, catalog: Optional[str] = None, request: Request = None):
+    _check_table_names(schema_name, table_name)
     cat_id = catalog or "warehouse"
     current_user = await resolve_principal(request)
     from web import table_access
@@ -3172,45 +3205,7 @@ async def get_table_details(schema_name: str, table_name: str, catalog: Optional
             logger.error(f"Error inspecting federated table: {e}")
             raise HTTPException(status_code=500, detail=f"Failed to inspect federated table: {str(e)}")
 
-    target_path = None
-    if catalog == "warehouse":
-        cand = os.path.join(WAREHOUSE_DIR, schema_name, table_name)
-        if os.path.exists(cand):
-            target_path = cand
-        else:
-            alt = os.path.join(WAREHOUSE_DIR, table_name)
-            if os.path.exists(alt):
-                target_path = alt
-    elif catalog:
-        cat = get_catalog(catalog)
-        if cat:
-            cand = os.path.join(cat["path"], schema_name, table_name)
-            if os.path.exists(cand):
-                target_path = cand
-            else:
-                alt = os.path.join(cat["path"], table_name)
-                if os.path.exists(alt):
-                    target_path = alt
-    else:
-        cand = os.path.join(WAREHOUSE_DIR, schema_name, table_name)
-        if os.path.exists(cand):
-            target_path = cand
-            catalog = "warehouse"
-        else:
-            alt = os.path.join(WAREHOUSE_DIR, table_name)
-            if os.path.exists(alt):
-                target_path = alt
-                catalog = "warehouse"
-            else:
-                for c in load_catalogs():
-                    p = os.path.join(c["path"], schema_name, table_name)
-                    if os.path.exists(p):
-                        target_path = p
-                        catalog = c["id"]
-                        break
-
-    if not target_path or not os.path.exists(target_path):
-        raise HTTPException(status_code=404, detail=f"Table {schema_name}.{table_name} not found in catalog '{catalog or 'warehouse'}'")
+    target_path, catalog = _find_local_table(current_user, schema_name, table_name, catalog)
 
     try:
         dt = DeltaTable(target_path)
@@ -3281,12 +3276,12 @@ async def get_table_details(schema_name: str, table_name: str, catalog: Optional
 
 @app.get("/api/table/{schema_name}/{table_name}/preview")
 async def preview_table(schema_name: str, table_name: str, limit: int = 50, version: Optional[int] = None, catalog: Optional[str] = None, request: Request = None):
+    _check_table_names(schema_name, table_name)
     cat_id = catalog or "warehouse"
-    if request:
-        current_user = await resolve_principal(request)
-        from web import table_access
-        if not table_access.can_access_table(current_user, cat_id, schema_name, table_name, "READ"):
-            raise HTTPException(status_code=403, detail=f"Access denied: User '{current_user.get('username')}' cannot view '{cat_id}.{schema_name}.{table_name}'.")
+    current_user = await resolve_principal(request)
+    from web import table_access
+    if not table_access.can_access_table(current_user, cat_id, schema_name, table_name, "READ"):
+        raise HTTPException(status_code=403, detail=f"Access denied: User '{current_user.get('username')}' cannot view '{cat_id}.{schema_name}.{table_name}'.")
     conn = get_duckrun_conn()
     sync_catalogs_with_duckrun(conn)
 
@@ -3344,45 +3339,7 @@ async def preview_table(schema_name: str, table_name: str, limit: int = 50, vers
             logger.error(f"Error previewing federated table: {e}")
             raise HTTPException(status_code=500, detail=f"Failed to preview federated table: {str(e)}")
 
-    target_path = None
-    if catalog == "warehouse":
-        cand = os.path.join(WAREHOUSE_DIR, schema_name, table_name)
-        if os.path.exists(cand):
-            target_path = cand
-        else:
-            alt = os.path.join(WAREHOUSE_DIR, table_name)
-            if os.path.exists(alt):
-                target_path = alt
-    elif catalog:
-        cat = get_catalog(catalog)
-        if cat:
-            cand = os.path.join(cat["path"], schema_name, table_name)
-            if os.path.exists(cand):
-                target_path = cand
-            else:
-                alt = os.path.join(cat["path"], table_name)
-                if os.path.exists(alt):
-                    target_path = alt
-    else:
-        cand = os.path.join(WAREHOUSE_DIR, schema_name, table_name)
-        if os.path.exists(cand):
-            target_path = cand
-            catalog = "warehouse"
-        else:
-            alt = os.path.join(WAREHOUSE_DIR, table_name)
-            if os.path.exists(alt):
-                target_path = alt
-                catalog = "warehouse"
-            else:
-                for c in load_catalogs():
-                    p = os.path.join(c["path"], schema_name, table_name)
-                    if os.path.exists(p):
-                        target_path = p
-                        catalog = c["id"]
-                        break
-
-    if not target_path or not os.path.exists(target_path):
-        raise HTTPException(status_code=404, detail=f"Table {schema_name}.{table_name} not found in catalog '{catalog or 'warehouse'}'")
+    target_path, catalog = _find_local_table(current_user, schema_name, table_name, catalog)
 
     try:
         dt = DeltaTable(target_path)
@@ -6637,6 +6594,18 @@ async def duplicate_existing_saved_query(query_id: str, request: Request):
 
 # ==================== QUERY HISTORY & AUDIT LOGGING APIS ====================
 
+def _sees_all_history(user: Dict[str, Any]) -> bool:
+    return user.get("role") in ("admin", "power_user")
+
+
+def _history_record(query_id: str, user: Dict[str, Any]) -> Dict[str, Any]:
+    """One entry under the same rule as the list; an entry of somebody else answers like an unknown one."""
+    record = get_query_by_id(query_id)
+    if not record or not (_sees_all_history(user) or (user.get("username") and record.get("user") == user.get("username"))):
+        raise HTTPException(status_code=404, detail="Query audit record not found")
+    return record
+
+
 @app.get("/api/history")
 async def list_query_history(
     request: Request,
@@ -6652,8 +6621,9 @@ async def list_query_history(
     current_user = await resolve_principal(request)
 
     target_user = user
-    if current_user and current_user.get("role") == "user":
-        target_user = current_user.get("username", "admin")
+    only_user = None if _sees_all_history(current_user) else current_user.get("username") or ""
+    if only_user is not None:
+        target_user = only_user
 
     res = get_query_history(
         limit=limit,
@@ -6662,7 +6632,8 @@ async def list_query_history(
         client=client,
         search=search,
         min_duration_ms=min_duration_ms,
-        user=target_user
+        user=None if only_user is not None else target_user,
+        only_user=only_user
     )
     res["current_user_role"] = current_user.get("role", "admin") if current_user else "admin"
     res["active_user_filter"] = target_user or "ALL"
@@ -6685,34 +6656,41 @@ async def qualify_sql_endpoint(payload: QualifySqlPayload, current_user: Dict[st
         raise HTTPException(status_code=400, detail=str(exc))
 
 @app.get("/api/history/{query_id}")
-async def get_single_query_history(query_id: str):
-    record = get_query_by_id(query_id)
-    if not record:
-        raise HTTPException(status_code=404, detail="Query audit record not found")
-    return record
+async def get_single_query_history(query_id: str, request: Request):
+    return _history_record(query_id, await resolve_principal(request))
 
 @app.get("/api/history/{query_id}/profile")
 async def get_history_query_profile(query_id: str, request: Request):
+    """The stored profile, or a new one. The text of an entry is somebody's input (notebooks and /api/history/log write entries too) and
+    runs here with the rights of whoever OPENS it, so only a plain query is ever run, after the same checks as in the SQL editor. A
+    profile shows row counts under its maker's rights: it is stored for, and served from the store to, only the entry's own user."""
+    from web.permissions import _plain_query
     profile_user = await resolve_principal(request)
-    record = get_query_by_id(query_id)
-    if not record:
-        raise HTTPException(status_code=404, detail="Query audit record not found")
+    record = _history_record(query_id, profile_user)
+    own = record.get("user") == profile_user.get("username")
 
     profile_json = record.get("profile_json")
-    if profile_json:
+    if profile_json and own:
         try:
             return {"success": True, "query_id": query_id, "profile": json.loads(profile_json)}
         except Exception:
             pass
 
     # If not previously profiled, execute profiled query on-demand
+    if not _plain_query(record["query_text"]):
+        return {"success": False, "error": "Only a single query that reads data can be run again for a profile."}
+    try:
+        enforce_sql_permissions(record["query_text"], profile_user, action="READ")
+    except HTTPException as e_perm:
+        return {"success": False, "error": e_perm.detail}
     conn = get_duckrun_conn()
     governed = await asyncio.to_thread(gov_gateway.govern_sql, record["query_text"], profile_user, client="history-profile")
     if governed.blocked:
         return {"success": False, "error": governed.blocked}
     res = execute_profiled_query(conn, governed.sql)
     if res.get("profile"):
-        save_query_profile(query_id, json.dumps(res["profile"]))
+        if own:
+            save_query_profile(query_id, json.dumps(res["profile"]))
         return {"success": True, "query_id": query_id, "profile": res["profile"]}
     else:
         return {"success": False, "error": res.get("error", "Profiling unavailable for this query")}
@@ -6762,10 +6740,10 @@ class ManualLogPayload(BaseModel):
     error_message: Optional[str] = None
     client: Optional[str] = "NOTEBOOK"
     is_mutation: Optional[bool] = False
-    user: Optional[str] = "admin"
 
 @app.post("/api/history/log")
-async def manual_log_query(payload: ManualLogPayload):
+async def manual_log_query(payload: ManualLogPayload, request: Request):
+    current_user = await resolve_principal(request)          # the entry belongs to whoever logs it, never to a name in the request
     qid = log_query(
         query_text=payload.query_text,
         duration_ms=payload.duration_ms,
@@ -6774,7 +6752,7 @@ async def manual_log_query(payload: ManualLogPayload):
         error_message=payload.error_message,
         client=payload.client or "NOTEBOOK",
         is_mutation=payload.is_mutation or False,
-        user=payload.user or "admin"
+        user=current_user["username"]
     )
     return {"success": True, "query_id": qid}
 
@@ -8065,7 +8043,7 @@ async def mlflow_create_experiment_api(request: Request):
     from web.auth import get_current_user
     body = await request.json()
     current_user = await resolve_principal(request)
-    user_id = current_user.get("username") if current_user else (request.headers.get("X-User") or "admin")
+    user_id = current_user["username"]
     try:
         res = mlflow_create_experiment(body.get("name", ""), body.get("artifact_location"), user_id=user_id)
         return res
@@ -8160,7 +8138,7 @@ async def mlflow_create_run_api(request: Request):
     from web.auth import get_current_user
     body = await request.json()
     current_user = await resolve_principal(request)
-    user_id = current_user.get("username") if current_user else (request.headers.get("X-User") or "admin")
+    user_id = current_user["username"]
     try:
         run_data = mlflow_create_run(
             experiment_id=body.get("experiment_id", "0"),
@@ -8481,7 +8459,7 @@ async def list_studio_experiments():
 async def create_studio_experiment(request: Request):
     from web.experiments import mlflow_create_experiment
     body = await request.json()
-    user_id = request.headers.get("X-User", "admin")
+    user_id = (await resolve_principal(request))["username"]
     try:
         res = mlflow_create_experiment(body.get("name", ""), body.get("artifact_location"), user_id=user_id)
         return res
@@ -8683,6 +8661,33 @@ class TableRestorePayload(BaseModel):
     catalog: Optional[str] = "warehouse"
 
 
+def _versioned_table(user: Dict[str, Any], schema_name: str, table_name: str, catalog: Optional[str], action: str) -> tuple[str, str]:
+    """(path, catalog) of the table whose versions are read (READ) or restored (WRITE): access is checked for exactly the catalog the
+    path is in, without a fallback to the default catalog (names and links: see _check_table_names and _plain_local_path)."""
+    from web import table_access
+    from web.time_travel import resolve_table_path
+    cat_id = catalog or "warehouse"
+    _check_table_names(schema_name, table_name)
+    if not table_access.can_access_table(user, cat_id, schema_name, table_name, action):
+        verb = "change" if action == "WRITE" else "view"
+        raise HTTPException(status_code=403, detail=f"Access denied: you cannot {verb} '{cat_id}.{schema_name}.{table_name}'.")
+    not_found = HTTPException(status_code=404, detail=f"Table {schema_name}.{table_name} not found")
+    root = WAREHOUSE_DIR
+    if cat_id != "warehouse":
+        cat = get_catalog(cat_id)
+        if not cat or cat.get("id") != cat_id or not cat.get("path"):
+            raise not_found
+        if action == "WRITE" and cat.get("read_only"):
+            raise HTTPException(status_code=403, detail=f"Catalog '{cat_id}' is read-only.")
+        root = cat["path"]
+    path, resolved = resolve_table_path(schema_name, table_name, cat_id)
+    if resolved != cat_id:
+        raise not_found
+    if not path.startswith("s3://") and not _plain_local_path(root, path):
+        raise not_found
+    return path, cat_id
+
+
 @app.get("/api/table/{schema_name}/{table_name}/diff")
 async def get_table_diff_endpoint(
     schema_name: str,
@@ -8693,16 +8698,11 @@ async def get_table_diff_endpoint(
     catalog: Optional[str] = "warehouse",
     limit: int = 50
 ):
-    from web.time_travel import resolve_table_path, compare_table_versions
+    from web.time_travel import compare_table_versions
     diff_user = await resolve_principal(request)
-    from web import table_access
-    if not table_access.can_access_table(diff_user, catalog or "warehouse", schema_name, table_name, "READ"):
-        raise HTTPException(status_code=403, detail=f"Access denied: you cannot view '{catalog or 'warehouse'}.{schema_name}.{table_name}'.")
-    path, cat_id = resolve_table_path(schema_name, table_name, catalog)
-    if not (path.startswith("s3://") or os.path.exists(path)):
-        raise HTTPException(status_code=404, detail=f"Table {schema_name}.{table_name} not found")
+    path, cat_id = _versioned_table(diff_user, schema_name, table_name, catalog, "READ")
     try:
-        return compare_table_versions(path, v1, v2, sample_limit=limit, user=diff_user, catalog=cat_id or catalog or "warehouse",
+        return compare_table_versions(path, v1, v2, sample_limit=limit, user=diff_user, catalog=cat_id,
                                       schema_name=schema_name, table_name=table_name)
     except Exception as e:
         logger.error(f"Error diffing table versions: {e}")
@@ -8716,13 +8716,11 @@ async def restore_table_endpoint(
     payload: TableRestorePayload,
     request: Request
 ):
-    from web.time_travel import resolve_table_path, restore_table_to_version
-    user = request.headers.get("X-User") or "admin"
-    path, cat_id = resolve_table_path(schema_name, table_name, payload.catalog)
-    if not (path.startswith("s3://") or os.path.exists(path)):
-        raise HTTPException(status_code=404, detail=f"Table {schema_name}.{table_name} not found")
+    from web.time_travel import restore_table_to_version
+    user = await resolve_principal(request)
+    path, _ = _versioned_table(user, schema_name, table_name, payload.catalog, "WRITE")
     try:
-        res = restore_table_to_version(path, payload.target_version, user=user)
+        res = restore_table_to_version(path, payload.target_version, user=user["username"])
         try:
             from web.lineage import record_query_lineage
             record_query_lineage(f"RESTORE TABLE {schema_name}.{table_name} TO VERSION AS OF {payload.target_version};")
@@ -8743,16 +8741,11 @@ async def preview_table_version_endpoint(
     catalog: Optional[str] = "warehouse",
     limit: int = 50
 ):
-    from web.time_travel import resolve_table_path, get_version_preview
+    from web.time_travel import get_version_preview
     preview_user = await resolve_principal(request)
-    from web import table_access
-    if not table_access.can_access_table(preview_user, catalog or "warehouse", schema_name, table_name, "READ"):
-        raise HTTPException(status_code=403, detail=f"Access denied: you cannot view '{catalog or 'warehouse'}.{schema_name}.{table_name}'.")
-    path, cat_id = resolve_table_path(schema_name, table_name, catalog)
-    if not (path.startswith("s3://") or os.path.exists(path)):
-        raise HTTPException(status_code=404, detail=f"Table {schema_name}.{table_name} not found")
+    path, cat_id = _versioned_table(preview_user, schema_name, table_name, catalog, "READ")
     try:
-        return get_version_preview(path, version, limit=limit, user=preview_user, catalog=cat_id or catalog or "warehouse",
+        return get_version_preview(path, version, limit=limit, user=preview_user, catalog=cat_id,
                                    schema_name=schema_name, table_name=table_name)
     except Exception as e:
         logger.error(f"Error previewing version: {e}")

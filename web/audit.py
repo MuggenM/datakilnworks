@@ -140,11 +140,17 @@ def get_query_history(
     client: Optional[str] = None,
     search: Optional[str] = None,
     min_duration_ms: Optional[float] = None,
-    user: Optional[str] = None
+    user: Optional[str] = None,
+    only_user: Optional[str] = None
 ) -> Dict[str, Any]:
+    """`user` is a filter the caller chose ("ALL" = none); `only_user` is an access limit and has no such special value."""
     init_history_db()
     where_clauses = ["1=1"]
     params: List[Any] = []
+
+    if only_user is not None:
+        where_clauses.append("user = ?")
+        params.append(only_user)
 
     if user and user.upper() != "ALL":
         where_clauses.append("user = ?")

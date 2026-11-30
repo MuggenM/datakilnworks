@@ -105,6 +105,10 @@
    "services": "ldap"
   },
   {
+   "name": "history_restore_access",
+   "extras": ""
+  },
+  {
    "name": "init",
    "extras": ""
   },
