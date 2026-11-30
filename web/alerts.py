@@ -1,3 +1,4 @@
+import hashlib
 import os
 import time
 import uuid
@@ -10,7 +11,7 @@ import duckdb
 from typing import Optional, Dict, Any, List, Union
 
 from web.audit import get_db_connection, WAREHOUSE_DIR
-from web.saved_queries import get_saved_query
+from web.saved_queries import access_level as saved_query_access, get_saved_query
 from web.warehouses import sync_catalogs_with_duckrun
 
 logger = logging.getLogger("localspark.alerts")
@@ -71,6 +72,10 @@ def init_alerts_db():
                 CREATE INDEX IF NOT EXISTS idx_evaluations_alert_id 
                 ON alert_evaluations(alert_id, evaluated_at DESC);
             """)
+
+            # SHA-256 of the saved query's text when the alert was last saved with it (see _query_text)
+            if "saved_query_sha" not in {r[1] for r in conn.execute("PRAGMA table_info(sql_alerts);")}:
+                conn.execute("ALTER TABLE sql_alerts ADD COLUMN saved_query_sha TEXT DEFAULT NULL;")
 
             # Check if seeding defaults is needed
             cur = conn.execute("SELECT COUNT(*) FROM sql_alerts;")
@@ -239,6 +244,78 @@ def evaluate_condition(observed_val: Any, operator: str, threshold: str) -> bool
     return False
 
 
+class AlertError(ValueError):
+    """A refusal whose text can be shown to the caller."""
+
+
+def access_level(alert: Dict[str, Any], user: Dict[str, Any]) -> Optional[str]:
+    """manage (the owner or an admin) | view (shared with everyone) | None."""
+    name = user.get("username")
+    if user.get("role") == "admin" or (name and name == alert.get("user_id")):
+        return "manage"
+    return "view" if alert.get("is_shared") else None
+
+
+def public_view(alert: Dict[str, Any], user: Dict[str, Any]) -> Dict[str, Any]:
+    """The alert as `user` may see it. Values and errors are computed with the OWNER's rights (masks, row filters, catalogs), and an
+    error can quote data, so someone it is only shared with gets the status without them."""
+    manage = access_level(alert, user) == "manage"
+    out = {k: v for k, v in alert.items() if k != "saved_query_sha"}
+    if not manage:
+        out["last_value"] = out["last_error"] = None
+    if "evaluations" in out:
+        out["evaluations"] = public_evaluations(out["evaluations"], manage)
+    out["can_manage"] = manage
+    return out
+
+
+def public_evaluations(evaluations: List[Dict[str, Any]], manage: bool) -> List[Dict[str, Any]]:
+    return evaluations if manage else [{**e, "observed_value": None, "error_message": None} for e in evaluations]
+
+
+def _owner_account(username: Optional[str]) -> Dict[str, Any]:
+    """The account whose rights a check has, resolved at every check. No active studio account (unknown, deactivated, deleted, a
+    supplier, a release approver, an internal name such as `system`) means no check, never a fallback identity."""
+    from web import auth
+    user = auth.get_user_by_username(username) if username else None
+    if user is None and username == auth.LOCAL_ADMIN["username"] and not auth.governance_require_auth():
+        return dict(auth.LOCAL_ADMIN)          # single-user mode without accounts
+    if not user or user.get("is_active", 1) != 1 or user.get("deleted_at") or user.get("role") not in ("admin", "power_user", "user"):
+        raise AlertError("The alert's owner has no active studio account.")
+    return user
+
+
+def _text_sha(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _pin_saved_query(query_id: Optional[str], user: Dict[str, Any]) -> Optional[str]:
+    """Fingerprint of the saved query `user` is saving an alert with; one they cannot see is refused like one that does not exist."""
+    if not query_id:
+        return None
+    q = get_saved_query(query_id)
+    if not q or not saved_query_access(q, user):
+        raise AlertError("Saved query not found.")
+    return _text_sha(q.get("query_text") or "")
+
+
+def _query_text(alert: Dict[str, Any], owner: Dict[str, Any]) -> str:
+    """The SQL to run. Others may be able to edit a saved query, and a check runs with the alert owner's rights: so the owner must
+    still be able to see the query, and its text must be the one the alert was saved with."""
+    if not alert.get("query_id"):
+        text = alert.get("custom_query")
+    else:
+        q = get_saved_query(alert["query_id"])
+        if not q or not saved_query_access(q, owner):
+            raise AlertError("The saved query does not exist or the alert's owner can no longer see it.")
+        text = q.get("query_text")
+        if _text_sha(text or "") != alert.get("saved_query_sha"):
+            raise AlertError("The saved query was changed after this alert was saved. Check its SQL, then edit and save the alert to use it.")
+    if not text or not text.strip():
+        raise AlertError("The alert has no query.")
+    return text
+
+
 def execute_alert_check(alert_id: str, triggered_by: str = "scheduler", user_id: Optional[str] = None) -> Dict[str, Any]:
     """
     Executes an alert query against DuckDB/duckrun, extracts the target column,
@@ -250,32 +327,28 @@ def execute_alert_check(alert_id: str, triggered_by: str = "scheduler", user_id:
             raise ValueError(f"Alert with ID {alert_id} not found.")
         alert = dict(row)
 
-    query_text = None
-    if alert.get("query_id"):
-        sq = get_saved_query(alert["query_id"])
-        if sq and sq.get("query_text"):
-            query_text = sq["query_text"]
-
-    if not query_text:
-        query_text = alert.get("custom_query")
-
-    if not query_text or not query_text.strip():
-        raise ValueError(f"Alert '{alert.get('name')}' has no query defined.")
-
     start_time = time.perf_counter()
     observed_val = None
     error_msg = None
     new_state = "UNKNOWN"
 
     try:
+        # The check has its owner's rights, as in the SQL editor: catalog access first, then masks and row filters.
+        from fastapi import HTTPException
+        from web.permissions import enforce_sql_permissions
+        owner = _owner_account(alert.get("user_id"))
+        query_text = _query_text(alert, owner)
+        try:
+            enforce_sql_permissions(query_text, owner, action="READ")
+        except HTTPException as exc:
+            raise AlertError(exc.detail)
+
         import duckrun
         duck_conn = duckrun.connect(WAREHOUSE_DIR, read_only=True)
         sync_catalogs_with_duckrun(duck_conn)
 
-        # The alert runs as its owner: a masked owner evaluates the condition on masked values.
         from web.governance import gateway
         gateway.ensure_masks(duck_conn)
-        owner = gateway.principal_for_username(alert.get("user_id"))
         governed = gateway.govern_sql(query_text, owner, client="alert", con=duck_conn.con.cursor())
         if governed.blocked:
             raise ValueError(f"Blocked by governance: {governed.blocked}")
@@ -309,9 +382,11 @@ def execute_alert_check(alert_id: str, triggered_by: str = "scheduler", user_id:
     except Exception as e:
         # A sample alert whose demo table is missing is expected noise; it still
         # ends in state ERROR with the message, only the log level drops.
-        missing = (alert_id in SAMPLE_ALERT_IDS and isinstance(e, duckdb.CatalogException)
-                   and "does not exist" in str(e))
-        (logger.debug if missing else logger.error)(f"Error executing alert check {alert_id}: {e}")
+        expected = (alert_id in SAMPLE_ALERT_IDS and isinstance(e, duckdb.CatalogException)
+                    and "does not exist" in str(e))
+        # A refusal is the state to show, not a fault of the studio, and it repeats at every check.
+        expected = expected or isinstance(e, AlertError)
+        (logger.debug if expected else logger.error)(f"Error executing alert check {alert_id}: {e}")
         error_msg = str(e)
         new_state = "ERROR"
 
@@ -469,14 +544,14 @@ async def _run_alert_check_async(alert_id: str):
 # --- CRUD Functions ---
 
 def get_alerts(
-    user_id: str = "admin",
+    user: Dict[str, Any],
     state_filter: Optional[str] = None,
     search: Optional[str] = None
 ) -> List[Dict[str, Any]]:
-    """Retrieves all accessible alerts for the user, supporting state filter and search keyword."""
+    """The alerts `user` (the session's account) can see, as they may see them: their own, the shared ones, and for an admin all."""
     with get_db_connection() as conn:
-        query = "SELECT * FROM sql_alerts WHERE (user_id = ? OR is_shared = 1)"
-        params: List[Any] = [user_id]
+        query = "SELECT * FROM sql_alerts WHERE (user_id = ? OR is_shared = 1 OR ?)"
+        params: List[Any] = [user.get("username"), user.get("role") == "admin"]
 
         if state_filter and state_filter.lower() != "all":
             sf = state_filter.strip().upper()
@@ -496,11 +571,11 @@ def get_alerts(
 
         query += " ORDER BY CASE WHEN state = 'TRIGGERED' AND is_muted = 0 THEN 0 ELSE 1 END, updated_at DESC;"
         cur = conn.execute(query, params)
-        return [dict(r) for r in cur.fetchall()]
+        return [public_view(dict(r), user) for r in cur.fetchall()]
 
 
 def get_alert(alert_id: str) -> Optional[Dict[str, Any]]:
-    """Retrieves a single alert and its last 20 evaluations."""
+    """A single alert and its last 20 evaluations, as stored: check access_level and return public_view to a caller."""
     with get_db_connection() as conn:
         row = conn.execute("SELECT * FROM sql_alerts WHERE id = ?;", (alert_id,)).fetchone()
         if not row:
@@ -514,8 +589,9 @@ def get_alert(alert_id: str) -> Optional[Dict[str, Any]]:
         return alert
 
 
-def create_alert(data: Dict[str, Any], user_id: str = "admin") -> Dict[str, Any]:
-    """Creates a new SQL alert definition."""
+def create_alert(data: Dict[str, Any], user: Dict[str, Any]) -> Dict[str, Any]:
+    """Creates an alert owned by `user` (the session's account, never a name from the request)."""
+    user_id = user["username"]
     alert_id = f"alt_{uuid.uuid4().hex[:8]}"
     now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
@@ -534,6 +610,7 @@ def create_alert(data: Dict[str, Any], user_id: str = "admin") -> Dict[str, Any]
     is_enabled = 1 if data.get("is_enabled", True) else 0
     is_muted = 1 if data.get("is_muted", False) else 0
     is_shared = 1 if data.get("is_shared", True) else 0
+    query_sha = _pin_saved_query(query_id, user)
 
     with get_db_connection() as conn:
         conn.execute("""
@@ -542,13 +619,13 @@ def create_alert(data: Dict[str, Any], user_id: str = "admin") -> Dict[str, Any]
                 warehouse_id, catalog, schema_name, target_column, operator,
                 threshold_value, schedule_interval, notify_on_state_change_only,
                 is_enabled, is_muted, is_shared, state, last_evaluated_at,
-                last_value, last_error, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'UNKNOWN', NULL, NULL, NULL, ?, ?);
+                last_value, last_error, created_at, updated_at, saved_query_sha
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'UNKNOWN', NULL, NULL, NULL, ?, ?, ?);
         """, (
             alert_id, user_id, name, description, query_id, custom_query,
             warehouse_id, catalog, schema_name, target_column, operator,
             threshold_value, schedule_interval, notify_change_only,
-            is_enabled, is_muted, is_shared, now_str, now_str
+            is_enabled, is_muted, is_shared, now_str, now_str, query_sha
         ))
 
     # Trigger first evaluation immediately in background
@@ -557,8 +634,9 @@ def create_alert(data: Dict[str, Any], user_id: str = "admin") -> Dict[str, Any]
     return get_alert(alert_id) or {"id": alert_id}
 
 
-def update_alert(alert_id: str, data: Dict[str, Any], user_id: str = "admin") -> Optional[Dict[str, Any]]:
-    """Updates an existing SQL alert definition."""
+def update_alert(alert_id: str, data: Dict[str, Any], user: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Updates an alert (the caller checked that `user` may manage it). The owner never changes: an admin's edit still runs with the
+    owner's rights. Only a change that names the saved query accepts that query's current text."""
     now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     with get_db_connection() as conn:
@@ -569,6 +647,7 @@ def update_alert(alert_id: str, data: Dict[str, Any], user_id: str = "admin") ->
         name = (data.get("name") if "name" in data else row["name"]).strip()
         description = (data.get("description") if "description" in data else row["description"]).strip()
         query_id = data.get("query_id") if "query_id" in data else row["query_id"]
+        query_sha = _pin_saved_query(query_id, user) if "query_id" in data else row["saved_query_sha"]
         custom_query = (data.get("custom_query") if "custom_query" in data else row["custom_query"])
         if custom_query is not None:
             custom_query = custom_query.strip()
@@ -598,19 +677,19 @@ def update_alert(alert_id: str, data: Dict[str, Any], user_id: str = "admin") ->
                 name = ?, description = ?, query_id = ?, custom_query = ?,
                 target_column = ?, operator = ?, threshold_value = ?,
                 schedule_interval = ?, notify_on_state_change_only = ?,
-                is_enabled = ?, is_muted = ?, is_shared = ?, updated_at = ?
+                is_enabled = ?, is_muted = ?, is_shared = ?, updated_at = ?, saved_query_sha = ?
             WHERE id = ?;
         """, (
             name, description, query_id, custom_query,
             target_column, operator, threshold_value,
             schedule_interval, notify_change_only,
-            is_enabled, is_muted, is_shared, now_str, alert_id
+            is_enabled, is_muted, is_shared, now_str, query_sha, alert_id
         ))
 
     return get_alert(alert_id)
 
 
-def delete_alert(alert_id: str, user_id: str = "admin") -> bool:
+def delete_alert(alert_id: str) -> bool:
     """Deletes an alert and its evaluation history."""
     with get_db_connection() as conn:
         conn.execute("DELETE FROM alert_evaluations WHERE alert_id = ?;", (alert_id,))
@@ -618,7 +697,7 @@ def delete_alert(alert_id: str, user_id: str = "admin") -> bool:
         return cur.rowcount > 0
 
 
-def toggle_mute_alert(alert_id: str, user_id: str = "admin") -> Optional[Dict[str, Any]]:
+def toggle_mute_alert(alert_id: str) -> Optional[Dict[str, Any]]:
     """Toggles muted status for an alert."""
     now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     with get_db_connection() as conn:
@@ -633,7 +712,7 @@ def toggle_mute_alert(alert_id: str, user_id: str = "admin") -> Optional[Dict[st
     return get_alert(alert_id)
 
 
-def toggle_enable_alert(alert_id: str, user_id: str = "admin") -> Optional[Dict[str, Any]]:
+def toggle_enable_alert(alert_id: str) -> Optional[Dict[str, Any]]:
     """Toggles enabled/disabled status for an alert."""
     now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     with get_db_connection() as conn:
@@ -658,8 +737,9 @@ def get_alert_evaluations(alert_id: str, limit: int = 50) -> List[Dict[str, Any]
         return [dict(r) for r in cur.fetchall()]
 
 
-def get_alerts_summary(user_id: str = "admin") -> Dict[str, Any]:
-    """Returns high-level summary KPIs and list of active triggered alerts for badges and modals."""
+def get_alerts_summary(user: Dict[str, Any]) -> Dict[str, Any]:
+    """Counts and the triggered alerts for the bell, over the alerts `user` can see (as in get_alerts)."""
+    visible = (user.get("username"), user.get("role") == "admin")
     with get_db_connection() as conn:
         cur = conn.execute("""
             SELECT 
@@ -669,18 +749,18 @@ def get_alerts_summary(user_id: str = "admin") -> Dict[str, Any]:
                 SUM(CASE WHEN is_muted = 1 THEN 1 ELSE 0 END) as muted,
                 SUM(CASE WHEN state = 'ERROR' THEN 1 ELSE 0 END) as error
             FROM sql_alerts
-            WHERE (user_id = ? OR is_shared = 1) AND is_enabled = 1;
-        """, (user_id,))
+            WHERE (user_id = ? OR is_shared = 1 OR ?) AND is_enabled = 1;
+        """, visible)
         row = cur.fetchone()
 
         triggered_cur = conn.execute("""
-            SELECT id, name, target_column, operator, threshold_value, last_value, last_evaluated_at, state
+            SELECT id, user_id, is_shared, name, target_column, operator, threshold_value, last_value, last_evaluated_at, state
             FROM sql_alerts
-            WHERE (user_id = ? OR is_shared = 1) AND state = 'TRIGGERED' AND is_muted = 0 AND is_enabled = 1
+            WHERE (user_id = ? OR is_shared = 1 OR ?) AND state = 'TRIGGERED' AND is_muted = 0 AND is_enabled = 1
             ORDER BY updated_at DESC
             LIMIT 10;
-        """, (user_id,))
-        recent_triggered = [dict(r) for r in triggered_cur.fetchall()]
+        """, visible)
+        recent_triggered = [public_view(dict(r), user) for r in triggered_cur.fetchall()]
 
         return {
             "total": (row["total"] or 0) if row else 0,

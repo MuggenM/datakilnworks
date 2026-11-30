@@ -293,7 +293,7 @@ def test_background_work(client):
     import asyncio
 
     async def make(data, owner):          # create_alert schedules a first evaluation on the running loop
-        return alerts.create_alert(data, user_id=owner)
+        return alerts.create_alert(data, auth.get_user_by_username(owner))
     a_bob = asyncio.run(make(body, "analyst_bob"))
     a_adm = asyncio.run(make({**body, "name": "max ssn admin"}, "admin"))
     ev_bob, ev_adm = alerts.execute_alert_check(a_bob["id"]), alerts.execute_alert_check(a_adm["id"])

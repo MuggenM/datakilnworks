@@ -765,7 +765,7 @@ SELECT name, region FROM warehouse.hr.employees;
         <h4 id="alerts-create">Creating an alert</h4>
         <ol>
           <li>Open <em>Alerts</em> and choose <em>Create Alert</em>.</li>
-          <li>Enter a query or choose a saved one. An alert on a saved query always uses its current SQL, so changing that query also changes the alert. If the saved query is deleted, checks stop working and the alert keeps its last status. Choose another query for it.</li>
+          <li>Enter a query or choose a saved one. You need access to the saved query. If its SQL changes later, checks stop with <em>ERROR</em>, because other people may be able to edit the query. Check the new SQL, then edit and save the alert to use it. Checks also stop with <em>ERROR</em> if the query is deleted or the alert's owner can no longer see it.</li>
           <li>Choose the <strong>target column</strong>, the operator and the threshold. For example: <code>SELECT count(*) AS late FROM warehouse.dbo.orders WHERE status = 'late'</code>, column <code>late</code>, operator <code>&gt;</code>, threshold <code>0</code>.</li>
           <li>Choose how often it is checked, from every minute to once a day. The studio looks for due alerts every 15 seconds. The first check starts as soon as you create the alert, even when its schedule is off.</li>
         </ol>
@@ -774,6 +774,7 @@ SELECT name, region FROM warehouse.hr.employees;
           <li>Only the <strong>first row</strong> is checked, so use a query that returns one row. If the target column is not in the result, the <strong>first column</strong> is used without a warning: check the spelling.</li>
           <li>Values are compared as numbers when both are numeric, otherwise as text. Text comparisons with equals and not equals ignore upper and lower case.</li>
           <li>If there is no row, or the value is NULL, only <em>IS NULL</em> triggers the alert. <em>IS NULL</em> also treats empty text, <code>NaN</code> and the words <code>none</code> and <code>null</code> as empty.</li>
+          <li>A check always has the rights of the alert's <strong>owner</strong> (the person who created it), as in the SQL editor: the same catalog access, masks and row filters. This stays the same when an administrator edits or runs it. If the owner no longer has an active studio account, checks stop with <em>ERROR</em>.</li>
           <li>Checks run in the studio. The <em>Compute Endpoint</em> choice has no effect. Write table names in full (<code>catalog.schema.table</code>).</li>
         </ul>
         <div class="table-wrapper">
@@ -783,19 +784,23 @@ SELECT name, region FROM warehouse.hr.employees;
               <tr><td><em>PENDING</em></td><td>Not checked yet.</td></tr>
               <tr><td><em>OK</em></td><td>The condition is not met.</td></tr>
               <tr><td><em>TRIGGERED</em></td><td>The condition is met.</td></tr>
-              <tr><td><em>ERROR</em></td><td>The query failed. A sample alert whose demo table is missing also shows this.</td></tr>
+              <tr><td><em>ERROR</em></td><td>The query failed or was refused. The alert's owner and administrators see the reason when they select the alert. A sample alert whose demo table is missing also shows this.</td></tr>
               <tr><td><em>MUTED</em></td><td>Still checked, but left out of the triggered count and the bell.</td></tr>
             </tbody>
           </table>
         </div>
         <p>The <strong>bell</strong> at the top shows how many alerts are triggered. <em>Run Check Now</em> checks an alert at once. The last 100 checks of each alert are kept, and <em>Evaluation Audit History</em> shows the latest 50. To stop the scheduled checks, edit the alert and turn off <em>Enable background evaluation scheduler</em>.</p>
-        <div class="callout important">
-          <div class="callout-icon"><i class="ph ph-warning"></i></div>
-          <div class="callout-body">
-            <div class="callout-title">Do not use alerts for confidential data</div>
-            <p><em>Share alert with entire team / workspace</em> only controls whose list the alert appears in. <strong>It does not protect the alert</strong>, its query or its results. Do not put confidential values in an alert.</p>
-          </div>
+        <h4 id="alerts-access">Who can see and change an alert</h4>
+        <div class="table-wrapper">
+          <table>
+            <thead><tr><th>Who</th><th>Shared alert</th><th>Private alert</th></tr></thead>
+            <tbody>
+              <tr><td>Owner and administrators</td><td>Everything: values, errors, run, edit, mute and delete</td><td>The same</td></tr>
+              <tr><td>Other studio users</td><td>The alert, its query, its condition and the status of each check. <strong>No values or error messages</strong>, and no changes</td><td>Nothing</td></tr>
+            </tbody>
+          </table>
         </div>
+        <p><em>Share alert with entire team / workspace</em> is on for a new alert. Turn it off if the query, the threshold or the status itself is confidential.</p>
         <h4 id="notification-channels">Notification channels</h4>
         <p>Administrators manage the channels under <em>Platform Settings</em>. Turn each channel on and save before you use it.</p>
         <ul>

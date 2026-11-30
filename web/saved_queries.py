@@ -304,6 +304,23 @@ def get_saved_query(query_id: str) -> Optional[Dict[str, Any]]:
     return next((item for item in queries if item.get("id") == query_id), None)
 
 
+def access_level(q: Dict[str, Any], user: Dict[str, Any]) -> Optional[str]:
+    """owner | edit | view | None for a user on a saved query. Sharing (web/groups.py) can grant VIEW or EDIT to users and groups; only the
+    owner or an admin changes who it is shared with or deletes it. Starter/default queries are visible to everyone and editable by admins."""
+    from web.groups import permission_of
+    if user.get("role") == "admin":
+        return "owner"
+    name = user.get("username", "")
+    if name and name in (q.get("owner"), q.get("created_by")):
+        return "owner"
+    granted = permission_of(user, "saved_query", q.get("id", ""))
+    if granted == "EDIT":
+        return "edit"
+    if granted == "VIEW" or q.get("is_starter") or q.get("id") in {d["id"] for d in get_default_saved_queries()}:
+        return "view"
+    return None
+
+
 def create_saved_query(data: Dict[str, Any]) -> Dict[str, Any]:
     """Creates a new saved query and persists it."""
     queries = load_saved_queries()
