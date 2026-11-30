@@ -174,6 +174,15 @@ print(d['id'])
         got = role("appr")
         check("a refused role change puts the menu back to the real role", got and got["value"] == "release_approver", got)
         ap.unroute("**/api/users/*")
+        ap.evaluate("() => { const d = Alpine.$data(document.querySelector('[x-data]')); d.iamTab = 'groups'; return d.loadGroups(); }")
+        def pick(name):
+            ap.evaluate("(n) => { const d = Alpine.$data(document.querySelector('[x-data]')); return d.selectGroup(d.groupsList.find(g => g.name === n)); }", name)
+            ap.wait_for_function("(n) => document.querySelector('[data-testid=group-name]')?.value === n", arg=name, timeout=8000)
+        pick("supplier_acme")
+        check("an audience has no Delete group button in IAM, but a pointer to the Supplier portal page",
+              not ap.locator("[data-testid=group-delete]").is_visible() and ap.locator("[data-testid=group-audience-note]").is_visible())
+        pick("release approvers")
+        check("an ordinary group keeps the button", ap.locator("[data-testid=group-delete]").is_visible() and not ap.locator("[data-testid=group-audience-note]").is_visible())
         ap.evaluate("() => { Alpine.$data(document.querySelector('[x-data]')).showIamModal = false; }")
 
         # ---------------- the approver approves

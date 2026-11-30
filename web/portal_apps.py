@@ -229,7 +229,7 @@ def set_app_audiences(dashboard_id: str, audiences: List[str], actor: Dict[str, 
 
 
 def remove_audience_everywhere(gid: str, actor: Any) -> None:
-    """A deleted audience is taken off every app (called by groups.delete_group, whichever route deleted it): one left behind fails
+    """A deleted audience is taken off every app (called by groups.delete_group): one left behind fails
     `validate_portal_app`, so the app's other audiences got no data."""
     from web.dashboards import load_dashboards_store, save_dashboards_store
     store = load_dashboards_store()

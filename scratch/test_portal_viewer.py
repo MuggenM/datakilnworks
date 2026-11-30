@@ -335,28 +335,27 @@ try:
 
     print("audience_deleted")
     portal_apps.QUERY_LIMITER.reset()
-    for route in ("/api/portal/audiences/", "/api/groups/"):
-        gone_aud = portal_admin.create_audience("supplier_gone", "", "admin")
-        groups.grant("schema", "warehouse.dbo", f"group:{gone_aud['id']}", "SELECT", "admin")
-        portal_store.create_dataset({"name": "orders", "audience_group_id": gone_aud["id"], "source_sql": "SELECT id FROM warehouse.dbo.orders", "columns": ["id"]}, admin)
-        only = dashboard_apps.materialize({"pages": [{"id": "p1", "title": "x"}], "widgets": [{"type": "table", "title": "t", "page": "p1", "query": "SELECT id FROM ds.orders"}]},
-                                          "Only theirs", "", "admin")
-        dashboard_apps._save_new(only, "admin")
-        check(f"(DELETE {route}: one app released to acme and another audience, one only to the other)", put(acme, gone_aud) == 200
-              and A.put(f"/api/portal/apps/{only['id']}", json={"audiences": [gone_aud["id"]]}).status_code == 200)
-        wq = lambda: J.post(f"/portal/api/apps/{appC['id']}/widgets/{cid}/query", json={})
-        check("(acme reads the shared app)", wq().status_code == 200, wq().text[:200])
-        r = A.delete(route + gone_aud["id"])
-        check("(the audience is deleted)", r.status_code == 200 and groups.get_group(gone_aud["id"]) is None, (r.status_code, r.text[:200]))
-        r = wq()
-        check("the remaining audience still gets the shared app's data", r.status_code == 200 and r.json().get("rows"), (r.status_code, r.text[:200]))
-        apps_now = {d["id"]: d for d in load_dashboards_store()}
-        check("the deleted audience is off the shared app, the other one stays", apps_now[appC["id"]].get("portal") == {"audiences": [acme["id"]]}, apps_now[appC["id"]].get("portal"))
-        check("an app released to nobody else is no longer released", "portal" not in apps_now[only["id"]], apps_now[only["id"]].get("portal"))
-        check("an app of another audience is untouched", apps_now[appA["id"]].get("portal") == {"audiences": [acme["id"]]}, apps_now[appA["id"]].get("portal"))
-        un = [(a["detail"] or {}).get("app") for a in portal_store.audit_rows(audience=gone_aud["id"], events=["app_unreleased"])]
-        check("both changes are audited, once each, under the admin's name", sorted(un) == sorted([appC["id"], only["id"]])
-              and {a["actor_name"] for a in portal_store.audit_rows(audience=gone_aud["id"], events=["app_unreleased"])} == {"admin"}, un)
+    gone_aud = portal_admin.create_audience("supplier_gone", "", "admin")
+    groups.grant("schema", "warehouse.dbo", f"group:{gone_aud['id']}", "SELECT", "admin")
+    portal_store.create_dataset({"name": "orders", "audience_group_id": gone_aud["id"], "source_sql": "SELECT id FROM warehouse.dbo.orders", "columns": ["id"]}, admin)
+    only = dashboard_apps.materialize({"pages": [{"id": "p1", "title": "x"}], "widgets": [{"type": "table", "title": "t", "page": "p1", "query": "SELECT id FROM ds.orders"}]},
+                                      "Only theirs", "", "admin")
+    dashboard_apps._save_new(only, "admin")
+    check("(one app released to acme and another audience, one only to the other)", put(acme, gone_aud) == 200
+          and A.put(f"/api/portal/apps/{only['id']}", json={"audiences": [gone_aud["id"]]}).status_code == 200)
+    wq = lambda: J.post(f"/portal/api/apps/{appC['id']}/widgets/{cid}/query", json={})
+    check("(acme reads the shared app)", wq().status_code == 200, wq().text[:200])
+    r = A.delete(f"/api/portal/audiences/{gone_aud['id']}")
+    check("(the audience is deleted)", r.status_code == 200 and groups.get_group(gone_aud["id"]) is None, (r.status_code, r.text[:200]))
+    r = wq()
+    check("the remaining audience still gets the shared app's data", r.status_code == 200 and r.json().get("rows"), (r.status_code, r.text[:200]))
+    apps_now = {d["id"]: d for d in load_dashboards_store()}
+    check("the deleted audience is off the shared app, the other one stays", apps_now[appC["id"]].get("portal") == {"audiences": [acme["id"]]}, apps_now[appC["id"]].get("portal"))
+    check("an app released to nobody else is no longer released", "portal" not in apps_now[only["id"]], apps_now[only["id"]].get("portal"))
+    check("an app of another audience is untouched", apps_now[appA["id"]].get("portal") == {"audiences": [acme["id"]]}, apps_now[appA["id"]].get("portal"))
+    un = [(a["detail"] or {}).get("app") for a in portal_store.audit_rows(audience=gone_aud["id"], events=["app_unreleased"])]
+    check("both changes are audited, once each, under the admin's name", sorted(un) == sorted([appC["id"], only["id"]])
+          and {a["actor_name"] for a in portal_store.audit_rows(audience=gone_aud["id"], events=["app_unreleased"])} == {"admin"}, un)
     put()
 
     print("stale_answers_503")
