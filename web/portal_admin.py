@@ -95,7 +95,7 @@ def create_audience(name: str, description: str, actor: str) -> Dict[str, Any]:
         groups.grant("schema", f"{portal_store.CATALOG_ID}.{slug}", f"group:{g['id']}", "SELECT", actor)
     except Exception:
         portal_store.forget_audience(g["id"])
-        groups.delete_group(g["id"], actor)
+        groups.delete_group(g["id"], actor, portal_cleanup=True)
         raise
     _audit(actor, "audience_created", f"group:{g['name']}", {"name": g["name"], "schema": slug}, audience=g["id"])
     return {**g, "slug": slug}
@@ -209,7 +209,7 @@ def delete_audience(gid: str, actor: Any) -> None:
         auth.update_user(m["id"], is_active=False)          # revokes the sessions too
         auth.revoke_user_sessions(m["id"], "audience deleted")
     slug = portal_store.audience_slug(gid)
-    groups.delete_group(gid, actor_name)
+    groups.delete_group(gid, actor_name, portal_cleanup=True)
     if slug:
         d = os.path.join(portal_store.catalog_path(), slug)
         if os.path.isdir(d) and not os.path.islink(d):

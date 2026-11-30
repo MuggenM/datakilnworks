@@ -174,6 +174,15 @@ print(d['id'])
         got = role("appr")
         check("a refused role change puts the menu back to the real role", got and got["value"] == "release_approver", got)
         ap.unroute("**/api/users/*")
+        ap.evaluate("() => { const d = Alpine.$data(document.querySelector('[x-data]')); d.iamTab = 'groups'; return d.loadGroups(); }")
+        def pick(name):
+            ap.evaluate("(n) => { const d = Alpine.$data(document.querySelector('[x-data]')); return d.selectGroup(d.groupsList.find(g => g.name === n)); }", name)
+            ap.wait_for_function("(n) => document.querySelector('[data-testid=group-name]')?.value === n", arg=name, timeout=8000)
+        pick("supplier_acme")
+        check("an audience has no Delete group button in IAM, but a pointer to the Supplier portal page",
+              not ap.locator("[data-testid=group-delete]").is_visible() and ap.locator("[data-testid=group-audience-note]").is_visible())
+        pick("release approvers")
+        check("an ordinary group keeps the button", ap.locator("[data-testid=group-delete]").is_visible() and not ap.locator("[data-testid=group-audience-note]").is_visible())
         ap.evaluate("() => { Alpine.$data(document.querySelector('[x-data]')).showIamModal = false; }")
 
         # ---------------- the approver approves
@@ -184,6 +193,8 @@ print(d['id'])
         rp.wait_for_selector("[data-testid=portal-releases-view]", state="visible", timeout=15000)
         check("the approver lands on the Releases view with only that in the navigation",
               rp.locator("[data-testid=approver-nav]").is_visible() and not rp.locator("[data-testid=nav-portal]").is_visible())
+        pill = rp.locator('button[\\@click="userMenuOpen = !userMenuOpen"]').inner_text().split()
+        check("the approver's badge says APPROVER, not USER", "APPROVER" in pill and "USER" not in pill, pill)
         rp.wait_for_selector("[data-release=orders]", timeout=15000); rp.click("[data-release=orders]")
         rp.wait_for_selector("[data-testid=release-profile]", state="visible")
         prof = rp.inner_text("[data-testid=release-profile]")

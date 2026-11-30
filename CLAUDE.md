@@ -142,7 +142,9 @@ docker compose exec datakilnworks-studio python scratch/test_sql_native_inferenc
   15 s in `startup_event`) starts the managed job of every stale/unbuilt approved or published dataset, once: not while it runs,
   and not again for the same rules after a failed or blocked attempt. `drop_copy` deletes the copy's files and tags (audited with
   the reason). `DELETE /api/portal/audiences/{gid}` (`portal_admin.delete_audience`) withdraws and drops every copy, removes the
-  managed jobs, deactivates the members (sessions revoked, accounts kept), deletes the group and its schema.
+  managed jobs, deactivates the members (sessions revoked, accounts kept), deletes the group and its schema. It is the only way:
+  `groups.delete_group` refuses an audience without `portal_cleanup=True` (`DELETE /api/groups/{id}` = 409, no button in IAM): it
+  used to skip all of that.
   **Release flow** (`web/portal_release.py`): `submit` (admin; draft -> pending_review) freezes a dry build's profile + hash;
   `approve(gdpr_ref)` / `reject(reason)` by a member of the approver team AT DECISION TIME, never the preparer (`submitted_by`),
   GDPR reference 1-200 chars; every transition is one conditional `UPDATE ... WHERE state IN (...)` (rowcount 0 =
@@ -176,8 +178,9 @@ docker compose exec datakilnworks-studio python scratch/test_sql_native_inferenc
   released audience (`_release_status`) `visible` (what `_visible` says AND `validate_portal_app` passes), `datasets`, `waiting`
   (datasets not published) and `problem`. UI: *Release to audience* (`appRelease` dialog, `openAppRelease` / `saveAppRelease`) on
   an app's card under Apps and in the Supplier portal view's Apps table, both admin-only; `portalUnshown` marks a published dataset no visible
-  app reads. A deleted audience's id stays on an app and makes it fail validation for its other audiences; saving the
-  dialog drops it (no checkbox). **Studio preview of `ds.` widgets** (`reads_datasets` / `preview_widget` / `preview_info`; async
+  app reads. A deleted audience is taken off every app (`remove_audience_everywhere`, called by `groups.delete_group`;
+  audited `app_unreleased`): an id left behind failed validation for the app's other audiences. Ids left
+  by a deletion before this fix go when the dialog is saved (no checkbox). **Studio preview of `ds.` widgets** (`reads_datasets` / `preview_widget` / `preview_info`; async
   `dashboard_apps.portal_previews`, used by the dashboard GET / `POST .../query`, widget add / edit and `preview-widget` with
   `dashboard_id`, `type`): ADMIN only, under the admin's own principal (grants nothing new), only `published` datasets whose copy is
   `ok`, after the same `validate_portal_app` (a `text` type is refused: validation skips its query), row limit and timeout; each in a

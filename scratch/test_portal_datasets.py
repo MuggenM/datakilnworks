@@ -422,6 +422,18 @@ try:
     approve(d3["id"]); portal_build.sync_job(portal_store.get_dataset(d3["id"]))
     check("(gamma's copy is built)", portal_build.run_task(d3["id"], conn())["status"] == "ok" and os.path.isdir(portal_store.copy_location(d3)))
     gloc, gschema = portal_store.copy_location(d3), os.path.join(portal_store.catalog_path(), "supplier_gamma")
+    r = A.delete(f"/api/groups/{gamma['id']}")
+    check("the groups route refuses an audience (it would skip the portal's cleanup) and says where to delete it", r.status_code == 409 and "Supplier portal" in r.text, (r.status_code, r.text[:200]))
+    check("...and nothing changed: the audience, its copy, release, grant and the supplier's session are all still there",
+          (groups.get_group(gamma["id"]) or {}).get("kind") == "audience" and os.path.isdir(gloc) and portal_store.get_dataset(d3["id"])["state"] == "published"
+          and groups.list_grants("schema", "portal.supplier_gamma") != [] and auth.session_user(gtok, surface="portal") is not None)
+    try:
+        groups.delete_group(gamma["id"], "admin"); refused = False
+    except groups.MembershipConflict:
+        refused = True
+    check("...also for code that calls groups.delete_group directly", refused and groups.get_group(gamma["id"]) is not None)
+    plain = groups.create_group("just a group", "", "admin")
+    check("an ordinary group is still deleted there", A.delete(f"/api/groups/{plain['id']}").status_code == 200 and groups.get_group(plain["id"]) is None)
     r = A.delete(f"/api/portal/audiences/{gamma['id']}")
     check("an admin deletes the audience", r.status_code == 200, (r.status_code, r.text[:200]))
     check("every copy is dropped", not os.path.exists(gloc) and not os.path.exists(gschema))

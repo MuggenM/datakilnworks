@@ -345,6 +345,15 @@ def registration_options(user: Dict[str, Any], headers: Dict[str, str], require_
     return {"challenge_id": cid, "options": json.loads(options_to_json(opts))}
 
 
+NO_USER_VERIFICATION = ("The passkey did not confirm who you are with a PIN, fingerprint or face. "
+                        "If you use a security key without a PIN, set a FIDO2 PIN on it first, then try again.")
+
+
+def _no_user_verification(exc: Exception) -> bool:
+    """Did py_webauthn refuse the response only because the authenticator did not verify its user? (It has no exception class of its own for it.)"""
+    return "user verification is required" in str(exc).lower()
+
+
 def _verify_registration(credential, expected, rp_id, origins, require_uv: bool):
     """(verified, attested, policy): `attested` = a certificate chain was verified against the administrator's trust roots."""
     from webauthn import verify_registration_response
@@ -384,6 +393,8 @@ def finish_registration(user: Dict[str, Any], challenge_id: str, credential: Dic
         v, attested, pol = _verify_registration(credential, expected, rp_id, origins, require_uv)
     except Exception as exc:
         logger.info(f"passkey registration for {user.get('username')} refused: {exc}")
+        if _no_user_verification(exc):
+            raise WebAuthnError(NO_USER_VERIFICATION)
         raise WebAuthnError("The passkey could not be verified. Try again, or use another authenticator." if pol_mode() != "require" else
                             "This authenticator could not be verified. Your organisation only accepts authenticators that prove their make and model (attestation).")
     aaguid = str(getattr(v, "aaguid", "") or "").lower()
@@ -468,6 +479,8 @@ def finish_authentication(challenge_id: str, credential: Dict[str, Any], headers
                                            require_user_verification=(not user_id) or reauth)
     except Exception as exc:
         logger.info(f"passkey assertion refused ({purpose}): {exc}")
+        if _no_user_verification(exc):
+            raise WebAuthnError(NO_USER_VERIFICATION)
         raise WebAuthnError("The passkey could not be verified." + (" Its signature counter went backwards: it may have been cloned." if "sign count" in str(exc).lower() else ""))
     c = _conn()
     try:

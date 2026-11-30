@@ -60,8 +60,8 @@ def _rid(resource_type: str, resource_id: str) -> str:
 
 
 class MembershipConflict(ValueError):
-    """A membership the supplier-portal rules forbid (an external account outside exactly one audience, an internal one in an
-    audience). The group endpoints answer 409."""
+    """Something the supplier-portal rules forbid: an external account outside exactly one audience, an internal one in an
+    audience, or deleting an audience as if it were an ordinary group. The group endpoints answer 409."""
 
 
 class GroupError(ValueError):
@@ -187,11 +187,15 @@ def update_group(group_id: str, name: Optional[str], description: Optional[str],
     return get_group(group_id)
 
 
-def delete_group(group_id: str, actor: str) -> None:
-    """Deleting a group removes every grant it held, so nobody keeps access through a group that no longer exists."""
+def delete_group(group_id: str, actor: str, portal_cleanup: bool = False) -> None:
+    """Deleting a group removes every grant it held, so nobody keeps access through a group that no longer exists. An audience is
+    refused unless its caller does the rest (`portal_cleanup`, only portal_admin): its copies, releases and supplier accounts
+    would stay behind."""
     cur = get_group(group_id)
     if not cur:
         raise LookupError("Group not found.")
+    if cur["kind"] == "audience" and not portal_cleanup:
+        raise MembershipConflict("This group is a supplier portal audience. Delete it on the Supplier portal page, which also deletes its data copies and deactivates its accounts.")
     c = _conn()
     try:
         c.execute("DELETE FROM user_group_members WHERE group_id = ?", (group_id,))
@@ -211,6 +215,12 @@ def delete_group(group_id: str, actor: str) -> None:
         policies.remove_group_everywhere(group_id, actor)
     except Exception as exc:
         logger.warning(f"governance policies of group {group_id} not cleaned: {exc}")
+    if cur.get("kind") == "audience":
+        try:
+            from web import portal_apps
+            portal_apps.remove_audience_everywhere(group_id, actor)
+        except Exception as exc:
+            logger.warning(f"released apps of audience {group_id} not cleaned: {exc}")
     _audit(actor, "GROUP_DELETE", f"group:{cur['name']}", {"group_id": group_id})
 
 
