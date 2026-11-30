@@ -228,6 +228,25 @@ def set_app_audiences(dashboard_id: str, audiences: List[str], actor: Dict[str, 
     return {"id": d["id"], "name": d.get("name"), "portal": d.get("portal")}
 
 
+def remove_audience_everywhere(gid: str, actor: Any) -> None:
+    """A deleted audience is taken off every app (called by groups.delete_group, whichever route deleted it): one left behind fails
+    `validate_portal_app`, so the app's other audiences got no data."""
+    from web.dashboards import load_dashboards_store, save_dashboards_store
+    store = load_dashboards_store()
+    changed = [d for d in store if gid in ((d.get("portal") or {}).get("audiences") or [])]
+    if not changed:
+        return
+    for d in changed:
+        left = [a for a in d["portal"]["audiences"] if a != gid]
+        if left:
+            d["portal"] = {"audiences": left}
+        else:
+            d.pop("portal")
+    save_dashboards_store(store)
+    for d in changed:
+        portal_store.audit(actor, "app_unreleased", audience=gid, detail={"app": d["id"], "name": d.get("name")})
+
+
 def _release_status(dash: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Per audience the app is released to: does its supplier see it (`_visible`, and the portal would run its queries), and if not,
     which datasets it waits for or what is wrong."""

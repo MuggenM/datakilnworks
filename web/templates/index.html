@@ -1022,7 +1022,7 @@
             <!-- Role Badge -->
             <span class="text-[9px] font-mono uppercase px-1.5 py-0.2 rounded font-semibold"
                   :class="currentUser.role === 'admin' ? 'bg-rose-100 text-rose-800 border border-rose-300 dark:bg-rose-950/80 dark:text-rose-300 dark:border-rose-800/80' : (currentUser.role === 'power_user' ? 'bg-amber-100 text-amber-800 border border-amber-300 dark:bg-amber-950/80 dark:text-amber-300 dark:border-amber-800/80' : 'bg-sky-100 text-sky-800 border border-sky-300 dark:bg-sky-950/80 dark:text-sky-300 dark:border-sky-800/80')"
-                  x-text="currentUser.role === 'admin' ? 'ADMIN' : (currentUser.role === 'power_user' ? 'POWER USER' : 'USER')">
+                  x-text="currentUser.role === 'admin' ? 'ADMIN' : (currentUser.role === 'power_user' ? 'POWER USER' : (currentUser.role === 'release_approver' ? 'APPROVER' : 'USER'))">
             </span>
             <i class="ph ph-caret-down text-[10px] text-slate-400"></i>
           </button>

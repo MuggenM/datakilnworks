@@ -211,6 +211,12 @@ def delete_group(group_id: str, actor: str) -> None:
         policies.remove_group_everywhere(group_id, actor)
     except Exception as exc:
         logger.warning(f"governance policies of group {group_id} not cleaned: {exc}")
+    if cur.get("kind") == "audience":
+        try:
+            from web import portal_apps
+            portal_apps.remove_audience_everywhere(group_id, actor)
+        except Exception as exc:
+            logger.warning(f"released apps of audience {group_id} not cleaned: {exc}")
     _audit(actor, "GROUP_DELETE", f"group:{cur['name']}", {"group_id": group_id})
 
 

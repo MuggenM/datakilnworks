@@ -184,6 +184,8 @@ print(d['id'])
         rp.wait_for_selector("[data-testid=portal-releases-view]", state="visible", timeout=15000)
         check("the approver lands on the Releases view with only that in the navigation",
               rp.locator("[data-testid=approver-nav]").is_visible() and not rp.locator("[data-testid=nav-portal]").is_visible())
+        pill = rp.locator('button[\\@click="userMenuOpen = !userMenuOpen"]').inner_text().split()
+        check("the approver's badge says APPROVER, not USER", "APPROVER" in pill and "USER" not in pill, pill)
         rp.wait_for_selector("[data-release=orders]", timeout=15000); rp.click("[data-release=orders]")
         rp.wait_for_selector("[data-testid=release-profile]", state="visible")
         prof = rp.inner_text("[data-testid=release-profile]")

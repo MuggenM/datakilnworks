@@ -176,8 +176,9 @@ docker compose exec datakilnworks-studio python scratch/test_sql_native_inferenc
   released audience (`_release_status`) `visible` (what `_visible` says AND `validate_portal_app` passes), `datasets`, `waiting`
   (datasets not published) and `problem`. UI: *Release to audience* (`appRelease` dialog, `openAppRelease` / `saveAppRelease`) on
   an app's card under Apps and in the Supplier portal view's Apps table, both admin-only; `portalUnshown` marks a published dataset no visible
-  app reads. A deleted audience's id stays on an app and makes it fail validation for its other audiences; saving the
-  dialog drops it (no checkbox). **Studio preview of `ds.` widgets** (`reads_datasets` / `preview_widget` / `preview_info`; async
+  app reads. A deleted audience is taken off every app (`remove_audience_everywhere`, called by `groups.delete_group`, so
+  `DELETE /api/groups/{id}` too; audited `app_unreleased`): an id left behind failed validation for the app's other audiences. Ids left
+  by a deletion before this fix go when the dialog is saved (no checkbox). **Studio preview of `ds.` widgets** (`reads_datasets` / `preview_widget` / `preview_info`; async
   `dashboard_apps.portal_previews`, used by the dashboard GET / `POST .../query`, widget add / edit and `preview-widget` with
   `dashboard_id`, `type`): ADMIN only, under the admin's own principal (grants nothing new), only `published` datasets whose copy is
   `ok`, after the same `validate_portal_app` (a `text` type is refused: validation skips its query), row limit and timeout; each in a
