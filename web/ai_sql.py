@@ -4,17 +4,17 @@ Provides Databricks-compatible SQL functions:
 - ai_predict(model_name, features_json) -> JSON string with full prediction metadata
 - ai_score(model_name, features_json)   -> DOUBLE primary score / probability
 - ai_classify(model_name, features_json)-> VARCHAR predicted class / risk tier / alert level
-- ai_query(model_or_prompt, input_val)  -> VARCHAR Databricks ai_query() emulation
-- ai_explain(model_name, features_json) -> VARCHAR human-readable recommendation & reasoning
+- ai_query(model_name, input_val)       -> VARCHAR a registered model's result (no LLM)
+- ai_explain(model_name, features_json) -> VARCHAR recommendation text
+A prediction that cannot be made fails the query; a sample model's result is marked DEMO.
 
 Works natively across local DuckDB queries, clustered compute nodes, and Monaco SQL Editor.
 """
 
-import os
+import decimal
 import json
-import math
 import logging
-from typing import Dict, Any, Optional
+from typing import Any, Dict, List
 
 logger = logging.getLogger("localspark.ai_sql")
 
@@ -49,163 +49,71 @@ def parse_features(features_input: Any) -> Dict[str, Any]:
     return {"value": features_input}
 
 
-def predict_scalar(model_name: str, features_input: Any) -> str:
-    """
-    Databricks-compatible predict(model, features) scalar UDF.
-    Evaluates model against feature record and returns primary prediction
-    (predicted class, label, tier, or continuous value) as VARCHAR.
-    Usage:
-        SELECT predict('employee_turnover_predictor', {'salary': 85000, 'tenure_years': 2.0});
-        SELECT predict('finance.risk.credit_evaluator', json_object('income', 75000, 'debt', 12000));
-        SELECT predict('employee_turnover_predictor@champion', {'salary': salary, 'tenure_years': tenure});
-    """
+def _score(model_name: Any, features_input: Any) -> Dict[str, Any]:
+    """The answer for one record. An error must fail the query: a placeholder in a column (0.0, "UNKNOWN") reads like a prediction."""
+    from web.serving import PredictionError, score_model
+    name = str(model_name).strip()
     try:
-        from web.serving import score_model
-        payload = parse_features(features_input)
-        res = score_model(str(model_name).strip(), payload)
-        if res.get("predictions") and len(res["predictions"]) > 0:
-            p = res["predictions"][0]
-            for key in ["prediction", "class", "risk_tier", "alert_level", "label", "turnover_probability", "failure_probability", "score"]:
-                if key in p and p[key] is not None:
-                    return str(p[key])
-            return json.dumps(p)
-        return "UNKNOWN"
-    except Exception as e:
-        logger.error(f"Error in predict('{model_name}'): {e}")
-        return f"ERROR: {e}"
+        return score_model(name, parse_features(features_input))
+    except PredictionError as e:
+        raise PredictionError(f"No prediction from '{name}': {e}.") from None
+
+
+def _pick(res: Dict[str, Any], keys: List[str], what: str) -> str:
+    value = next((res["predictions"][0][k] for k in keys if res["predictions"][0].get(k) is not None), None)
+    if value is None:
+        raise ValueError(f"The model '{res['model_name']}' returns no {what}.")
+    return f"DEMO: {value}" if res["demo"] else str(value)
+
+
+def predict_scalar(model_name: str, features_input: Any) -> str:
+    """predict(model, features): the model's prediction (class, label or value) as VARCHAR; "DEMO: ..." for a sample model.
+        SELECT predict('finance.risk.credit_model@champion', {'income': 75000, 'debt': 12000});"""
+    return _pick(_score(model_name, features_input), ["prediction", "risk_tier", "alert_level"], "prediction")
 
 
 def predict_score_scalar(model_name: str, features_input: Any) -> float:
-    """
-    Databricks-compatible predict_score(model, features) scalar UDF.
-    Returns primary continuous probability or regression prediction score as a DOUBLE.
-    Usage:
-        SELECT * FROM warehouse.dbo.silver_employees
-        WHERE predict_score('employee_turnover_predictor', {'salary': salary, 'tenure_years': tenure}) > 0.60;
-    """
-    try:
-        from web.serving import score_model
-        payload = parse_features(features_input)
-        res = score_model(str(model_name).strip(), payload)
-        if res.get("predictions") and len(res["predictions"]) > 0:
-            p = res["predictions"][0]
-            for key in ["probability", "turnover_probability", "failure_probability", "score", "confidence"]:
-                if key in p and p[key] is not None:
-                    return float(p[key])
-        return 0.0
-    except Exception as e:
-        logger.error(f"Error in predict_score('{model_name}'): {e}")
-        return 0.0
+    """predict_score(model, features): the probability, or the value of a regression, as DOUBLE. A number cannot be marked as a demo,
+    so a sample model is refused here."""
+    res = _score(model_name, features_input)
+    if res["demo"]:
+        raise ValueError(f"'{res['model_name']}' is a demo formula, not a trained model, and a number cannot show that. Use ai_predict(), which marks its result as a demo.")
+    value = res["predictions"][0].get("score")
+    if value is None:
+        raise ValueError(f"The model '{res['model_name']}' returns no score, only a label. Use predict().")
+    return float(value)
 
 
 def ai_predict_scalar(model_name: str, features_input: Any) -> str:
-    """
-    Evaluates model against feature record and returns complete prediction object as JSON.
-    Usage:
-        SELECT ai_predict('employee_turnover_predictor', json_object('salary', 85000, 'tenure_years', 2.0))
-        SELECT ai_predict('employee_turnover_predictor', {'salary': 85000, 'tenure_years': 2.0}) ->> '$.recommendation'
-    """
-    try:
-        from web.serving import score_model
-        payload = parse_features(features_input)
-        res = score_model(str(model_name).strip(), payload)
-        if res.get("predictions") and len(res["predictions"]) > 0:
-            pred = dict(res["predictions"][0])
-            pred["model_name"] = res.get("model_name")
-            pred["model_version"] = res.get("model_version")
-            pred["stage"] = res.get("stage")
-            return json.dumps(pred)
-        return json.dumps({"error": "No prediction generated", "model": model_name})
-    except Exception as e:
-        logger.error(f"Error in ai_predict('{model_name}'): {e}")
-        return json.dumps({"error": str(e), "model": model_name})
+    """ai_predict(model, features): the whole prediction as JSON, with "demo": true for a sample model."""
+    res = _score(model_name, features_input)
+    return json.dumps({**res["predictions"][0], "demo": res["demo"], "model_name": res["model_name"], "model_version": res["model_version"],
+                       "stage": res["stage"]}, default=lambda v: float(v) if isinstance(v, decimal.Decimal) else str(v))
 
 
 def ai_score_scalar(model_name: str, features_input: Any) -> float:
-    """
-    Returns the primary continuous probability or prediction score as a DOUBLE.
-    Usage:
-        SELECT * FROM warehouse.dbo.silver_employees
-        WHERE ai_score('employee_turnover_predictor', {'salary': salary, 'tenure_years': tenure}) > 0.60;
-    """
+    """ai_score(model, features): the same as predict_score()."""
     return predict_score_scalar(model_name, features_input)
 
 
 def ai_classify_scalar(model_name: str, features_input: Any) -> str:
-    """
-    Returns the predicted category, risk tier, or alert label as a VARCHAR.
-    Usage:
-        SELECT 
-            department,
-            ai_classify('employee_turnover_predictor', {'salary': salary, 'tenure_years': tenure}) AS tier,
-            COUNT(*)
-        FROM warehouse.dbo.silver_employees
-        GROUP BY 1, 2;
-    """
-    try:
-        from web.serving import score_model
-        payload = parse_features(features_input)
-        res = score_model(str(model_name).strip(), payload)
-        if res.get("predictions") and len(res["predictions"]) > 0:
-            p = res["predictions"][0]
-            for key in ["risk_tier", "alert_level", "label", "tier", "class", "prediction"]:
-                if key in p and p[key] is not None:
-                    return str(p[key])
-        return "UNKNOWN"
-    except Exception as e:
-        logger.error(f"Error in ai_classify('{model_name}'): {e}")
-        return f"ERROR: {e}"
+    """ai_classify(model, features): the risk tier (from the probability) or the label. It does not classify text."""
+    return _pick(_score(model_name, features_input), ["risk_tier", "alert_level", "label"], "label")
 
 
 def ai_explain_scalar(model_name: str, features_input: Any) -> str:
-    """
-    Returns actionable recommendation or explanation string for the prediction.
-    Usage:
-        SELECT employee_id, ai_explain('employee_turnover_predictor', {'salary': salary, 'tenure_years': tenure}) AS next_steps
-        FROM warehouse.dbo.silver_employees;
-    """
-    try:
-        from web.serving import score_model
-        payload = parse_features(features_input)
-        res = score_model(str(model_name).strip(), payload)
-        if res.get("predictions") and len(res["predictions"]) > 0:
-            p = res["predictions"][0]
-            for key in ["recommendation", "explanation", "action", "alert_level"]:
-                if key in p and p[key]:
-                    return str(p[key])
-        return "No action required."
-    except Exception as e:
-        return f"Explanation error: {e}"
+    """ai_explain(model, features): the recommendation text. It does not explain the model."""
+    return _pick(_score(model_name, features_input), ["recommendation"], "recommendation")
 
 
 def ai_query_scalar(model_or_prompt: str, input_val: Any) -> str:
-    """
-    Databricks-compatible ai_query() emulation.
-    Can query an ML model (if registered) or an AI prompt / LLM completion.
-    Usage:
-        SELECT ai_query('employee_turnover_predictor', {'salary': 75000, 'tenure_years': 3})
-    """
+    """ai_query(model, features): a registered model's result, or an error. Any other name returns its input with a label: there is
+    no LLM behind this function."""
     target = str(model_or_prompt).strip()
-    # 1. Try ML model scoring first
-    try:
-        from web.serving import get_registered_model, score_model
-        model = get_registered_model(target)
-        if model:
-            payload = parse_features(input_val)
-            res = score_model(target, payload)
-            if res.get("predictions") and len(res["predictions"]) > 0:
-                p = res["predictions"][0]
-                # Return string representation of primary prediction
-                for key in ["risk_tier", "alert_level", "turnover_probability", "failure_probability", "score", "prediction"]:
-                    if key in p:
-                        return str(p[key])
-                return json.dumps(p)
-    except Exception as e_m:
-        logger.debug(f"Model lookup fallback in ai_query: {e_m}")
-
-    # 2. Heuristic / LLM fallback
-    input_clean = str(input_val).strip()
-    return f"AI[{target}]: {input_clean[:100]}"
+    from web.serving import resolve_model_and_version
+    if resolve_model_and_version(target)[0]:
+        return _pick(_score(target, input_val), ["risk_tier", "alert_level", "score", "prediction"], "prediction")
+    return f"AI[{target}]: {str(input_val).strip()[:100]}"
 
 
 def register_duckdb_ai_functions(duckdb_py_conn):

@@ -113,13 +113,13 @@ This was the least accurate part of the earlier version: it gave DKW 9 out of 9.
 | Classify text | ✅ † | ✅ † | ❌ `ai_classify` takes a model name and features. Text with labels gives an error |
 | Summarise, translate, sentiment | ✅ † | ✅ † | ❌ The functions do not exist |
 | Vector search | ✅ † | ✅ † | ❌ `vector_search` does not exist |
-| Predict with a registered model | ✅ † | ✅ † | ⚠️ `predict` and `ai_score`. See the warning below |
+| Predict with a registered model | ✅ † | ✅ † | ⚠️ `predict` and `predict_score`: the model's own prediction or an error. Loading model files is off by default, see below |
 | Choose a model version by alias | ✅ † | Not checked | ✅ For example `@champion` |
 | Explain a prediction | ⚠️ SHAP in Python † | ✅ [Shapley values, also from SQL (the overview calls it a preview)][sf-explain] | ❌ `ai_explain` returns a recommendation text, or "No action required.". It does not explain the model |
 
-> **Warning: a prediction may not come from your model.** Loading pickled models is off unless `MODEL_PICKLE_LOADING=on`, because loading
-> one runs its code as the studio. If no model can be loaded or scoring fails, `predict` and the model endpoints **use a fixed formula
-> without saying so**. Don't base decisions on a prediction unless you have confirmed that your own model produced it.
+> **Predictions:** they come from the registered model, or you get an error. Loading pickled models is off unless
+> `MODEL_PICKLE_LOADING=on`, because loading one runs its code as the studio. **So with the default setting, your own models can't make
+> predictions.** The two sample models are demo formulas and say so in every result.
 
 ## 7. Machine learning and LLM tracing
 
@@ -127,7 +127,7 @@ This was the least accurate part of the earlier version: it gave DKW 9 out of 9.
 |---|---|---|---|
 | Experiment tracking | ✅ MLflow † | ✅ [Runs, metrics and comparison][sf-exp] | ⚠️ An MLflow-style API and screens, not the full MLflow server |
 | Model registry | ✅ † | ✅ † | ✅ Versions, stages and aliases |
-| Model serving | ✅ † | ✅ [Container services][sf-serve] | ⚠️ Scored inside the studio, with Databricks-style input. There are no separate serving containers, and the warning above applies |
+| Model serving | ✅ † | ✅ [Container services][sf-serve] | ⚠️ Scored inside the studio, with Databricks-style input. There are no separate serving containers, and model loading is off by default |
 | Stops serving when idle | ✅ † | ✅ [Default: stops after 30 min without traffic][sf-serve] | ❌ An endpoint's status can be changed, but there is no serving container to stop |
 | Artifacts | ✅ † | ✅ † | ⚠️ Local artifact store. An S3 store was not confirmed |
 | LLM traces, spans and feedback | ✅ MLflow Tracing † | ✅ [Traces, spans and evaluations][sf-obs] | ✅ Stored and shown in the studio. No built-in automatic evaluation was found |
@@ -202,7 +202,7 @@ hours your team spends on running DKW.
 - **Did not exist:** `ai_summarize`, `ai_translate`, `ai_analyze_sentiment`, `vector_search`, presigned links for volumes, column lineage in
   the lineage view, Genie's confidence score, stopping model serving when idle, and live dbt output.
 - **Did something else:** `ai_query` never calls an LLM, `ai_classify` does not classify text and `ai_explain` does not explain a model.
-  Predictions can come from a fixed formula.
+  Predictions could come from a fixed formula without saying so (fixed later on 1 December 2026).
 - **Too strong:** high availability (one pod), `VERSION AS OF` (not in queries), PNG and SVG export (no button), nine custom colours (removed),
   the result cache (dashboards only), "100% PySpark syntax", and certifications that were "inherited" from the host.
 - **Never measured or tested:** "under 20 ms", "0.05 s" start-up, "10-50 TB", ARM64 and Raspberry Pi, and KubeRay.

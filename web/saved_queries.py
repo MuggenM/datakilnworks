@@ -1,4 +1,5 @@
 import os
+import hashlib
 import json
 import uuid
 import datetime
@@ -143,18 +144,21 @@ def get_default_saved_queries() -> List[Dict[str, Any]]:
         },
         {
             "id": "sq_ai_employee_turnover_scoring",
-            "name": "AI Inference: Employee Attrition Risk Scoring",
-            "description": "Databricks ai_predict / ai_score model inference predicting employee turnover probabilities and retention recommendations.",
+            "name": "Demo: employee turnover with ai_predict()",
+            "description": "Shows how ai_predict() works. The sample model is a fixed formula, not a trained model.",
             "query_text": (
-                "SELECT \n"
-                "    name,\n"
-                "    department,\n"
-                "    salary,\n"
-                "    ai_score('employee_turnover_predictor', json_object('salary', salary, 'tenure_years', 2.5, 'satisfaction_score', 0.45, 'overtime_hours', 12.0)) AS turnover_risk,\n"
-                "    ai_classify('employee_turnover_predictor', json_object('salary', salary, 'tenure_years', 2.5, 'satisfaction_score', 0.45, 'overtime_hours', 12.0)) AS risk_tier,\n"
-                "    ai_explain('employee_turnover_predictor', json_object('salary', salary, 'tenure_years', 2.5, 'satisfaction_score', 0.45, 'overtime_hours', 12.0)) AS recommendation\n"
-                "FROM warehouse.dbo.silver_employees\n"
-                "ORDER BY turnover_risk DESC\n"
+                "-- The sample model is a fixed formula, not a trained model\n"
+                "WITH scored AS (\n"
+                "    SELECT name, department, salary,\n"
+                "        ai_predict('employee_turnover_predictor', json_object('tenure_years', 2.5, 'salary', salary, 'satisfaction_score', 0.45, 'overtime_hours', 12.0)) AS p\n"
+                "    FROM warehouse.dbo.silver_employees\n"
+                ")\n"
+                "SELECT name, department, salary,\n"
+                "    p ->> '$.demo' AS is_demo,\n"
+                "    CAST(p ->> '$.turnover_probability' AS DOUBLE) AS demo_turnover_risk,\n"
+                "    p ->> '$.risk_tier' AS demo_risk_tier\n"
+                "FROM scored\n"
+                "ORDER BY demo_turnover_risk DESC\n"
                 "LIMIT 20;"
             ),
             "warehouse_id": "wh_starter",
@@ -168,8 +172,8 @@ def get_default_saved_queries() -> List[Dict[str, Any]]:
         },
         {
             "id": "sq_ai_predictive_maintenance_forecasting",
-            "name": "AI Inference: Industrial Equipment Failure Risk",
-            "description": "Predictive maintenance model inference estimating failure likelihood, alert tier, and remaining hours to failure.",
+            "name": "Demo: equipment failure with ai_predict()",
+            "description": "Shows how ai_predict() works. The sample model is a fixed formula, not a trained model.",
             "query_text": (
                 "WITH telemetry_samples AS (\n"
                 "    SELECT 101 AS machine_id, 'Hydraulic Pump A' AS machine_name, 5.4 AS vib, 89.0 AS temp, 138.0 AS psi, 7400 AS op_hours\n"
@@ -178,14 +182,18 @@ def get_default_saved_queries() -> List[Dict[str, Any]]:
                 "    UNION ALL\n"
                 "    SELECT 103 AS machine_id, 'Centrifugal Compressor C' AS machine_name, 6.2 AS vib, 96.0 AS temp, 155.0 AS psi, 11200 AS op_hours\n"
                 ")\n"
-                "SELECT \n"
-                "    machine_id,\n"
-                "    machine_name,\n"
-                "    ai_score('equipment_failure_forecaster', json_object('vibration_rms', vib, 'temperature_c', temp, 'pressure_psi', psi, 'operating_hours', op_hours)) AS failure_risk,\n"
-                "    ai_classify('equipment_failure_forecaster', json_object('vibration_rms', vib, 'temperature_c', temp, 'pressure_psi', psi, 'operating_hours', op_hours)) AS alert_level,\n"
-                "    ai_predict('equipment_failure_forecaster', json_object('vibration_rms', vib, 'temperature_c', temp, 'pressure_psi', psi, 'operating_hours', op_hours)) ->> '$.hours_to_failure' AS est_hours_remaining\n"
-                "FROM telemetry_samples\n"
-                "ORDER BY failure_risk DESC;"
+                ", scored AS (\n"
+                "    SELECT machine_id, machine_name,\n"
+                "        ai_predict('equipment_failure_forecaster', json_object('vibration_rms', vib, 'temperature_c', temp, 'pressure_psi', psi, 'operating_hours', op_hours)) AS p\n"
+                "    FROM telemetry_samples\n"
+                ")\n"
+                "SELECT machine_id, machine_name,\n"
+                "    p ->> '$.demo' AS is_demo,\n"
+                "    CAST(p ->> '$.failure_probability' AS DOUBLE) AS demo_failure_risk,\n"
+                "    p ->> '$.alert_level' AS demo_alert_level,\n"
+                "    p ->> '$.hours_to_failure' AS demo_hours_remaining\n"
+                "FROM scored\n"
+                "ORDER BY demo_failure_risk DESC;"
             ),
             "warehouse_id": "wh_starter",
             "catalog": "warehouse",
@@ -197,6 +205,11 @@ def get_default_saved_queries() -> List[Dict[str, Any]]:
             "run_count": 0
         }
     ]
+
+
+# The AI samples as they were when their results did not say "demo" (SHA-256 of the text): replaced on load, unless somebody edited them.
+_OLD_AI_SAMPLES = {"sq_ai_employee_turnover_scoring": "8ec78295cae73eadf9dcf1008338066cacc323714a0cbed58db086ba958bcd16",
+                   "sq_ai_predictive_maintenance_forecasting": "a2b19a144f7efe2d727fd03f2702e4424abcd1ceb77f7974647720af890a150d"}
 
 
 def load_saved_queries() -> List[Dict[str, Any]]:
@@ -224,6 +237,10 @@ def load_saved_queries() -> List[Dict[str, Any]]:
                 if d["id"] not in existing_ids and d["id"].startswith("sq_ai_"):
                     loaded.append(d)
                     updated = True
+                for q in loaded:
+                    if isinstance(q, dict) and q.get("id") == d["id"] and hashlib.sha256((q.get("query_text") or "").encode()).hexdigest() == _OLD_AI_SAMPLES.get(d["id"]):
+                        q.update(name=d["name"], description=d["description"], query_text=d["query_text"])
+                        updated = True
             if updated:
                 save_saved_queries(loaded)
             return loaded

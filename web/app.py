@@ -9388,10 +9388,11 @@ async def configure_model_serving_endpoint(name: str, payload: Dict[str, Any], c
 
 @app.post("/api/models/{name}/score")
 async def score_model_endpoint(name: str, payload: Dict[str, Any], version: Optional[int] = None):
-    from web.serving import score_model
+    from web.serving import PredictionError, score_model
     try:
-        res = score_model(model_name=name, payload=payload, version=version)
-        return res
+        return await asyncio.to_thread(score_model, name, payload, version)
+    except PredictionError as pe:
+        raise HTTPException(status_code=422, detail=f"No prediction from '{name}': {pe}.")
     except ValueError as ve:
         raise HTTPException(status_code=404, detail=str(ve))
     except Exception as e:

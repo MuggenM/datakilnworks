@@ -47,7 +47,7 @@ None of the old scores (96%, 97%, 98%, 121% or 143%) should be repeated. The sco
 | Spark-class continuous processing | Kafka streams are exactly-once micro-batches into Delta tables. There is no Structured Streaming, no streaming SQL / materialised streaming tables, no windowed aggregation over unbounded streams. |
 | Cloud event queues as Auto-Loader triggers | Bucket events arrive through webhooks (MinIO, Garage, anything that can POST S3 event JSON). SQS, SNS, EventBridge, Event Grid and Pub/Sub are not consumed; only S3 has an instant-webhook trigger, Azure Blob and GCS sources are polled or cron only. |
 | AI functions in SQL | `ai_query` never calls an LLM and `ai_classify` does not classify text. There are no functions to summarise, translate or analyse sentiment, and no vector search. |
-| Trustworthy model scoring | Without a model that can be loaded (loading pickled models is off by default), `predict` and the model endpoints use a fixed formula without saying so. |
+| Scoring your own models | Off by default, because loading a pickled model runs its code as the studio. There is no safe way to run them yet, such as a sandbox or a format that can't contain code. |
 | Smaller gaps | No volume download, time travel in a query, column lineage in the lineage view, chart image button, live dbt output or Genie confidence score. |
 | Compliance certifications and a managed SLA | Not attainable for self-hosted software, see section 2. |
 
@@ -131,8 +131,8 @@ Ordered by how much they would change the honest picture. None needs a new engin
    state) to a shared store would allow replicas. This is the one item here that is a real re-design, not a feature.
 10. ~~**Recompute `FEATURE_COMPARISON.md`.**~~ *(Replaced on 1 December 2026. Recalculating it in September only added up the marks, without
     checking whether the features existed. The comparison has now been rewritten without a score.)*
-11. **Make predictions honest.** Return an error, or at least say so, when a prediction comes from a fixed formula. **Do this first:** it
-    is a small change, and a made-up result can look real.
+11. ~~**Make predictions honest.**~~ *(Done on 1 December 2026: the model's own prediction or an error, no filled-in inputs or invented
+    probabilities, and clearly labelled sample models. Test: `scratch/test_honest_predictions.py`.)* Still open: a safe way to run models.
 12. **Make the SQL AI functions real**, through the models that are already set up for Genie, with limits on cost, time and access, or
     remove `ai_query`'s fallback answer.
 13. **Close the smaller gaps:** volume download with the same access rules, time travel in a query, a chart image button and live dbt output.
@@ -141,6 +141,6 @@ Ordered by how much they would change the honest picture. None needs a new engin
 
 ## Recommendation
 
-Start with item 11, because made-up predictions can mislead people, and then decide on item 12. Item 9 (several studio copies) is still the
+Item 11 is done. Next, decide on item 12, and on a safe way to run models. Item 9 (several studio copies) is still the
 only real redesign. It needs a decision about a shared database first, because most modules now have their own SQLite file. The comparison
 also still has † cells that need checking in the vendors' documentation.

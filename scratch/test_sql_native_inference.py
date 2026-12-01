@@ -40,8 +40,7 @@ def run_tests():
 
     init_serving_db()
     # The studio creates the experiments DB at startup. Without it mlflow.start_run fails quietly (the shim then invents a run id
-    # nothing is stored under), the trained model is never saved and predict() falls back to its built-in heuristic: every
-    # applicant came out as "1" (the failure that kept this test out of CI, wrongly put down to the scikit-learn version).
+    # nothing is stored under), the trained model is never saved and predict() has no model file.
     init_experiments_db()
     con = duckdb.connect()
     register_duckdb_ai_functions(con)
@@ -67,54 +66,30 @@ def run_tests():
     # -------------------------------------------------------------
     print("\n--- 2. Testing predict() and predict_score() SQL UDFs ---")
 
-    # With DuckDB native struct
-    res_struct = con.execute("""
-        SELECT 
-            predict('employee_turnover_predictor', {'salary': 95000, 'tenure_years': 3.0, 'satisfaction_score': 0.85, 'overtime_hours': 2.0}) AS pred,
-            predict_score('employee_turnover_predictor', {'salary': 95000, 'tenure_years': 3.0, 'satisfaction_score': 0.85, 'overtime_hours': 2.0}) AS prob
-    """).fetchall()
-    print("✓ DuckDB Struct Query Result:", res_struct)
-    assert len(res_struct) == 1
-    assert res_struct[0][0] in ["LOW", "MEDIUM", "HIGH"]
-    assert 0.0 <= res_struct[0][1] <= 1.0
+    # The sample models are formulas: marked as a demo, and refused where a bare number cannot show that (test_honest_predictions.py).
+    args = "'salary', 40000, 'tenure_years', 0.5, 'satisfaction_score', 0.2, 'overtime_hours', 20.0"
+    struct = "{'salary': 40000, 'tenure_years': 0.5, 'satisfaction_score': 0.2, 'overtime_hours': 20.0}"
+    for features in (struct, f"json_object({args})"):
+        assert con.execute(f"SELECT predict('employee_turnover_predictor', {features})").fetchone()[0] == "DEMO: HIGH"
+        for fn in ("predict_score", "ai_score"):
+            try:
+                con.execute(f"SELECT {fn}('employee_turnover_predictor', {features})").fetchall()
+            except duckdb.Error as exc:
+                assert "demo" in str(exc), exc
+            else:
+                raise AssertionError(f"{fn}() gave a bare number for a demo formula")
+    print("✓ struct and json_object")
 
-    # With json_object()
-    res_json_obj = con.execute("""
-        SELECT 
-            predict('employee_turnover_predictor', json_object('salary', 40000, 'tenure_years', 0.5, 'satisfaction_score', 0.2, 'overtime_hours', 20.0)) AS pred,
-            predict_score('employee_turnover_predictor', json_object('salary', 40000, 'tenure_years', 0.5, 'satisfaction_score', 0.2, 'overtime_hours', 20.0)) AS prob
-    """).fetchall()
-    print("✓ json_object Query Result:", res_json_obj)
-    assert res_json_obj[0][0] == "HIGH"
-    assert res_json_obj[0][1] > 0.60
-
-    # -------------------------------------------------------------
-    # 3. Test 3-Level Namespace & Model Aliases in SQL Queries
-    # -------------------------------------------------------------
     print("\n--- 3. Testing 3-Level Namespace & Aliases in SQL ---")
-    res_alias = con.execute("""
-        SELECT 
-            predict('employee_turnover_predictor@champion', {'salary': 90000}) AS champion_pred,
-            predict('employee_turnover_predictor@challenger', {'salary': 90000}) AS challenger_pred,
-            predict('warehouse.dbo.employee_turnover_predictor', {'salary': 90000}) AS ns_pred
-    """).fetchall()
-    print("✓ Namespace & Alias Query Result:", res_alias)
-    assert len(res_alias) == 1
+    for name in ("employee_turnover_predictor@champion", "employee_turnover_predictor@challenger", "warehouse.dbo.employee_turnover_predictor"):
+        assert con.execute(f"SELECT predict('{name}', {struct})").fetchone()[0] == "DEMO: HIGH", name
+    print("✓ names and aliases")
 
-    # -------------------------------------------------------------
-    # 4. Test Existing AI Functions Parity
-    # -------------------------------------------------------------
-    print("\n--- 4. Testing Full Suite: ai_predict, ai_score, ai_classify, ai_explain, ai_query ---")
-    res_full = con.execute("""
-        SELECT 
-            ai_classify('employee_turnover_predictor', {'salary': 90000}) AS tier,
-            ai_score('employee_turnover_predictor', {'salary': 90000}) AS score,
-            ai_explain('employee_turnover_predictor', {'salary': 90000}) AS explanation,
-            ai_query('employee_turnover_predictor', {'salary': 90000}) AS query_val
-    """).fetchall()
-    print("✓ Full Suite Result:", res_full)
-    assert len(res_full) == 1
-    assert isinstance(res_full[0][1], float)
+    print("\n--- 4. Testing ai_predict, ai_classify, ai_explain, ai_query ---")
+    assert json.loads(con.execute(f"SELECT ai_predict('employee_turnover_predictor', {struct})").fetchone()[0])["demo"] is True
+    for fn in ("ai_classify", "ai_explain", "ai_query"):
+        assert con.execute(f"SELECT {fn}('employee_turnover_predictor', {struct})").fetchone()[0].startswith("DEMO: "), fn
+    print("✓ all marked as a demo")
 
     # -------------------------------------------------------------
     # 5. Train an Actual Scikit-Learn Model, Register in Unity Catalog,
