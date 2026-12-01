@@ -242,6 +242,8 @@ def test_previews_and_exports(client, delta_dir):
 
     qid = sql(client, "SELECT email FROM warehouse.hr.employees", ADMIN).get("query_id")
     r = client.get(f"/api/history/{qid}/profile", cookies=BOB)
+    check("another user's history entry has no profile for a plain user", r.status_code == 404 and not leaks(r.json()), r.text[:200])
+    r = client.get(f"/api/history/{qid}/profile", cookies=LEAD)
     check("history profile re-runs under the requesting user's rights and does not return rows", r.status_code == 200 and not leaks(r.json()), r.text[:200])
     check("history profile needs a valid session", client.get(f"/api/history/{qid}/profile", cookies={auth.COOKIE_NAME: "garbage"}).status_code == 401)
 

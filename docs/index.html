@@ -618,6 +618,11 @@ JOIN delta_table_version('warehouse.dbo.silver_employees', 1) prev
 WHERE curr.salary <> prev.salary;</code></pre>
         </div>
 
+        <p>
+          A table's history in the <em>Catalog</em> also offers <em>Diff</em> and <em>Restore</em>. Comparing versions needs read access to the table. <strong>Restoring changes the table, so it needs write access</strong>:
+          <em>WRITE</em> on the catalog or <em>MODIFY</em> on the table or schema. In the default <code>warehouse</code> catalog every administrator, power user and user has write access. Read-only catalogs cannot be restored.
+        </p>
+
         <h3 id="delta-shallow-clone">Delta Shallow Clone</h3>
         <p>
           A shallow clone creates a new, independent Delta table from an existing one <strong>without copying any data</strong>: the clone gets its own transaction log and shares the source's immutable Parquet files. It is instant, costs no extra storage until the clone changes, and is ideal for testing a pipeline change or freezing a table at a point in time. Use <em>Clone</em> on a table in the Catalog explorer, the SQL editor, or the REST API.
@@ -931,6 +936,11 @@ SELECT name, region FROM warehouse.hr.employees;
         <p>
           The history is append-only for everyone except administrators: only an admin sees the checkboxes and <em>Delete selected</em> (and <em>Clear History</em>). Every deletion is written to the governance audit log
           (<code>HISTORY_DELETE</code> / <code>HISTORY_CLEAR</code>: who, how many, which query ids; never the SQL text). Saved queries are not affected.
+        </p>
+
+        <p>
+          Administrators and power users see everyone's entries; other users see only their own. A saved execution profile is shown only to the person who ran the query.
+          For anyone else, or when there is no profile yet, the query runs again with the rights of the person opening it. This works only for a single query that reads data.
         </p>
 
         <h3 id="genie-spaces-ai">Genie Space: Conversational Text-to-SQL AI Analyst</h3>
