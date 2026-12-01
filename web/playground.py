@@ -812,7 +812,7 @@ async def run_and_record_single(
                 },
                 "events": []
             }]
-        })
+        }, owner=user_id or "admin")
     except Exception as trace_ex:
         logger.debug(f"Optional MLflow trace logging for playground skipped: {trace_ex}")
 

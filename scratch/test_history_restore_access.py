@@ -149,6 +149,28 @@ exp_db = experiments.get_exp_db
 with exp_db() as c: users = [x[0] for x in c.execute("SELECT user_id FROM runs WHERE experiment_id = ?", (exp.get("experiment_id"),))]
 check("a run belongs to its creator", users == ["bob"], (r.text[:200], users))
 
+print("a table in an S3 mount is opened with that mount's own credentials")
+from unittest import mock
+from web import mounts, time_travel
+S3 = [{"id": f"m_{n}", "name": n, "type": "s3", "catalog_name": n, "enabled": True, "read_only": False,
+       "config": {"endpoint": f"http://{n}.invalid", "bucket": b, "key_id": f"key-{n}", "secret": f"secret-{n}"}}
+      for n, b in (("first", "shared"), ("second", "shared"), ("third", "other"))]
+opened = []
+def fake_table(uri, version=None, storage_options=None):
+    opened.append((uri, (storage_options or {}).get("AWS_ACCESS_KEY_ID"), (storage_options or {}).get("AWS_ENDPOINT_URL")))
+    raise RuntimeError("opened")
+with mock.patch.object(mounts, "load_mounts", lambda: S3), mock.patch.object(time_travel, "DeltaTable", fake_table):
+    for cat, bucket in (("second", "shared"), ("third", "other"), ("first", "shared")):
+        for what, call in {"a preview": lambda: ADMIN.get("/api/table/dbo/t/version/0/preview", params={"catalog": cat}),
+                           "a comparison": lambda: ADMIN.get("/api/table/dbo/t/diff", params={"v1": 0, "v2": 1, "catalog": cat}),
+                           "a restore": lambda: ADMIN.post("/api/table/dbo/t/restore", json={"target_version": 0, "catalog": cat})}.items():
+            opened.clear(); r = call()
+            check(f"{what} in catalog '{cat}'", opened == [(f"s3://{bucket}/dbo/t", f"key-{cat}", f"http://{cat}.invalid")], (r.status_code, r.text[:120], opened))
+    opened.clear()
+    try: time_travel.get_delta_table("s3://elsewhere/dbo/t", catalog="first")
+    except Exception: pass
+    check("another bucket is not opened with them", opened == [], opened)
+
 print(f"\n{len(FAIL)} FAILED: {FAIL}" if FAIL else "\nAll checks passed.")
 sys.stdout.flush()
 os._exit(1 if FAIL else 0)

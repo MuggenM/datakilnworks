@@ -28,7 +28,7 @@ def check(n, c, d=""):
     print(f"  [{'PASS' if c else 'FAIL'}] {n}" + (f" -> {str(d)[:260]}" if d != "" and not c else ""))
     if not c: FAIL.append(n)
 def client(name):
-    c = TestClient(app_module.app, client=("203.0.113.7", 50000))
+    c = TestClient(app_module.app, client=("203.0.113.7", 50000), raise_server_exceptions=False)
     c.cookies.set(auth.COOKIE_NAME, auth.create_access_token(auth.get_user_by_username(name)))
     return c
 for name, role in (("alice", "user"), ("bob", "user"), ("paula", "power_user"), ("pete", "power_user")):
@@ -198,5 +198,83 @@ with mock.patch.object(playground, "run_and_record_single", fake_run):
     cmp = ALICE.post("/api/playground/compare", json={"config_a": body, "config_b": body, "prompt": "p"})
     check("nor with a comparison", cmp.status_code in (400, 403), (cmp.status_code, cmp.text))
     check("without one it runs", ALICE.post("/api/playground/run", json={**body, "host": None}).status_code == 200)
+
+print("LLM traces")
+TR = "/api/experiments/traces"
+def log(c, rid, text, **extra): return c.post(f"{ML}/traces/log", json={"request_id": rid, "name": rid, "request": {"q": text}, "response": {}, "tags": {},
+                                                "spans": [{"span_id": f"sp_{rid}", "name": "s", "inputs": text}], **extra})
+check("a user logs a trace", log(BOB, "tr_bob", "BOBPROMPT", user_id="admin").status_code == 200)
+experiments.mlflow_log_trace({"request_id": "tr_old", "name": "tr_old", "request": {"q": "OLDPROMPT"}, "spans": []})     # from before: no owner
+BOBS = {"the list": lambda c: c.get(TR), "a search": lambda c: c.get(TR, params={"search_term": "BOBPROMPT"}), "a POST search": lambda c: c.post(f"{ML}/traces/search", json={}),
+        "the trace": lambda c: c.get(f"{TR}/tr_bob"), "the trace (MLflow)": lambda c: c.get(f"{ML}/traces/get", params={"request_id": "tr_bob"}),
+        "by model": lambda c: c.get(TR, params={"model": "tr_bob", "experiment_id": "0"})}
+for label, get in BOBS.items():
+    if label != "by model":
+        check(f"{label}: its owner, an admin and a power user see it", all("BOBPROMPT" in get(c).text for c in (BOB, ADMIN, PAULA)), get(BOB).text)
+    check(f"{label}: another user does not", "BOBPROMPT" not in get(ALICE).text and "tr_bob" not in json.dumps(get(ALICE).json().get("traces", "")), get(ALICE).text)
+check("not even its existence", ALICE.get(f"{TR}/tr_bob").status_code == 404 and ALICE.get(f"{TR}/tr_bob/assessments").status_code == 404 and
+      ALICE.get(TR).json()["total_count"] == 0, ALICE.get(TR).json().get("total_count"))
+check("a trace without an owner is for admins and power users", "OLDPROMPT" in ADMIN.get(TR).text and "OLDPROMPT" in PAULA.get(TR).text and "OLDPROMPT" not in BOB.get(TR).text)
+check("the owner is the session's account", experiments.mlflow_get_trace("tr_bob").get("user_id") == "bob", experiments.mlflow_get_trace("tr_bob"))
+r = log(ALICE, "tr_bob", "OVERWRITTEN")
+check("another user cannot replace it", r.status_code == 409 and "BOBPROMPT" in BOB.get(f"{TR}/tr_bob").text, (r.status_code, r.text))
+r = log(PAULA, "tr_old", "OVERWRITTEN")
+check("nor one without an owner", r.status_code == 409 and "OLDPROMPT" in ADMIN.get(f"{TR}/tr_old").text, (r.status_code, r.text))
+r = log(ALICE, "tr_alice", "x", spans=[{"span_id": "sp_tr_bob", "name": "stolen"}])
+check("nor take one of its steps", r.status_code == 409 and [x["name"] for x in experiments.mlflow_get_trace("tr_bob")["spans"]] == ["s"] and not experiments.mlflow_get_trace("tr_alice"), (r.status_code, r.text))
+r = log(ALICE, "tr_alice", "x", experiment_id=exp)
+check("nor add one to somebody's experiment", r.status_code == 403 and not experiments.mlflow_get_trace("tr_alice"), (r.status_code, r.text))
+rate = lambda c, rid, **b: c.post(f"{TR}/{rid}/assessments", json={"name": "n", "value": "1", "rationale": "", **b})
+r = rate(BOB, "tr_bob", source_type="HUMAN", source_id="admin")
+check("a rating is by the one who gave it", r.status_code == 200 and r.json()["source_id"] == "bob", r.text)
+r = rate(PAULA, "tr_bob", source_type="LLM_JUDGE", source_id="judge-1")
+check("a judge's rating also says who sent it", r.json()["source_id"] == "judge-1 (paula)", r.text)
+r = rate(BOB, "tr_bob", source_type="human ", source_id="admin")
+check("whatever its type is spelled like", r.json()["source_id"] != "admin" and "bob" in r.json()["source_id"], r.text)
+check("only on a trace one can see", rate(ALICE, "tr_bob").status_code == 404 and ALICE.post(f"{ML}/traces/assessments/log", json={"trace_id": "tr_bob"}).status_code == 404)
+check("an unknown trace cannot be rated", rate(ADMIN, "tr_nothing").status_code == 404)
+n = len(experiments.mlflow_get_assessments("tr_bob"))
+check("its owner can update it, and its ratings stay", log(BOB, "tr_bob", "BOBPROMPT2").status_code == 200 and len(experiments.mlflow_get_assessments("tr_bob")) == n == 3 and
+      "BOBPROMPT2" in BOB.get(f"{TR}/tr_bob").text, (n, experiments.mlflow_get_assessments("tr_bob")))
+import asyncio
+async def fake_llm(*a, **k): return {"content": "c", "latency_ms": 1.0, "tokens": 1}
+with mock.patch.object(playground, "run_single_prompt", fake_llm):
+    asyncio.run(playground.run_and_record_single({"model": "m", "provider": "p"}, "PLAYPROMPT", "PLAYPROMPT", user_id="bob"))
+mine = [t for t in ADMIN.get(TR).json()["traces"] if t["name"] == "playground_m"]
+check("a playground prompt is its user's", mine and all(t.get("user_id") == "bob" for t in mine) and "PLAYPROMPT" not in ALICE.get(TR).text, mine)
+
+print("names and settings in other lists")
+from web import autoloader, warehouses
+from web.autoloader import list_pipelines
+os.makedirs(f"{WH}/volumes/warehouse/dbo/landing", exist_ok=True)
+pipe = autoloader.create_pipeline({"name": "SECRETPIPE", "source_volume_path": f"{WH}/volumes/warehouse/dbo/landing", "target_table": "loaded", "enabled": False}, created_by="bob")
+pid = pipe["id"]
+for label, get in {"the list": lambda c: c.get("/api/autoloader/pipelines"), "one pipeline": lambda c: c.get(f"/api/autoloader/pipelines/{pid}")}.items():
+    check(f"pipelines, {label}: creator, admin, power user", all("SECRETPIPE" in get(c).text for c in (BOB, ADMIN, PAULA)), get(BOB).text)
+    check(f"pipelines, {label}: not another user", "SECRETPIPE" not in get(ALICE).text, get(ALICE).text)
+check("nor its files and details", ALICE.get(f"/api/autoloader/pipelines/{pid}").status_code == 404 and ALICE.get(f"/api/autoloader/pipelines/{pid}/history").status_code == 404
+      and BOB.get(f"/api/autoloader/pipelines/{pid}/history").status_code == 200)
+check("the totals count only those", ALICE.get("/api/autoloader/stats").json()["total_pipelines"] == 0 and BOB.get("/api/autoloader/stats").json()["total_pipelines"] == 1 and
+      ADMIN.get("/api/autoloader/stats").json()["total_pipelines"] == len(list_pipelines()), ALICE.get("/api/autoloader/stats").json())
+from web import groups
+groups.grant("pipeline", pid, "user:" + alice_user["id"], "RUN", "admin")
+check("someone it is shared with sees it", "SECRETPIPE" in ALICE.get("/api/autoloader/pipelines").text and ALICE.get(f"/api/autoloader/pipelines/{pid}/history").status_code == 200
+      and ALICE.get("/api/autoloader/stats").json()["total_pipelines"] == 1)
+wid = warehouses.load_sql_warehouses()[0]["id"]
+for label, get in {"warehouses": lambda c: c.get("/api/sql-warehouses"), "one warehouse": lambda c: c.get(f"/api/sql-warehouses/{wid}"), "nodes": lambda c: c.get("/api/cluster/nodes")}.items():
+    check(f"{label}: a user gets no address", get(ALICE).status_code == 200 and "127.0.0.1" not in get(ALICE).text and "compute-node" not in json.dumps([x.get("endpoint") for x in
+          (get(ALICE).json().get("warehouses") or get(ALICE).json().get("nodes") or [get(ALICE).json()])]), get(ALICE).text)
+    check(f"{label}: an admin and a power user still do", all("endpoint" in get(c).text and "http" in get(c).text for c in (ADMIN, PAULA)))
+check("a user still gets the warehouses to choose from", {w["id"] for w in ALICE.get("/api/sql-warehouses").json()["warehouses"]} == {w["id"] for w in warehouses.load_sql_warehouses()})
+for url in ("/api/dbt/models", "/api/dbt/models/x", "/api/dbt/available-delta-tables"):
+    check(f"dbt is for admins and power users: {url}", ALICE.get(url).status_code == 403 and all(c.get(url).status_code in (200, 404) for c in (ADMIN, PAULA)), ALICE.get(url).status_code)
+st = ALICE.get("/api/dbt/status").json()
+check("its status tells a user no path or counts", "project_dir" not in st and not st.get("total_models"), st)
+q = {"sql": "SELECT * FROM hiddentable JOIN opentable USING (x)"}
+check("completing names: a user's own catalogs only", "private" not in ALICE.post("/api/sql/qualify", json=q).text and "warehouse.dbo.opentable" in ALICE.post("/api/sql/qualify", json=q).text
+      and "private.dbo.hiddentable" in ADMIN.post("/api/sql/qualify", json=q).text, ALICE.post("/api/sql/qualify", json=q).text)
+check("naming the catalog does not change that", "private.dbo" not in ALICE.post("/api/sql/qualify", json={**q, "catalog": "private"}).text)
+groups.grant("table", "private.dbo.hiddentable", "user:" + alice_user["id"], "SELECT", "admin")
+check("a granted table is completed", "private.dbo.hiddentable" in ALICE.post("/api/sql/qualify", json=q).text)
 print(f"\n{'ALL PASS' if not FAIL else 'FAILED: ' + str(len(FAIL))}")
 os._exit(1 if FAIL else 0)

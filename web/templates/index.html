@@ -1212,7 +1212,7 @@
             <span class="flex-1">Data Ingestion</span>
             <span class="text-[9px] px-1 py-0.2 bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 rounded border border-emerald-300/80 dark:border-emerald-800/80 font-mono font-semibold">NEW</span>
           </button>
-          <button @click="currentView = 'dbt'; fetchDbtAll();" :class="currentView === 'dbt' ? 'bg-slate-100 dark:bg-dbx-hover text-slate-900 dark:text-white border-l-2 border-teal-600 dark:border-teal-400 font-semibold' : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 hover:text-slate-900 dark:hover:bg-dbx-panel dark:hover:text-slate-200'" class="w-full flex items-center space-x-2.5 px-2.5 py-1.5 rounded-r text-xs transition text-left">
+          <button x-show="['admin','power_user'].includes(currentUser?.role)" @click="currentView = 'dbt'; fetchDbtAll();" :class="currentView === 'dbt' ? 'bg-slate-100 dark:bg-dbx-hover text-slate-900 dark:text-white border-l-2 border-teal-600 dark:border-teal-400 font-semibold' : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 hover:text-slate-900 dark:hover:bg-dbx-panel dark:hover:text-slate-200'" class="w-full flex items-center space-x-2.5 px-2.5 py-1.5 rounded-r text-xs transition text-left">
             <i class="ph ph-stack text-base text-teal-600 dark:text-teal-400"></i>
             <span class="flex-1">Transformations</span>
             <span class="text-[9px] px-1.5 py-0.2 bg-teal-100 dark:bg-teal-950 text-teal-800 dark:text-teal-300 rounded border border-teal-300/80 dark:border-teal-800/80 font-mono font-semibold" x-text="dbtStatus?.total_models ? dbtStatus.total_models + ' dbt' : 'dbt'"></span>
@@ -33710,8 +33710,7 @@
                 name: this.traceAssessmentForm.name,
                 value: this.traceAssessmentForm.value,
                 rationale: this.traceAssessmentForm.rationale,
-                source_type: 'HUMAN',
-                source_id: 'admin'
+                source_type: 'HUMAN'
               })
             });
             if (res.ok) {
@@ -33736,8 +33735,7 @@
                 name: 'thumbs_feedback',
                 value: val,
                 rationale: val === '1' ? 'Passed quality bar' : 'Failed quality bar',
-                source_type: 'HUMAN',
-                source_id: 'admin'
+                source_type: 'HUMAN'
               })
             });
             if (res.ok) {

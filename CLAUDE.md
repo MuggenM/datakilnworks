@@ -339,6 +339,12 @@ docker compose exec datakilnworks-studio python scratch/test_sql_native_inferenc
   (`mounts.check_mount_request`): stored credentials are used only for the mount's owner (now stored) or an admin. **Dashboards**:
   `_dashboard_level` / `_widget_dashboard` (an unknown id is 404; `level_for` alone answers viewer for it); restoring a version keeps the
   current `portal` release and runs `_portal_rule`. **Experiments and runs**: everyone looks, the owner or an admin changes them.
+  **LLM traces** hold prompts and answers: the history rule (`_trace_for`; `traces.user_id` = the session's account, '' = from before = admin /
+  power_user only; a trace or span id in use elsewhere = 409; updating a trace keeps its ratings). A rating's `source_id` is the session's
+  account (a judge: "name (account)"). **Auto Loader pipelines**: only who may run or manage one (`_visible_pipeline`, the totals too).
+  **dbt models, sources and tables**: admin or power user. **Warehouse and node addresses**: `_without_address`. **`/api/sql/qualify`**:
+  `sql_qualify.tables_for(user)`. **Versions of a table in an S3 mount**: `time_travel.get_delta_table(catalog=)` uses that catalog's
+  mount, never another one's credentials.
   Tests: `scratch/test_sql_file_access.py`, `test_file_route_access.py`, `test_route_access.py`.
 
 - **CREATE / DROP / ALTER TABLE in SQL** (`web/sql_kind.py`, used by the studio and `compute_worker.py`): only duckrun writes Delta

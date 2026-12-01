@@ -482,20 +482,24 @@ def get_pipeline_history(pipeline_id: str, limit: int = 50) -> List[Dict[str, An
     return [dict(r) for r in rows]
 
 
-def get_autoloader_stats() -> Dict[str, Any]:
-    """Calculates global throughput metrics across all Auto-Loader pipelines."""
+def get_autoloader_stats(pipeline_ids: Optional[List[str]] = None) -> Dict[str, Any]:
+    """Calculates throughput metrics across all Auto-Loader pipelines, or only the given ones."""
     init_autoloader_db()
     conn = get_db()
-    p_rows = conn.execute("SELECT COUNT(*) as total_pipes, SUM(enabled) as active_pipes FROM autoloader_pipelines").fetchone()
+    ids = json.dumps(pipeline_ids or [])
+    every = 1 if pipeline_ids is None else 0                    # the history of deleted pipelines counts only in the total
+    p_rows = conn.execute("SELECT COUNT(*) as total_pipes, SUM(enabled) as active_pipes FROM autoloader_pipelines "
+                          "WHERE ? OR id IN (SELECT value FROM json_each(?))", (every, ids)).fetchone()
     f_rows = conn.execute("""
         SELECT 
             COUNT(*) as total_files, 
             SUM(rows_ingested) as total_rows,
             AVG(execution_ms) as avg_latency_ms
         FROM autoloader_file_history 
-        WHERE status = 'SUCCESS'
-    """,).fetchone()
-    err_count = conn.execute("SELECT COUNT(*) FROM autoloader_file_history WHERE status IN ('FAILED', 'QUARANTINED')").fetchone()[0]
+        WHERE status = 'SUCCESS' AND (? OR pipeline_id IN (SELECT value FROM json_each(?)))
+    """, (every, ids)).fetchone()
+    err_count = conn.execute("SELECT COUNT(*) FROM autoloader_file_history WHERE status IN ('FAILED', 'QUARANTINED') "
+                             "AND (? OR pipeline_id IN (SELECT value FROM json_each(?)))", (every, ids)).fetchone()[0]
     conn.close()
 
     return {

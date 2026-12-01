@@ -53,12 +53,17 @@ def resolve_table_path(schema_name: str, table_name: str, catalog: Optional[str]
     return path_std, cat_id
 
 
-def get_delta_table(target_path: str, version: Optional[int] = None) -> DeltaTable:
-    """Instantiates a DeltaTable with appropriate storage options for S3 or local storage."""
+def get_delta_table(target_path: str, version: Optional[int] = None, catalog: str = "warehouse") -> DeltaTable:
+    """Opens a local table, or one in an S3 mount with the credentials of exactly that catalog's mount (two mounts can have a bucket
+    of the same name on different servers)."""
     if target_path.startswith("s3://"):
         from web.mounts import load_mounts, get_s3_storage_options
-        s3_mount = next((m for m in load_mounts() if m.get("type") == "s3"), None)
-        storage_options = get_s3_storage_options(s3_mount.get("config", {})) if s3_mount else {}
+        bucket = target_path[5:].split("/", 1)[0]
+        s3_mount = next((m for m in load_mounts() if m.get("type") == "s3" and catalog in (m.get("catalog_name"), m.get("id"))
+                         and (m.get("config") or {}).get("bucket", "localspark") == bucket), None)
+        if s3_mount is None:
+            raise FileNotFoundError(f"Catalog '{catalog}' has no S3 mount for this table.")
+        storage_options = get_s3_storage_options(s3_mount.get("config", {}))
         if version is not None:
             return DeltaTable(target_path, version=version, storage_options=storage_options)
         return DeltaTable(target_path, storage_options=storage_options)
@@ -113,7 +118,7 @@ def get_version_preview(target_path: str, version: int, limit: int = 50, *, user
     Loads a specific historical version of a Delta table and returns columns and sample rows,
     masked for `user` (governance): historical versions carry the same tagged columns as the live table.
     """
-    dt = get_delta_table(target_path, version=version)
+    dt = get_delta_table(target_path, version=version, catalog=catalog)
     schema_fields = dt.schema().fields
     columns = [
         {
@@ -156,8 +161,8 @@ def compare_table_versions(
     Computes a deep visual difference between version v1 (earlier/reference) and v2 (later/target).
     Returns schema changes, net row counts, and sample added/deleted rows.
     """
-    dt_1 = get_delta_table(target_path, version=v1)
-    dt_2 = get_delta_table(target_path, version=v2)
+    dt_1 = get_delta_table(target_path, version=v1, catalog=catalog)
+    dt_2 = get_delta_table(target_path, version=v2, catalog=catalog)
 
     # 1. Schema Diff
     fields_1 = {f.name: str(f.type) for f in dt_1.schema().fields}
@@ -248,7 +253,8 @@ def compare_table_versions(
 def restore_table_to_version(
     target_path: str,
     target_version: int,
-    user: str = "admin"
+    user: str = "admin",
+    catalog: str = "warehouse"
 ) -> Dict[str, Any]:
     """
     Restores the Delta table to target_version using native Delta Lake rollback.
@@ -258,7 +264,7 @@ def restore_table_to_version(
         raise FileNotFoundError(f"Delta table not found at {target_path}")
 
     start_time = time.perf_counter()
-    dt = get_delta_table(target_path)
+    dt = get_delta_table(target_path, catalog=catalog)
     old_version = dt.version()
 
     if target_version == old_version:
@@ -271,7 +277,7 @@ def restore_table_to_version(
     dt.restore(target_version)
 
     # Re-read restored table metadata
-    dt_restored = get_delta_table(target_path)
+    dt_restored = get_delta_table(target_path, catalog=catalog)
     new_version = dt_restored.version()
     duration_ms = round((time.perf_counter() - start_time) * 1000, 2)
 
