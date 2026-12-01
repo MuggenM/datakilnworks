@@ -759,14 +759,7 @@ SELECT name, region FROM warehouse.hr.employees;
         <p>Sharing a query <strong>does not share its data</strong>. In the SQL editor it runs with the rights of the person who runs it, including masks and row filters. The buttons for changing and deleting are shown to everyone, but the server refuses them without the right access. To change a query you can only view, duplicate it or use <em>Save As...</em>.</p>
 
         <h3 id="alerts-webhooks">Alerts &amp; Notifications</h3>
-        <p>An <strong>alert</strong> runs a query on a schedule and compares one value from the result with a threshold. Alerts and <strong>notification channels</strong> (email, Slack and webhooks) are separate features.</p>
-        <div class="callout important">
-          <div class="callout-icon"><i class="ph ph-warning"></i></div>
-          <div class="callout-body">
-            <div class="callout-title">Alerts appear only in the studio</div>
-            <p>An alert <strong>does not send</strong> email, Slack or webhook messages. <em>Notify on state change only</em> is saved but has no effect. For a message when something goes wrong, use a job with notifications (see below).</p>
-          </div>
-        </div>
+        <p>An <strong>alert</strong> runs a query on a schedule and compares one value from the result with a threshold. Alerts and <strong>notification channels</strong> (email, Slack and webhooks) are set up separately: an alert can send a message through a channel.</p>
         <h4 id="alerts-create">Creating an alert</h4>
         <ol>
           <li>Open <em>Alerts</em> and choose <em>Create Alert</em>.</li>
@@ -776,7 +769,7 @@ SELECT name, region FROM warehouse.hr.employees;
         </ol>
         <h4 id="alerts-conditions">How a check works</h4>
         <ul>
-          <li>Only the <strong>first row</strong> is checked, so use a query that returns one row. If the target column is not in the result, the <strong>first column</strong> is used without a warning: check the spelling.</li>
+          <li>Only the <strong>first row</strong> is checked, so use a query that returns one row. If the result has several columns and the target column is not one of them, the status is <em>ERROR</em>. If there is only one column, it is used whatever its name.</li>
           <li>Values are compared as numbers when both are numeric, otherwise as text. Text comparisons with equals and not equals ignore upper and lower case.</li>
           <li>If there is no row, or the value is NULL, only <em>IS NULL</em> triggers the alert. <em>IS NULL</em> also treats empty text, <code>NaN</code> and the words <code>none</code> and <code>null</code> as empty.</li>
           <li>A check always has the rights of the alert's <strong>owner</strong> (the person who created it), as in the SQL editor: the same catalog access, masks and row filters. This stays the same when an administrator edits or runs it. If the owner no longer has an active studio account, checks stop with <em>ERROR</em>.</li>
@@ -795,6 +788,14 @@ SELECT name, region FROM warehouse.hr.employees;
           </table>
         </div>
         <p>The <strong>bell</strong> at the top shows how many alerts are triggered. <em>Run Check Now</em> checks an alert at once. The last 100 checks of each alert are kept, and <em>Evaluation Audit History</em> shows the latest 50. To stop the scheduled checks, edit the alert and turn off <em>Enable background evaluation scheduler</em>.</p>
+        <h4 id="alerts-notifications">Sending a message</h4>
+        <p>Administrators and power users can add up to five <strong>Notifications</strong> to an alert they manage: email addresses, a Slack webhook or another webhook. Set up the <a href="#notification-channels">channel</a> first.</p>
+        <ul>
+          <li>A message is sent when the status changes to <em>TRIGGERED</em> or <em>ERROR</em>, and when it returns to <em>OK</em>. Turn off <em>Notify on state change only</em> to also send one at every check while the alert is triggered.</li>
+          <li>It contains the alert's name, its status before and after, and the condition. It <strong>never contains the value or an error message</strong>, because it may go to another service. Do not put confidential details in the name or the threshold.</li>
+          <li>A muted alert sends nothing. An alert also sends nothing while its owner is not an active administrator or power user.</li>
+          <li>Only the owner and administrators see where the messages go. A message that cannot be delivered is only reported in the studio's log and is not sent again.</li>
+        </ul>
         <h4 id="alerts-access">Who can see and change an alert</h4>
         <div class="table-wrapper">
           <table>
@@ -811,7 +812,7 @@ SELECT name, region FROM warehouse.hr.employees;
         <ul>
           <li><strong>Slack</strong> (<em>Integrations</em>): add one or more Slack webhooks, choose a default and test them.</li>
           <li><strong>Webhooks</strong> (<em>Integrations</em>): generic JSON, Discord, Microsoft Teams or PagerDuty. You can set the number of attempts, the delay and the timeout, and see what was sent.</li>
-          <li><strong>Email</strong> (<em>Email</em>): an SMTP server with a sender address and password. <strong>The Email tab cannot store these settings at the moment:</strong> saving reports success, but nothing changes.</li>
+          <li><strong>Email</strong> (<em>Email</em>): an SMTP server with a sender address and password. The password is never shown again; leave it empty to keep the stored one.</li>
         </ul>
         <div class="table-wrapper">
           <table>
@@ -819,11 +820,12 @@ SELECT name, region FROM warehouse.hr.employees;
             <tbody>
               <tr><td><a href="#jobs-pipelines-workflows">Jobs</a></td><td>Email, Slack, webhook</td><td>A run succeeds, fails or is cancelled, as set in the job's notifications.</td></tr>
               <tr><td><a href="#supplier-portal">Supplier portal</a> releases</td><td>Email, Slack, Teams, webhook</td><td>A release needs attention or changes, through the approver team's channel.</td></tr>
+              <tr><td><a href="#alerts-notifications">Alerts</a></td><td>Email, Slack, webhook</td><td>The status changes, as set in the alert.</td></tr>
               <tr><td>Scheduled dashboard exports</td><td>Email</td><td>An export is ready and email is on for that schedule.</td></tr>
             </tbody>
           </table>
         </div>
-        <p>To be warned about bad data, create a scheduled job with a SQL task that <strong>fails</strong> when something is wrong, and add a Slack or webhook notification for failed runs. For example: <code>SELECT CASE WHEN count(*) &gt; 0 THEN error('Late orders found') END FROM warehouse.dbo.orders WHERE status = 'late'</code>.</p>
+        <p>Only administrators and power users can send a message directly. To stop a job when data is bad, create a scheduled job with a SQL task that <strong>fails</strong> when something is wrong, and add a Slack or webhook notification for failed runs. For example: <code>SELECT CASE WHEN count(*) &gt; 0 THEN error('Late orders found') END FROM warehouse.dbo.orders WHERE status = 'late'</code>.</p>
 
         <h3 id="lakeview-dashboards">Lakeview BI Dashboards</h3>
         <p>
@@ -1316,7 +1318,7 @@ WHERE trip_distance > 0 AND total_amount > 0</code></pre>
         </p>
         <ul>
           <li><strong>Lifecycle Stages:</strong> Models transition between <code>Production</code>, <code>Staging</code>, and <code>Archived</code>.</li>
-          <li><strong>REST Serving Endpoint:</strong> Generates a high-concurrency endpoint: <code>/serving-endpoints/{endpoint_name}/invocations</code>.</li>
+          <li><strong>REST Serving Endpoint:</strong> Generates a high-concurrency endpoint: <code>/api/models/{name}/score</code>.</li>
           <li><strong>Databricks Payload Format:</strong> 100% compatible with Databricks Model Serving JSON payload structures:
             <code>{"dataframe_records": [...]}</code>, <code>{"inputs": [...]}</code>, and <code>{"instances": [...]}</code>.
           </li>
@@ -1430,25 +1432,24 @@ WHERE active = true;</code></pre>
         </ul>
 
         <h3 id="platform-settings-branding">Platform Settings &amp; Branding</h3>
-        <p>Administrators open <em>Platform Settings</em> from the menu under their name. <em>Save Settings</em> saves all tabs together. <strong>Some settings are saved but not used yet.</strong></p>
+        <p>Administrators open <em>Platform Settings</em> from the menu under their name. <em>Save Settings</em> saves all tabs together.</p>
         <div class="table-wrapper">
           <table>
             <thead><tr><th>Tab</th><th>What it does now</th></tr></thead>
             <tbody>
-              <tr><td><em>General</em></td><td>Saved, <strong>but not used</strong>: application name, default SQL warehouse and default query limit.</td></tr>
-              <tr><td><em>Governance</em></td><td>Saved, <strong>but not used</strong>. The table below shows what to use instead.</td></tr>
               <tr><td><em>AI &amp; LLM Endpoints</em></td><td>Sets the Ollama and LM Studio addresses, the cloud providers' API keys, and the default provider and model.</td></tr>
               <tr><td><em>Authentication</em></td><td>Sets up LDAP and single sign-on. See <a href="#iam-security-auth">Identity, Authentication &amp; Governance</a>.</td></tr>
-              <tr><td><em>Email</em></td><td><strong>Cannot be saved at the moment.</strong> See <a href="#notification-channels">Notification channels</a>.</td></tr>
+              <tr><td><em>Email</em></td><td>Sets up the mail server. See <a href="#notification-channels">Notification channels</a>.</td></tr>
               <tr><td><em>Integrations</em></td><td>Sets up Slack and webhooks. See <a href="#notification-channels">Notification channels</a>.</td></tr>
-              <tr><td><em>Branding</em></td><td>Saved, <strong>but not shown in the studio</strong>. See below.</td></tr>
+              <tr><td><em>Branding</em></td><td>Changes the studio's name, logo and sign-in text. See below.</td></tr>
             </tbody>
           </table>
         </div>
-        <h4 id="platform-settings-governance">Instead of the Governance tab</h4>
+        <h4 id="platform-settings-governance">Where access and sessions are set</h4>
+        <p>The old <em>General</em> and <em>Governance</em> tabs were removed because their settings had no effect.</p>
         <div class="table-wrapper">
           <table>
-            <thead><tr><th>Setting without effect</th><th>What applies</th></tr></thead>
+            <thead><tr><th>Removed setting</th><th>What applies</th></tr></thead>
             <tbody>
               <tr><td>Public Default Warehouse Access</td><td>Turning this off <strong>does not close</strong> the default <code>warehouse</code> catalog: administrators, power users and users can always use it. Use masks and row filters, or put restricted data in a separate catalog.</td></tr>
               <tr><td>Default Catalog Authorization Tier</td><td>Give access to other catalogs in each catalog's <em>Access</em> dialog.</td></tr>
@@ -1458,7 +1459,7 @@ WHERE active = true;</code></pre>
           </table>
         </div>
         <h4 id="platform-branding">Branding</h4>
-        <p>The <em>Branding</em> tab stores a company name, title, logo (an image of up to 2 MB), theme colours, footer and sign-in message. These values <strong>do not change</strong> the studio, its sign-in page, its browser tab or the supplier portal. The logo appears only as a preview in this tab.</p>
+        <p>The <em>Branding</em> tab changes the studio's title (the company name if there is no title), logo, browser icon, sign-in message and the footer text below that message. Load the page again to see a change. The supplier portal does not change. There are no theme colours.</p>
         <ul>
           <li>A logo is saved or removed as soon as you upload or remove it. The other values are saved with <em>Save Settings</em>.</li>
           <li><em>Reset to Defaults</em> takes effect at once and keeps the logo.</li>
@@ -1472,58 +1473,28 @@ WHERE active = true;</code></pre>
 
         <h3 id="docker-local-install">Local Installation via Docker Compose</h3>
         <p>
-          Deploy the complete DataKilnWorks stack locally using Docker Compose:
+          Use the <code>docker-compose.yml</code> in the repository. First set <code>INIT_ADMIN_USERNAME</code> and <code>INIT_ADMIN_PASSWORD_HASH</code> in <code>.env</code> (see <code>.env.example</code>). It starts an initialisation step, the studio (port 8891), the supplier portal (port 8892), the notebook sandbox, the container controller and three compute nodes without published ports. Ray runs inside the studio. Put your own changes in an override file, for example:
         </p>
 
         <div class="code-container">
           <div class="code-header">
             <div class="code-title">
               <i class="ph ph-file-code"></i>
-              <span>docker-compose.yml</span>
+              <span>docker-compose.override.yml (optional)</span>
             </div>
             <span class="code-lang-tag">YAML</span>
             <button class="copy-btn"><i class="ph ph-copy"></i> Copy</button>
           </div>
-          <pre><code class="language-yaml">version: '3.8'
-
+          <pre><code class="language-yaml"># docker-compose.override.yml, next to the docker-compose.yml of the repository.
+# Example: the studio behind your own HTTPS proxy, without published ports.
 services:
-  # 1. DataKilnWorks Studio UI & FastAPI Gateway
-  studio:
-    image: localspark-lakehouse-notebook:latest
-    container_name: local-datakilnworks-studio
-    restart: unless-stopped
-    command: python -m uvicorn web.app:app --host 0.0.0.0 --port 8000
-    ports:
-      - "8891:8000"
+  datakilnworks-studio:
+    ports: !reset []
     environment:
-      - WAREHOUSE_DIR=/workspace/warehouse
-      - NOTEBOOKS_DIR=/workspace/notebooks
-      - LOG_LEVEL=INFO
-      - RAY_ADDRESS=auto
-    volumes:
-      - ./warehouse:/workspace/warehouse
-      - ./notebooks:/workspace/notebooks
-      - ./dbt_project:/workspace/dbt_project
-      - ./web:/workspace/web
-    networks:
-      - lakehouse-net
-
-  # 2. Ray Distributed Compute Head Node
-  ray-head:
-    image: rayproject/ray:2.35.0-py311
-    container_name: local-ray-head
-    restart: unless-stopped
-    command: ray start --head --port=6379 --dashboard-host=0.0.0.0 --num-cpus=4
-    ports:
-      - "8265:8265"  # Ray Dashboard
-    volumes:
-      - /dev/shm:/dev/shm
-    networks:
-      - lakehouse-net
-
-networks:
-  lakehouse-net:
-    driver: bridge</code></pre>
+      - COOKIE_SECURE=true
+      - TRUSTED_PROXIES=172.30.0.10/32   # the proxy's own address
+  datakilnworks-portal:
+    ports: !reset []</code></pre>
         </div>
 
         <p>Launch the stack with a single command:</p>
@@ -1563,6 +1534,7 @@ docker compose ps</code></pre>
               <tr><td><code>COOKIE_SECURE</code></td><td><code>auto</code> (default): the session cookie is <code>Secure</code> when the request is https, directly or by <code>X-Forwarded-Proto</code> from a trusted proxy. <code>true</code> always (set it behind a proxy that is not in <code>TRUSTED_PROXIES</code>), <code>false</code> never.</td></tr>
               <tr><td><code>LOGIN_THROTTLE</code>, <code>LOGIN_THROTTLE_PER_USER</code>, <code>LOGIN_THROTTLE_PER_IP</code>, <code>LOGIN_THROTTLE_WINDOW_SECONDS</code>, <code>LOGIN_THROTTLE_BASE_SECONDS</code></td><td>Brute-force protection for password sign-in: after 5 failures for one username from one address, or 30 from one address in 15 minutes, further attempts get 429 with a growing wait. An account is never locked as such, so nobody can lock someone else out. <code>LOGIN_THROTTLE=off</code> disables it.</td></tr>
               <tr><td><code>CSRF_CHECK</code>, <code>CSRF_TRUSTED_ORIGINS</code></td><td>Requests that change something and carry the session cookie must come from the studio's own address (cross-site requests are refused with 403). <code>CSRF_TRUSTED_ORIGINS</code> (comma-separated, e.g. <code>https://portal.example.org</code>) adds other origins allowed to do so; <code>CSRF_CHECK=off</code> disables the check.</td></tr>
+              <tr><td><code>MODEL_PICKLE_LOADING</code></td><td><code>off</code> (default): trained model files are not loaded, and scoring uses the built-in example rules. Loading such a file <strong>runs the code inside it with the studio's rights</strong>, and notebook users can write these files. Use <code>on</code> only if you trust everyone with a notebook with the studio itself. It also needs <code>joblib</code> and the model's library in the image.</td></tr>
               <tr><td><code>AUTOLOADER_BATCH_ROWS</code></td><td>Rows per batch for Auto-Loader ingestion.</td></tr>
               <tr><td><code>AUTOLOADER_MAX_DOWNLOAD_MB</code></td><td>Largest file, download or API snapshot an Auto-Loader connection source (HTTP, REST, SFTP) may fetch in one go (default 1024).</td></tr>
               <tr><td><code>GIT_REMOTE_URL</code>, <code>GIT_TOKEN</code>, <code>GIT_BRANCH</code></td><td>Git sync of the dbt project (Transformations &gt; Project files &gt; Git). http(s) URL without credentials; the token has its own variable. Off unless the URL is set.</td></tr>
@@ -1668,7 +1640,9 @@ with mlflow.start_run(run_name="fare_tip_estimator"):
               <span class="code-lang-tag">cURL</span>
               <button class="copy-btn"><i class="ph ph-copy"></i> Copy</button>
             </div>
-            <pre><code class="language-bash">curl -X POST http://localhost:8891/serving-endpoints/taxi-tip-api/invocations \
+            <pre><code class="language-bash"># cookies.txt holds your session: sign in with "curl -c cookies.txt ..." on /api/auth/login first
+curl -X POST http://localhost:8891/api/models/tip_predictor/score \
+  -b cookies.txt \
   -H "Content-Type: application/json" \
   -d '{"dataframe_records": [{"trip_distance": 3.5, "passenger_count": 1, "fare_amount": 16.50}]}'</code></pre>
           </div>
@@ -1808,7 +1782,7 @@ with mlflow.start_run(run_name="fare_tip_estimator"):
               </tr>
               <tr>
                 <td><span class="badge blue">GET</span></td>
-                <td><code>/api/catalog/catalogs</code></td>
+                <td><code>/api/catalogs</code></td>
                 <td>Lists all Unity Catalogs and schemas</td>
                 <td>Returns metadata hierarchy</td>
               </tr>
@@ -1832,7 +1806,7 @@ with mlflow.start_run(run_name="fare_tip_estimator"):
               </tr>
               <tr>
                 <td><span class="badge green">POST</span></td>
-                <td><code>/serving-endpoints/{endpoint_name}/invocations</code></td>
+                <td><code>/api/models/{name}/score</code></td>
                 <td>Real-time model prediction invocation</td>
                 <td><code>{"dataframe_records": [...]}</code></td>
               </tr>

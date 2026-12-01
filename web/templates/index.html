@@ -3,9 +3,10 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Data Kiln Works | DuckDB + duckrun</title>
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23d95338' stroke-width='2' stroke-linejoin='round'%3E%3Cpolygon points='12,2 21,7.5 21,16.5 12,22 3,16.5 3,7.5' fill='%23d95338' fill-opacity='0.2'/%3E%3Cpath d='M12 2L21 7.5L12 13L3 7.5L12 2Z' fill='%23d95338' fill-opacity='0.3'/%3E%3Cpath d='M12 13V22'/%3E%3Cpath d='M12 7.5L15 12C15.2 13.5 14 15 12 15C10 15 8.8 13.5 9 12L12 7.5Z' fill='%23d95338' stroke='none'/%3E%3C/svg%3E">
-  <!-- Tailwind CSS -->
+  <title>{% if brand and brand.title %}{{ brand.title }}{% else %}Data Kiln Works | DuckDB + duckrun{% endif %}</title>
+{% if brand and brand.favicon %}  <link rel="icon" href="{{ brand.favicon }}">
+{% else %}  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23d95338' stroke-width='2' stroke-linejoin='round'%3E%3Cpolygon points='12,2 21,7.5 21,16.5 12,22 3,16.5 3,7.5' fill='%23d95338' fill-opacity='0.2'/%3E%3Cpath d='M12 2L21 7.5L12 13L3 7.5L12 2Z' fill='%23d95338' fill-opacity='0.3'/%3E%3Cpath d='M12 13V22'/%3E%3Cpath d='M12 7.5L15 12C15.2 13.5 14 15 12 15C10 15 8.8 13.5 9 12L12 7.5Z' fill='%23d95338' stroke='none'/%3E%3C/svg%3E">
+{% endif %}  <!-- Tailwind CSS -->
   <script src="/static/tailwind.min.js"></script>
   <script nonce="{{ csp_nonce }}">
     tailwind.config = {
@@ -896,13 +897,14 @@
     <div class="flex items-center space-x-3">
       <!-- DataKilnWorks Original Emblem: The Geometric Forge Prism -->
       <div class="flex items-center space-x-2 text-[#d95338] font-bold text-lg tracking-tight">
-        <svg class="w-6 h-6 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round">
+{% if brand and (brand.logo or brand.logo_dark) %}        <img src="{{ brand.logo or brand.logo_dark }}" alt="" class="h-7 max-w-[140px] object-contain" data-testid="brand-logo">
+{% else %}        <svg class="w-6 h-6 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round">
           <polygon points="12,2 21,7.5 21,16.5 12,22 3,16.5 3,7.5" fill="currentColor" fill-opacity="0.15"/>
           <path d="M12 2L21 7.5L12 13L3 7.5L12 2Z" fill="currentColor" fill-opacity="0.25"/>
           <path d="M12 13V22"/>
           <path d="M12 7.5L15 12C15.2 13.5 14 15 12 15C10 15 8.8 13.5 9 12L12 7.5Z" fill="currentColor" stroke="none"/>
         </svg>
-        <span class="text-white text-sm font-semibold tracking-wide">Data Kiln Works</span>
+{% endif %}        <span class="text-white text-sm font-semibold tracking-wide">{% if brand and brand.title %}{{ brand.title }}{% else %}Data Kiln Works{% endif %}</span>
       </div>
 
       <div class="h-4 w-px bg-dbx-border mx-2"></div>
@@ -13655,6 +13657,22 @@
 
         <!-- Toggles: State Change Notification, Shared, Enabled -->
         <div class="space-y-2 pt-2 border-t border-slate-200 dark:border-dbx-border/70 text-slate-700 dark:text-slate-300">
+          <div x-show="['admin', 'power_user'].includes(currentUser?.role)" class="space-y-1.5" data-testid="alert-notifications">
+            <div class="flex items-center justify-between">
+              <span class="font-medium">Notifications</span>
+              <button type="button" @click="alertForm.notifications.push({ channel: 'email', target: '' })" x-show="alertForm.notifications.length < 5" data-testid="alert-notify-add" class="text-[11px] text-rose-600 dark:text-rose-400"><i class="ph ph-plus"></i> Add</button>
+            </div>
+            <template x-for="(n, i) in alertForm.notifications" :key="i">
+              <div class="flex items-center space-x-2">
+                <select x-model="n.channel" data-testid="alert-notify-channel" class="bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-2 py-1 text-xs">
+                  <option value="email">Email</option><option value="slack">Slack</option><option value="webhook">Webhook</option>
+                </select>
+                <input type="text" x-model="n.target" data-testid="alert-notify-target" :placeholder="n.channel === 'email' ? 'name@example.com, ...' : (n.channel === 'slack' ? 'Slack webhook id (empty = default)' : 'Webhook id')" class="flex-1 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-2 py-1 text-xs">
+                <button type="button" @click="alertForm.notifications.splice(i, 1)" title="Remove"><i class="ph ph-trash"></i></button>
+              </div>
+            </template>
+            <p class="text-[10px] text-slate-500">A message names the alert, its state and the condition, never a value.</p>
+          </div>
           <label class="flex items-center space-x-2 cursor-pointer">
             <input type="checkbox" x-model="alertForm.notify_on_state_change_only" class="rounded border-slate-300 text-rose-600 focus:ring-rose-500">
             <span>Notify on state change only (suppress repeated alerts if value remains breached)</span>
@@ -15772,7 +15790,8 @@
           </div>
           <div>
             <h3 class="text-base font-bold text-slate-900 dark:text-white">Studio Authentication</h3>
-            <p class="text-[11px] text-slate-500">Sign in to your Localspark Lakehouse account</p>
+            <p class="text-[11px] text-slate-500 whitespace-pre-line" data-testid="login-message">{% if brand and brand.login_message %}{{ brand.login_message }}{% else %}Sign in to your account{% endif %}</p>
+            {% if brand and brand.footer %}<p class="text-[10px] text-slate-400" data-testid="login-footer">{{ brand.footer }}</p>{% endif %}
           </div>
         </div>
         <button x-show="isAuthenticated" @click="showLoginModal = false" class="text-slate-400 hover:text-slate-900 dark:hover:text-white text-sm" title="Close">
@@ -16499,7 +16518,7 @@
 
   <!-- Modal: Platform Governance Settings (Admin Only) -->
   <div x-show="showSettingsModal" class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4" @keydown.escape.window="showSettingsModal = false">
-    <div class="bg-white dark:bg-dbx-panel border border-slate-200 dark:border-dbx-border rounded-2xl w-full max-w-3xl max-h-[90vh] flex flex-col shadow-2xl p-6 space-y-4" @click.outside="showSettingsModal = false" x-data="{ settingsTab: 'general' }">
+    <div class="bg-white dark:bg-dbx-panel border border-slate-200 dark:border-dbx-border rounded-2xl w-full max-w-3xl max-h-[90vh] flex flex-col shadow-2xl p-6 space-y-4" @click.outside="showSettingsModal = false" x-data="{ settingsTab: 'llm' }">
       <div class="flex items-center justify-between border-b border-slate-200 dark:border-dbx-border pb-3 shrink-0">
         <div class="flex items-center space-x-3">
           <div class="w-9 h-9 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 flex items-center justify-center text-slate-700 dark:text-slate-300 text-lg">
@@ -16517,14 +16536,6 @@
 
       <!-- Tab Navigation -->
       <div class="flex border-b border-slate-200 dark:border-dbx-border -mx-6 px-6 shrink-0">
-        <button @click="settingsTab = 'general'" class="px-3.5 py-2.5 text-xs font-semibold border-b-2 transition" :class="settingsTab === 'general' ? 'text-indigo-600 dark:text-indigo-400 border-indigo-600 dark:border-indigo-400' : 'text-slate-500 dark:text-slate-400 border-transparent hover:text-slate-700 dark:hover:text-slate-300'">
-          <i class="ph ph-gear-six mr-1.5"></i>
-          General
-        </button>
-        <button @click="settingsTab = 'governance'" class="px-3.5 py-2.5 text-xs font-semibold border-b-2 transition" :class="settingsTab === 'governance' ? 'text-indigo-600 dark:text-indigo-400 border-indigo-600 dark:border-indigo-400' : 'text-slate-500 dark:text-slate-400 border-transparent hover:text-slate-700 dark:hover:text-slate-300'">
-          <i class="ph ph-shield-check mr-1.5"></i>
-          Governance
-        </button>
         <button type="button" @click="settingsTab = 'llm'" class="px-3.5 py-2.5 text-xs font-semibold border-b-2 transition" :class="settingsTab === 'llm' ? 'text-indigo-600 dark:text-indigo-400 border-indigo-600 dark:border-indigo-400' : 'text-slate-500 dark:text-slate-400 border-transparent hover:text-slate-700 dark:hover:text-slate-300'">
           <i class="ph ph-robot mr-1.5 text-amber-500"></i>
           AI & LLM Endpoints
@@ -16549,93 +16560,6 @@
 
       <form @submit.prevent="saveSettings()" class="flex-1 flex flex-col min-h-0 text-xs">
         <div class="flex-1 overflow-y-auto pr-1 space-y-4">
-        <!-- General Tab -->
-        <div x-show="settingsTab === 'general'" class="space-y-4">
-          <div>
-            <label class="block text-slate-700 dark:text-slate-300 font-medium mb-1 uppercase text-[10px]">Studio Application Name</label>
-            <input type="text" x-model="platformSettings.app_name" required class="w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded-lg px-3 py-2 text-slate-900 dark:text-white font-medium focus:outline-none focus:border-indigo-500">
-          </div>
-
-          <div>
-            <label class="block text-slate-700 dark:text-slate-300 font-medium mb-1 uppercase text-[10px]">Default SQL Warehouse</label>
-            <select x-model="platformSettings.default_warehouse_id" class="w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded-lg px-3 py-2 text-slate-900 dark:text-white text-xs focus:outline-none focus:border-indigo-500 cursor-pointer">
-              <template x-for="w in sqlWarehouses" :key="w.id">
-                <option :value="w.id" x-text="w.name + ' (' + w.cluster_size + ')'" :selected="w.id === platformSettings.default_warehouse_id"></option>
-              </template>
-            </select>
-            <p class="text-[10px] text-slate-500 mt-1">Default compute cluster selected for new Monaco SQL Editor sessions</p>
-          </div>
-
-          <div>
-            <label class="block text-slate-700 dark:text-slate-300 font-medium mb-1 uppercase text-[10px]">Default Query Limit</label>
-            <select x-model.number="platformSettings.default_query_limit" class="w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded-lg px-3 py-2 text-slate-900 dark:text-white text-xs focus:outline-none focus:border-indigo-500 cursor-pointer">
-              <option :value="100">100 rows</option>
-              <option :value="500">500 rows</option>
-              <option :value="1000">1,000 rows</option>
-              <option :value="5000">5,000 rows</option>
-            </select>
-            <p class="text-[10px] text-slate-500 mt-1">Default maximum rows fetched for interactive queries and previews</p>
-          </div>
-        </div>
-
-        <!-- Governance Tab -->
-        <div x-show="settingsTab === 'governance'" class="space-y-4">
-          <div class="p-3 bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-dbx-border rounded-xl flex items-center justify-between">
-            <div class="space-y-0.5 pr-4">
-              <span class="font-bold text-slate-800 dark:text-white block flex items-center">
-                <i class="ph ph-globe mr-1.5 text-amber-500"></i>
-                Public Default Warehouse Access
-              </span>
-              <span class="text-[11px] text-slate-500 block">Allow all authenticated users to query and read tables in the default warehouse without explicit grants.</span>
-            </div>
-            <input type="checkbox" x-model="platformSettings.allow_public_read" class="w-4 h-4 text-indigo-600 rounded cursor-pointer">
-          </div>
-
-          <div>
-            <label class="block text-slate-700 dark:text-slate-300 font-medium mb-1 uppercase text-[10px]">Default Catalog Authorization Tier</label>
-            <select x-model="platformSettings.default_catalog_permission" class="w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded-lg px-3 py-2 text-slate-900 dark:text-white text-xs focus:outline-none focus:border-indigo-500 cursor-pointer">
-              <option value="READ">READ - Allow querying and sampling tables</option>
-              <option value="NONE">NONE - Require explicit owner or admin grant</option>
-              <option value="WRITE">WRITE - Allow creating and modifying tables</option>
-            </select>
-            <p class="text-[10px] text-slate-500 mt-1">Default permission assigned to standard users on new catalogs</p>
-          </div>
-
-          <div>
-            <label class="block text-slate-700 dark:text-slate-300 font-medium mb-1 uppercase text-[10px]">JWT Session Timeout (Hours)</label>
-            <input type="number" min="1" max="720" x-model.number="platformSettings.session_timeout_hours" required class="w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded-lg px-3 py-2 text-slate-900 dark:text-white font-mono text-xs focus:outline-none focus:border-indigo-500">
-            <p class="text-[10px] text-slate-500 mt-1">Session token validity duration before re-authentication is required</p>
-          </div>
-
-          <div class="p-3 bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-dbx-border rounded-xl flex items-center justify-between">
-            <div class="space-y-0.5 pr-4">
-              <span class="font-bold text-slate-800 dark:text-white block flex items-center">
-                <i class="ph ph-clock-counter-clockwise mr-1.5 text-blue-500"></i>
-                Universal Audit Trail Logging
-              </span>
-              <span class="text-[11px] text-slate-500 block">Record all SQL executions, DDL mutations, and notebook queries into the history database.</span>
-            </div>
-            <input type="checkbox" x-model="platformSettings.audit_logging_enabled" class="w-4 h-4 text-indigo-600 rounded cursor-pointer">
-          </div>
-
-          <!-- Governance Direct Shortcuts -->
-          <div class="pt-3 border-t border-slate-200 dark:border-dbx-border flex items-center justify-between">
-            <div class="text-[11px] text-slate-500">
-              Manage users or catalog ACL grants:
-            </div>
-            <div class="flex items-center space-x-2">
-              <button type="button" @click="showSettingsModal = false; openIamModal();" class="px-2.5 py-1.5 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 rounded-lg hover:bg-indigo-100 transition text-[11px] font-semibold flex items-center space-x-1">
-                <i class="ph ph-users-three"></i>
-                <span>IAM Users</span>
-              </button>
-              <button type="button" @click="showSettingsModal = false; showCatalogPermissionsModal = true; fetchCatalogPermissions('warehouse');" class="px-2.5 py-1.5 bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 rounded-lg hover:bg-amber-100 transition text-[11px] font-semibold flex items-center space-x-1">
-                <i class="ph ph-shield-check"></i>
-                <span>Catalog Access</span>
-              </button>
-            </div>
-          </div>
-        </div>
-
         <!-- AI & LLM Endpoints Tab (Admin Only) -->
         <div x-show="settingsTab === 'llm'" class="space-y-4">
           <!-- Banner / Overview -->
@@ -17497,71 +17421,11 @@
             <p class="text-[10px] text-slate-500">Recommended: PNG or SVG, max 200x60px</p>
           </div>
 
-          <!-- Custom Colors -->
-          <div class="p-3 bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-dbx-border rounded-xl">
-            <div class="flex items-center justify-between mb-3">
-              <div>
-                <span class="font-bold text-slate-800 dark:text-white block text-xs">Custom Theme Colors</span>
-                <span class="text-[10px] text-slate-500">Customize the color scheme</span>
-              </div>
-              <input type="checkbox" x-model="brandConfig.enable_custom_theme" id="enableCustomTheme" class="w-4 h-4 text-indigo-600 rounded cursor-pointer">
-            </div>
-
-            <div x-show="brandConfig.enable_custom_theme" class="grid grid-cols-3 gap-2">
-              <div>
-                <label class="block text-slate-700 dark:text-slate-300 font-medium mb-1 text-[10px]">Primary</label>
-                <div class="flex items-center space-x-2">
-                  <input type="color" x-model="brandConfig.primary_color" class="w-8 h-8 rounded border border-slate-300 dark:border-dbx-border cursor-pointer">
-                  <input type="text" x-model="brandConfig.primary_color" class="flex-1 bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-dbx-border rounded px-2 py-1 text-[10px] font-mono">
-                </div>
-              </div>
-
-              <div>
-                <label class="block text-slate-700 dark:text-slate-300 font-medium mb-1 text-[10px]">Secondary</label>
-                <div class="flex items-center space-x-2">
-                  <input type="color" x-model="brandConfig.secondary_color" class="w-8 h-8 rounded border border-slate-300 dark:border-dbx-border cursor-pointer">
-                  <input type="text" x-model="brandConfig.secondary_color" class="flex-1 bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-dbx-border rounded px-2 py-1 text-[10px] font-mono">
-                </div>
-              </div>
-
-              <div>
-                <label class="block text-slate-700 dark:text-slate-300 font-medium mb-1 text-[10px]">Accent</label>
-                <div class="flex items-center space-x-2">
-                  <input type="color" x-model="brandConfig.accent_color" class="w-8 h-8 rounded border border-slate-300 dark:border-dbx-border cursor-pointer">
-                  <input type="text" x-model="brandConfig.accent_color" class="flex-1 bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-dbx-border rounded px-2 py-1 text-[10px] font-mono">
-                </div>
-              </div>
-
-              <div>
-                <label class="block text-slate-700 dark:text-slate-300 font-medium mb-1 text-[10px]">Success</label>
-                <div class="flex items-center space-x-2">
-                  <input type="color" x-model="brandConfig.success_color" class="w-8 h-8 rounded border border-slate-300 dark:border-dbx-border cursor-pointer">
-                  <input type="text" x-model="brandConfig.success_color" class="flex-1 bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-dbx-border rounded px-2 py-1 text-[10px] font-mono">
-                </div>
-              </div>
-
-              <div>
-                <label class="block text-slate-700 dark:text-slate-300 font-medium mb-1 text-[10px]">Warning</label>
-                <div class="flex items-center space-x-2">
-                  <input type="color" x-model="brandConfig.warning_color" class="w-8 h-8 rounded border border-slate-300 dark:border-dbx-border cursor-pointer">
-                  <input type="text" x-model="brandConfig.warning_color" class="flex-1 bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-dbx-border rounded px-2 py-1 text-[10px] font-mono">
-                </div>
-              </div>
-
-              <div>
-                <label class="block text-slate-700 dark:text-slate-300 font-medium mb-1 text-[10px]">Error</label>
-                <div class="flex items-center space-x-2">
-                  <input type="color" x-model="brandConfig.error_color" class="w-8 h-8 rounded border border-slate-300 dark:border-dbx-border cursor-pointer">
-                  <input type="text" x-model="brandConfig.error_color" class="flex-1 bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-dbx-border rounded px-2 py-1 text-[10px] font-mono">
-                </div>
-              </div>
-            </div>
-
+          <p class="text-[11px] text-slate-500">Saved branding shows after the page is loaded again. The footer text is under the sign-in message.</p>
             <button @click="resetBranding()" type="button" class="mt-3 w-full px-3 py-2 bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-300 rounded-lg transition font-medium text-xs">
               <i class="ph ph-arrow-counter-clockwise mr-1"></i>
               Reset to Defaults
             </button>
-          </div>
 
           <!-- Footer Settings -->
           <div>
@@ -19844,6 +19708,7 @@
           threshold_value: '0',
           schedule_interval: '5m',
           notify_on_state_change_only: true,
+            notifications: [],
           is_enabled: true,
           is_muted: false,
           is_shared: true
@@ -23295,29 +23160,17 @@
         async saveSettings() {
           this.isSavingSettings = true;
           try {
-            // Save platform settings
-            const res1 = await fetch('/api/settings', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(this.platformSettings)
-            });
-            const data1 = await res1.json();
-            if (!res1.ok) {
-              this.showToast(data1.detail || 'Failed to save settings', 'error');
-              return;
-            }
-
             // Save email config
             const res2 = await this.saveEmailConfig();
             if (!res2) {
-              this.showToast('Platform settings saved, but email config failed', 'warning');
+              this.showToast('The email settings could not be saved', 'warning');
               return;
             }
 
             // Save Slack config
             const res3 = await this.saveSlackConfig();
             if (!res3) {
-              this.showToast('Platform and email saved, but Slack config failed', 'warning');
+              this.showToast('Email saved, but Slack config failed', 'warning');
               return;
             }
 
@@ -31235,6 +31088,7 @@
             threshold_value: '0',
             schedule_interval: '5m',
             notify_on_state_change_only: true,
+            notifications: [],
             is_enabled: true,
             is_muted: false,
             is_shared: true
@@ -31260,6 +31114,7 @@
             threshold_value: alert.threshold_value || '0',
             schedule_interval: alert.schedule_interval || '5m',
             notify_on_state_change_only: !!alert.notify_on_state_change_only,
+            notifications: (alert.notifications || []).map(n => ({ ...n })),
             is_enabled: !!alert.is_enabled,
             is_muted: !!alert.is_muted,
             is_shared: !!alert.is_shared
@@ -31298,6 +31153,7 @@
             threshold_value: this.alertForm.threshold_value.toString().trim(),
             schedule_interval: this.alertForm.schedule_interval,
             notify_on_state_change_only: this.alertForm.notify_on_state_change_only,
+            notifications: this.alertForm.notifications,
             is_enabled: this.alertForm.is_enabled,
             is_muted: this.alertForm.is_muted,
             is_shared: this.alertForm.is_shared

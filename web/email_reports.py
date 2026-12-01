@@ -57,8 +57,10 @@ def load_email_config():
 def save_email_config():
     """Save email configuration to file."""
     try:
-        with open(EMAIL_CONFIG_FILE, "w") as f:
+        tmp = EMAIL_CONFIG_FILE + ".tmp"
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:      # holds the SMTP password
             json.dump(EMAIL_CONFIG, f, indent=2)
+        os.replace(tmp, EMAIL_CONFIG_FILE)
     except Exception as e:
         print(f"Error saving email config: {e}")
 
@@ -106,7 +108,7 @@ def update_email_config(
         EMAIL_CONFIG["use_tls"] = use_tls
     if sender_email is not None:
         EMAIL_CONFIG["sender_email"] = sender_email
-    if sender_password is not None:
+    if sender_password and set(sender_password) != {"*"}:         # empty or the mask the page got: keep the stored one
         EMAIL_CONFIG["sender_password"] = sender_password
     if sender_name is not None:
         EMAIL_CONFIG["sender_name"] = sender_name

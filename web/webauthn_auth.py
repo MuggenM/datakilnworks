@@ -392,7 +392,7 @@ def finish_registration(user: Dict[str, Any], challenge_id: str, credential: Dic
     try:
         v, attested, pol = _verify_registration(credential, expected, rp_id, origins, require_uv)
     except Exception as exc:
-        logger.info(f"passkey registration for {user.get('username')} refused: {exc}")
+        logger.warning(f"passkey registration for {user.get('username')!r} refused: {str(exc)[:300]!r}")      # a warning, so the portal shows it too; quoted, so it stays one line
         if _no_user_verification(exc):
             raise WebAuthnError(NO_USER_VERIFICATION)
         raise WebAuthnError("The passkey could not be verified. Try again, or use another authenticator." if pol_mode() != "require" else
@@ -478,7 +478,7 @@ def finish_authentication(challenge_id: str, credential: Dict[str, Any], headers
                                            credential_public_key=_unb64u(row["public_key"]), credential_current_sign_count=int(row["sign_count"] or 0),
                                            require_user_verification=(not user_id) or reauth)
     except Exception as exc:
-        logger.info(f"passkey assertion refused ({purpose}): {exc}")
+        logger.warning(f"passkey assertion refused ({purpose}): {str(exc)[:300]!r}")
         if _no_user_verification(exc):
             raise WebAuthnError(NO_USER_VERIFICATION)
         raise WebAuthnError("The passkey could not be verified." + (" Its signature counter went backwards: it may have been cloned." if "sign count" in str(exc).lower() else ""))

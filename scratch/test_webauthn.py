@@ -10,6 +10,12 @@ sys.path.insert(0, "/workspace")
 import cbor2
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
+import logging
+class _Warnings(logging.Handler):
+    """What a process without its own logging setup (the portal) shows: warnings and above."""
+    def __init__(self): super().__init__(logging.WARNING); self.lines = []
+    def emit(self, record): self.lines.append(record.getMessage())
+SHOWN = _Warnings(); logging.getLogger("localspark.webauthn").addHandler(SHOWN)
 from fastapi.testclient import TestClient
 from web import app as app_module, auth, mfa, mfa_policy, webauthn_auth as wa, fido_mds as fmds
 fmds.init_db()
@@ -401,6 +407,10 @@ check("it signs in with a passkey instead (passwordless)", r.status_code == 200 
 check("a recovery enrolment link can be issued for it like a local passkey-only account", admin.post(f"/api/users/{liam_id}/passkey-enrollment").status_code == 200)
 oscar = auth.upsert_external_user("oscar", "Oscar", "user", "oidc")
 check("an OIDC (or SAML) account still cannot be made passkey-only: only local and LDAP own a usable directory/local credential to bypass", admin.post(f"/api/users/{oscar['id']}/remove-password").status_code == 400)
+
+check("the reason of a refused passkey is logged as a warning (what the portal's log shows), for sign-in and registration",
+      any(x.startswith("passkey assertion refused") for x in SHOWN.lines) and any(x.startswith("passkey registration") for x in SHOWN.lines), SHOWN.lines[:3])
+check("each on one line", all("\n" not in x for x in SHOWN.lines))
 
 shutil.rmtree(TMP, ignore_errors=True)
 print("FAILED: " + ", ".join(FAIL) if FAIL else "ALL PASS"); sys.exit(1 if FAIL else 0)

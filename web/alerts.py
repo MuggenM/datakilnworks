@@ -1,5 +1,7 @@
 import hashlib
+import json
 import os
+import re
 import time
 import uuid
 import sqlite3
@@ -76,6 +78,8 @@ def init_alerts_db():
             # SHA-256 of the saved query's text when the alert was last saved with it (see _query_text)
             if "saved_query_sha" not in {r[1] for r in conn.execute("PRAGMA table_info(sql_alerts);")}:
                 conn.execute("ALTER TABLE sql_alerts ADD COLUMN saved_query_sha TEXT DEFAULT NULL;")
+            if "notifications" not in {r[1] for r in conn.execute("PRAGMA table_info(sql_alerts);")}:
+                conn.execute("ALTER TABLE sql_alerts ADD COLUMN notifications TEXT DEFAULT NULL;")
 
             # Check if seeding defaults is needed
             cur = conn.execute("SELECT COUNT(*) FROM sql_alerts;")
@@ -256,11 +260,80 @@ def access_level(alert: Dict[str, Any], user: Dict[str, Any]) -> Optional[str]:
     return "view" if alert.get("is_shared") else None
 
 
+NOTIFY_ROLES = ("admin", "power_user")                  # who may make the studio send messages (the same as its send routes)
+
+
+def _rules(alert: Dict[str, Any]) -> List[Dict[str, str]]:
+    raw = alert.get("notifications")
+    try:
+        return json.loads(raw) if isinstance(raw, str) and raw else (raw or [])
+    except ValueError:
+        return []
+
+
+def clean_notifications(rules: Any, user: Dict[str, Any], stored: Optional[List[Dict[str, str]]] = None) -> List[Dict[str, str]]:
+    """[{channel: email|slack|webhook, target}] as it is stored; AlertError when invalid, PermissionError for who may not send."""
+    out: List[Dict[str, str]] = []
+    for rule in rules or []:
+        channel, target = str((rule or {}).get("channel") or ""), str((rule or {}).get("target") or "").strip()
+        if channel not in ("email", "slack", "webhook") or len(target) > 500 or any(ord(c) < 32 for c in target):
+            raise AlertError("A notification needs a channel (email, slack or webhook) and a valid target.")
+        if channel == "email":
+            addresses = [a.strip() for a in target.split(",") if a.strip()]
+            if not addresses or len(addresses) > 20 or any(not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", a) for a in addresses):
+                raise AlertError("An email notification needs one to twenty valid addresses.")
+            target = ", ".join(addresses)
+        elif channel == "webhook" and not target:
+            raise AlertError("Choose the webhook to notify.")
+        out.append({"channel": channel, "target": target})
+    if len(out) > 5:
+        raise AlertError("An alert can have at most five notifications.")
+    if out and out != (stored or []) and user.get("role") not in NOTIFY_ROLES:
+        raise PermissionError("Only administrators and power users can set notifications.")
+    return out
+
+
+def _send_notifications(alert: Dict[str, Any], old_state: str, new_state: str) -> None:
+    """One message per rule when the state changes (a first OK is not news), or at every triggered check when asked for. It goes to
+    other services, so it carries the name, the state and the condition, never a value or an error text."""
+    rules = _rules(alert)
+    changed = new_state != old_state and not (new_state == "OK" and old_state not in ("TRIGGERED", "ERROR"))
+    if not rules or alert.get("is_muted") or not (changed or (new_state == "TRIGGERED" and not alert.get("notify_on_state_change_only", 1))):
+        return
+    try:
+        if _owner_account(alert.get("user_id")).get("role") not in NOTIFY_ROLES:
+            return
+    except AlertError:
+        return
+    import html
+    title = f"Alert {alert.get('name')}: {new_state}".replace("\n", " ").replace("\r", " ")
+    text = (f"Alert '{alert.get('name')}' is {new_state} (it was {old_state}). "
+            f"Condition: {alert.get('target_column')} {alert.get('operator')} {alert.get('threshold_value')}.")
+    for rule in rules:
+        try:
+            if rule["channel"] == "email":
+                from web import email_reports
+                res = email_reports.send_email([a.strip() for a in rule["target"].split(",")], title, f"<p>{html.escape(text)}</p>", text)
+            elif rule["channel"] == "slack":
+                from web import slack_integration
+                res = slack_integration.send_notification(text, webhook_id=rule["target"] or None, title=title,
+                                                          color="#36a64f" if new_state == "OK" else "#d9534f")
+            else:
+                from web import webhook_alerts
+                res = webhook_alerts.send_webhook(rule["target"], title, text, data={"alert_id": alert["id"], "state": new_state},
+                                                  severity="info" if new_state == "OK" else "error")
+            if not (res or {}).get("success"):
+                logger.warning(f"Alert {alert['id']}: the {rule['channel']} notification was not delivered")
+        except Exception as exc:
+            logger.warning(f"Alert {alert['id']}: the {rule['channel']} notification failed ({type(exc).__name__})")
+
+
 def public_view(alert: Dict[str, Any], user: Dict[str, Any]) -> Dict[str, Any]:
     """The alert as `user` may see it. Values and errors are computed with the OWNER's rights (masks, row filters, catalogs), and an
     error can quote data, so someone it is only shared with gets the status without them."""
     manage = access_level(alert, user) == "manage"
     out = {k: v for k, v in alert.items() if k != "saved_query_sha"}
+    out["notifications"] = _rules(alert) if manage else []
     if not manage:
         out["last_value"] = out["last_error"] = None
     if "evaluations" in out:
@@ -366,6 +439,8 @@ def execute_alert_check(alert_id: str, triggered_by: str = "scheduler", user_id:
                 col_map = {col.lower(): idx for idx, col in enumerate(columns)}
                 if target_col in col_map:
                     col_idx = col_map[target_col]
+                elif len(columns) > 1:
+                    raise AlertError(f"The query has no column '{alert.get('target_column')}'.")
 
             if col_idx < len(first_row):
                 observed_val = first_row[col_idx]
@@ -431,6 +506,11 @@ def execute_alert_check(alert_id: str, triggered_by: str = "scheduler", user_id:
                 SELECT id FROM alert_evaluations WHERE alert_id = ? ORDER BY evaluated_at DESC LIMIT 100
             );
         """, (alert_id, alert_id))
+
+    try:
+        _send_notifications(alert, alert.get("state") or "UNKNOWN", new_state)
+    except Exception as exc:
+        logger.warning(f"Alert {alert_id}: notifications failed ({type(exc).__name__})")
 
     return {
         "evaluation_id": eval_id,
@@ -611,6 +691,7 @@ def create_alert(data: Dict[str, Any], user: Dict[str, Any]) -> Dict[str, Any]:
     is_muted = 1 if data.get("is_muted", False) else 0
     is_shared = 1 if data.get("is_shared", True) else 0
     query_sha = _pin_saved_query(query_id, user)
+    notifications = json.dumps(clean_notifications(data.get("notifications"), user))
 
     with get_db_connection() as conn:
         conn.execute("""
@@ -619,13 +700,13 @@ def create_alert(data: Dict[str, Any], user: Dict[str, Any]) -> Dict[str, Any]:
                 warehouse_id, catalog, schema_name, target_column, operator,
                 threshold_value, schedule_interval, notify_on_state_change_only,
                 is_enabled, is_muted, is_shared, state, last_evaluated_at,
-                last_value, last_error, created_at, updated_at, saved_query_sha
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'UNKNOWN', NULL, NULL, NULL, ?, ?, ?);
+                last_value, last_error, created_at, updated_at, saved_query_sha, notifications
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'UNKNOWN', NULL, NULL, NULL, ?, ?, ?, ?);
         """, (
             alert_id, user_id, name, description, query_id, custom_query,
             warehouse_id, catalog, schema_name, target_column, operator,
             threshold_value, schedule_interval, notify_change_only,
-            is_enabled, is_muted, is_shared, now_str, now_str, query_sha
+            is_enabled, is_muted, is_shared, now_str, now_str, query_sha, notifications
         ))
 
     # Trigger first evaluation immediately in background
@@ -660,6 +741,10 @@ def update_alert(alert_id: str, data: Dict[str, Any], user: Dict[str, Any]) -> O
         if "notify_on_state_change_only" in data:
             notify_change_only = 1 if data["notify_on_state_change_only"] else 0
             
+        notifications = row["notifications"]
+        if data.get("notifications") is not None:
+            notifications = json.dumps(clean_notifications(data["notifications"], user, _rules(dict(row))))
+
         is_enabled = row["is_enabled"]
         if "is_enabled" in data:
             is_enabled = 1 if data["is_enabled"] else 0
@@ -677,13 +762,13 @@ def update_alert(alert_id: str, data: Dict[str, Any], user: Dict[str, Any]) -> O
                 name = ?, description = ?, query_id = ?, custom_query = ?,
                 target_column = ?, operator = ?, threshold_value = ?,
                 schedule_interval = ?, notify_on_state_change_only = ?,
-                is_enabled = ?, is_muted = ?, is_shared = ?, updated_at = ?, saved_query_sha = ?
+                is_enabled = ?, is_muted = ?, is_shared = ?, updated_at = ?, saved_query_sha = ?, notifications = ?
             WHERE id = ?;
         """, (
             name, description, query_id, custom_query,
             target_column, operator, threshold_value,
             schedule_interval, notify_change_only,
-            is_enabled, is_muted, is_shared, now_str, query_sha, alert_id
+            is_enabled, is_muted, is_shared, now_str, query_sha, notifications, alert_id
         ))
 
     return get_alert(alert_id)

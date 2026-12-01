@@ -21,7 +21,7 @@ from fastapi import FastAPI, Request, Response, Depends, HTTPException, UploadFi
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from web.auth import (
     get_current_user, resolve_principal, require_role, create_access_token, verify_password, hash_password,
@@ -574,6 +574,11 @@ def scan_delta_tables() -> List[Dict[str, Any]]:
             })
     return tables
 
+def _page_brand() -> Dict[str, Any]:
+    from web.brand_customization import page_brand
+    return page_brand()
+
+
 def _csp_nonce(request: Request) -> str:
     return getattr(request.state, "csp_nonce", "") or ""
 
@@ -583,7 +588,7 @@ async def index(request: Request):
     resp = templates.TemplateResponse(
         request=request,
         name="index.html",
-        context={"warehouse_dir": WAREHOUSE_DIR, "csp_nonce": _csp_nonce(request)}
+        context={"warehouse_dir": WAREHOUSE_DIR, "csp_nonce": _csp_nonce(request), "brand": _page_brand()}
     )
     resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate, max-age=0"
     resp.headers["Pragma"] = "no-cache"
@@ -5334,7 +5339,7 @@ async def view_shared_dashboard(share_token: str, request: Request):
 
     # Return the main index page with share token in URL
     # The frontend will detect the share token and load the dashboard. Rendered (not read raw), so the scripts carry the CSP nonce.
-    return templates.TemplateResponse(request=request, name="index.html", context={"warehouse_dir": WAREHOUSE_DIR, "csp_nonce": _csp_nonce(request)})
+    return templates.TemplateResponse(request=request, name="index.html", context={"warehouse_dir": WAREHOUSE_DIR, "csp_nonce": _csp_nonce(request), "brand": _page_brand()})
 
 @app.get("/api/dashboards/templates/{template_id}")
 async def get_dashboard_template(template_id: str, current_user: dict = Depends(get_current_user)):
@@ -5799,28 +5804,21 @@ async def get_email_config(current_user: dict = Depends(require_role("admin"))):
     config = get_email_config()
     return {"success": True, "config": config}
 
+class EmailConfigPayload(BaseModel):
+    smtp_server: Optional[str] = None
+    smtp_port: Optional[int] = Field(default=None, ge=1, le=65535)
+    use_tls: Optional[bool] = None
+    sender_email: Optional[str] = None
+    sender_password: Optional[str] = None
+    sender_name: Optional[str] = None
+    enabled: Optional[bool] = None
+
+
 @app.post("/api/email/config")
-async def update_email_config(
-    smtp_server: Optional[str] = None,
-    smtp_port: Optional[int] = None,
-    use_tls: Optional[bool] = None,
-    sender_email: Optional[str] = None,
-    sender_password: Optional[str] = None,
-    sender_name: Optional[str] = None,
-    enabled: Optional[bool] = None,
-    current_user: dict = Depends(require_role("admin"))
-):
-    """Update email configuration (admin only)."""
+async def update_email_config(payload: EmailConfigPayload, current_user: dict = Depends(require_role("admin"))):
+    """Update email configuration (admin only). An empty or masked password keeps the stored one."""
     from web.email_reports import update_email_config
-    success = update_email_config(
-        smtp_server=smtp_server,
-        smtp_port=smtp_port,
-        use_tls=use_tls,
-        sender_email=sender_email,
-        sender_password=sender_password,
-        sender_name=sender_name,
-        enabled=enabled
-    )
+    success = update_email_config(**payload.dict())
     return {"success": success, "message": "Email configuration updated"}
 
 @app.post("/api/email/test")
@@ -6234,10 +6232,7 @@ async def update_brand_config(request: Request, current_user: dict = Depends(req
     # Update allowed fields
     allowed_fields = [
         "company_name", "app_title", "footer_text", "show_footer",
-        "login_message", "enable_custom_theme", "custom_css",
-        "primary_color", "secondary_color", "accent_color",
-        "success_color", "warning_color", "error_color",
-        "sidebar_bg", "panel_bg", "border_color"
+        "login_message"
     ]
 
     for field in allowed_fields:
@@ -8011,6 +8006,7 @@ class AlertCreatePayload(BaseModel):
     threshold_value: Optional[Union[str, float, int]] = "0"
     schedule_interval: Optional[str] = "5m"
     notify_on_state_change_only: Optional[bool] = True
+    notifications: Optional[List[Dict[str, Any]]] = None
     is_enabled: Optional[bool] = True
     is_muted: Optional[bool] = False
     is_shared: Optional[bool] = True
@@ -8026,6 +8022,7 @@ class AlertUpdatePayload(BaseModel):
     threshold_value: Optional[Union[str, float, int]] = None
     schedule_interval: Optional[str] = None
     notify_on_state_change_only: Optional[bool] = None
+    notifications: Optional[List[Dict[str, Any]]] = None
     is_enabled: Optional[bool] = None
     is_muted: Optional[bool] = None
     is_shared: Optional[bool] = None
@@ -8088,6 +8085,8 @@ async def create_alert_endpoint(payload: AlertCreatePayload, request: Request):
     user = await resolve_principal(request)
     try:
         alert = create_alert(payload.dict(), user)
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
     except Exception as e:
         logger.error(f"Failed to create alert: {e}")
         raise HTTPException(status_code=400, detail=str(e))
@@ -8111,6 +8110,8 @@ async def update_alert_endpoint(alert_id: str, payload: AlertUpdatePayload, requ
     _alert_for(alert_id, user, manage=True)
     try:
         alert = update_alert(alert_id, payload.dict(exclude_unset=True), user)
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
     except AlertError as e:
         raise HTTPException(status_code=400, detail=str(e))
     if not alert:

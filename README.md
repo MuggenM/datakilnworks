@@ -477,15 +477,11 @@ spec:
   - **`WITH GRANT OPTION` / `GRANT OPTION FOR`** (table and schema grants only, never a catalog): `GRANT SELECT ON TABLE c.s.t TO GROUP g WITH GRANT OPTION` lets that group grant SELECT on that same table to further principals without being an administrator or the catalog owner; `REVOKE GRANT OPTION FOR SELECT ON TABLE c.s.t FROM GROUP g` drops just the option, keeping the privilege. Revoking the underlying privilege is never delegated, only granting it.
   - **Column-level grants** (`web/column_grants.py`): `GRANT SELECT (email, ssn) ON TABLE c.s.t TO USER alice` -- built on masking policies rather than a new access model. The first grant on a column masks it to NULL for everyone except administrators and whoever is explicitly granted (through a private, auto-created masking policy); further grants add principals, `REVOKE` removes them. Because every grant here only ever adds access, `REVOKE` never reopens a column to the public again -- an administrator does that by deleting the policy directly, in Governance > Masking.
 
-### 24. 🛠️ Platform Settings & Lakehouse Governance
-* **Workspace Branding & Whitelabeling**:
-  - Customize workspace title, logo icon, primary brand accent color, and custom login welcome banners.
-  - Live CSS overrides with real-time preview.
-* **Audit Log & Telemetry Retention**:
-  - Configure automatic SQLite WAL history retention limits (7 days, 30 days, 90 days, 1 year).
-  - Background WAL checkpointing and database compaction.
-* **Catalog Access Control Lists (ACLs)**:
-  - User-to-catalog permissions matrix with instant grant/revoke toggles.
+### 24. 🛠️ Platform Settings
+* **Branding**: title, logo, browser icon, sign-in message and footer text of the studio.
+* **Email, Slack and webhooks**: the channels that jobs, alerts, scheduled exports and the supplier portal use.
+* **AI endpoints and sign-in**: model hosts and API keys, LDAP and single sign-on.
+* **Catalog access**: per user and group, in each catalog's *Access* dialog (not in the settings).
 
 ### 25. 🧱 dbt Core Workbench & Interactive CTE Stepper
 * **Native dbt-core Integration**:
@@ -507,13 +503,10 @@ spec:
 * **Git review** (`web/git_review.py`; *Review changes*, both repositories): a **diff view** of uncommitted changes and of *this branch vs base* (per-file +/- counts, unified diff with line numbers, notebooks cell by cell, binary/huge files handled, path-checked), **discard one file**, and **merge conflict resolution**: a conflicting *Update from base* (or *Merge remote changes* in direct mode) leaves the merge in progress; each file is resolved whole (yours / incoming / keep / delete) or hunk by hunk (yours, incoming, both, typed text) or by editing the full text; *Finish merge* refuses unresolved files, leftover markers, a project that fails `dbt parse` / notebook JSON validation or a plaintext credential; *Abort* restores the exact prior state; resolved files can be reopened. Tests: `scratch/test_git_review.py`, `scratch/test_git_forges.py` (mock GitHub / GitLab), `scratch/verify_git_review_ui.py` (throwaway Gitea via `scratch/gitea_up.sh`).
 * **Git sync of shared notebooks** (Workspace > Git): the same engine for `notebooks/Shared` only, never the private `Users/` folders; outputs are stripped from committed notebooks by a git clean filter (`NOTEBOOKS_GIT_REMOTE_URL`, ...).
 
-### 26. 🔔 Multi-Channel Alerting & Incident Notification
-* **Automated SQL Metric Monitors**:
-  - Trigger alerts based on query execution thresholds (`latency > N ms`, `failure_count > 0`, `row_count == 0`).
-* **Slack Webhooks Integration**:
-  - Format and dispatch structured alert cards to Slack channels with direct links back to query profiles.
-* **Generic REST Webhooks**:
-  - Webhook payloads for PagerDuty, Discord, or automated orchestration pipelines.
+### 26. 🔔 Alerts & Notifications
+* **SQL alerts** run a query on a schedule and compare one value with a threshold, always with the rights of the alert's owner.
+* **Messages** by email, Slack or webhook (generic JSON, Discord, Microsoft Teams, PagerDuty) when the status changes. They never contain the
+  value. Administrators and power users set them up; jobs have their own notifications.
 
 ### 27. 📂 Unity Catalog Volumes & Volume Auto-Loader (Snowpipe / Databricks Auto Loader equivalent)
 * **Volumes** (`/Volumes/<catalog>/<schema>/<volume>/`): create, browse, upload, preview and delete files; paths are traversal-guarded and stored under `warehouse/volumes/`.

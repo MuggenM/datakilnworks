@@ -252,6 +252,27 @@ def get_css_variables() -> str:
     return css
 
 
+_OLD_DEFAULTS = {"Databricks Local Studio", "Powered by Databricks Local Studio", "Data Kiln Works", "Powered by Data Kiln Works",
+                 "Welcome back! Sign in to continue."}
+
+
+def page_brand() -> Dict[str, Any]:
+    """What the page itself shows (the template escapes it). A value that is only an old default counts as not set."""
+    config = load_config()
+
+    def text(key: str) -> str:
+        value = str(config.get(key) or "").strip()[:300]
+        return "" if value in _OLD_DEFAULTS else value
+
+    def asset(key: str) -> str:
+        value = str(config.get(key) or "")
+        name = value[len("/api/brand/assets/"):] if value.startswith("/api/brand/assets/") else ""
+        return value if name and "/" not in name and get_asset_path(name) else ""
+    return {"title": text("app_title") or text("company_name"), "login_message": text("login_message"),
+            "footer": text("footer_text") if config.get("show_footer", True) else "",
+            "logo": asset("logo_url"), "logo_dark": asset("logo_dark_url"), "favicon": asset("favicon_url")}
+
+
 def validate_color(color: str) -> bool:
     """Validate hex color format."""
     if not isinstance(color, str):

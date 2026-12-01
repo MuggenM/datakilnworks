@@ -105,6 +105,10 @@
    "services": "ldap"
   },
   {
+   "name": "settings_and_alert_notifications",
+   "extras": ""
+  },
+  {
    "name": "sql_ddl",
    "extras": ""
   },
