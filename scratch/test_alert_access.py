@@ -19,6 +19,7 @@ from deltalake import write_deltalake
 write_deltalake(os.path.join(WH, "dbo", "people"), pa.table({"name": ["SECRET-NAME"], "n": [7]}))
 write_deltalake(os.path.join(WH, "catalogs", "private", "dbo", "t"), pa.table({"v": ["SECRET-CATALOG"]}))
 
+from unittest import mock
 from fastapi.testclient import TestClient
 from web import alerts, auth, groups
 import web.app as app_module
@@ -198,6 +199,22 @@ os.environ["GOVERNANCE_REQUIRE_AUTH"] = "false"
 local = TestClient(app_module.app, client=("203.0.113.7", 50000))
 r = make(local, {"custom_query": "SELECT 3 AS v", "target_column": "v", "operator": ">"})
 check("the local admin's alerts work", r.status_code == 200 and run(local, r.json()["id"]).json().get("observed_value") == "3", r.text)
+
+print("a check has the threads and memory of the alert's warehouse")
+from web import warehouses
+LIMITS = {"custom_query": "SELECT current_setting('threads') || ' ' || current_setting('max_memory') AS v", "target_column": "v", "operator": "is_not_null"}
+small = ADMIN.post("/api/sql-warehouses", json={"name": "small", "cluster_size": "Small", "threads": 1, "max_memory": "1GB"}).json()
+big = ADMIN.post("/api/sql-warehouses", json={"name": "big", "cluster_size": "Small", "threads": 3, "max_memory": "2GB"}).json()
+state = lambda i: {k: v for k, v in next(w for w in warehouses.load_sql_warehouses() if w["id"] == i).items() if k in ("state", "last_active_at")}
+for w, want in ((small, ("1 ", "953")), (big, ("3 ", "1.8"))):
+    with mock.patch.object(warehouses, "start_sql_warehouse") as started:
+        warehouses.update_sql_warehouse(w["id"], {"state": "STOPPED"})
+        before = state(w["id"])
+        got = str(alerts.execute_alert_check(make(ADMIN, LIMITS, warehouse_id=w["id"]).json()["id"]).get("observed_value"))
+        check(f"{w['name']}: {want}", got.startswith(want[0]) and want[1] in got, got)
+        check(f"{w['name']}: a check neither starts it nor counts as use", not started.called and state(w["id"]) == before, (before, state(w["id"])))
+got = alerts.execute_alert_check(make(ADMIN, LIMITS, warehouse_id="wh_gone").json()["id"])
+check("a deleted warehouse: the check still runs, with the default one's", got.get("observed_value") and got["new_state" if "new_state" in got else "state"] != "ERROR", got)
 
 print(f"\n{len(FAIL)} FAILED: {FAIL}" if FAIL else "\nAll checks passed.")
 sys.stdout.flush()

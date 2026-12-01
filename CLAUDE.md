@@ -286,7 +286,8 @@ docker compose exec datakilnworks-studio python scratch/test_sql_native_inferenc
   longer see = ERROR until the alert is saved again (an older alert on a saved query too). The saved-query rule is
   `saved_queries.access_level`. **Notifications** (`clean_notifications`, `_send_notifications`; column `notifications`): only an admin or
   power user sets them and the owner's role is checked again at each send; on a state change (a first OK is none), or at every
-  triggered check; they carry name, states and condition, never a value or error; viewers never see the targets. A target column
+  triggered check; they carry name, states and condition, never a value or error; viewers never see the targets. A check
+  gets only its warehouse's threads and memory (`apply_warehouse_limits`: it never starts the warehouse or counts as use). A target column
   missing from a result with several columns is an ERROR. Tests: `scratch/test_settings_and_alert_notifications.py` (also e-mail
   settings and branding), `scratch/test_alert_access.py`, `scratch/verify_alert_access_ui.py`
   (throwaway studio `alui` on 8129).
@@ -326,7 +327,9 @@ docker compose exec datakilnworks-studio python scratch/test_sql_native_inferenc
   query = the history rule by `lineage_edges.recorded_by` (pass `user=` to `record_query_lineage`; unknown author = admin / power_user
   only), a saved query and a dashboard = their own access rule (node, links and text; a deleted one = admins), a job = `may_access`; a
   file only a hidden text names is hidden, links between readable tables stay. `upsert_edge` replaces text, author and job together (an
-  editor text used to inherit a job's id, and with it the job's readers). A new kind of node or text needs its rule there. Test:
+  editor text used to inherit a job's id, and with it the job's readers). A new kind of node or text needs its rule there. A catalog that
+  is written out stays in the node's id (`table_ref`; dropping it showed a private table's name to everyone), a scan never deletes
+  recorded links (`_RECORDED`: editor queries, Auto Loader, streams; only when their table is gone), counts are of what is shown. Test:
   `scratch/test_lineage_access.py`. **Scheduled exports** run as the creator's full account, who must still see the dashboard; only
   the creator and admins see or change one. **Listings** (search, autocomplete, Genie, copilot, playground tables, lineage): filtered
   with `permissions.table_reader(user)` AFTER any cache; `extract_schema_context` puts sample rows in LLM prompts, so every caller

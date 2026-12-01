@@ -67,6 +67,7 @@ reason it does not need to. `file.py::*` covers every function in a file.
 | ray_engine.py::execute_query | executor | Executes SQL the studio already rewrote |
 | volumes.py::preview_volume_file | volume-files | Volume files are not tagged data |
 | warehouses.py::apply_warehouse_compute | setup | `SET threads` / `SET max_memory` |
+| warehouses.py::apply_warehouse_limits | setup | `SET threads` / `SET max_memory` from the stored warehouse (alert checks) |
 | warehouses.py::sync_catalogs_with_duckrun | setup | ATTACH / DETACH of catalogs |
 | workflow.py::init_runs_db | sqlite | Job-run store (SQLite) |
 | workflow.py::_state_get | sqlite | Scheduler bookkeeping (last cron look, table versions) in the run store |

@@ -14,7 +14,7 @@ from typing import Optional, Dict, Any, List, Union
 
 from web.audit import get_db_connection, WAREHOUSE_DIR
 from web.saved_queries import access_level as saved_query_access, get_saved_query
-from web.warehouses import sync_catalogs_with_duckrun
+from web.warehouses import apply_warehouse_limits, sync_catalogs_with_duckrun
 
 logger = logging.getLogger("localspark.alerts")
 
@@ -419,6 +419,7 @@ def execute_alert_check(alert_id: str, triggered_by: str = "scheduler", user_id:
         import duckrun
         duck_conn = duckrun.connect(WAREHOUSE_DIR, read_only=True)
         sync_catalogs_with_duckrun(duck_conn)
+        apply_warehouse_limits(duck_conn, alert.get("warehouse_id"))
 
         from web.governance import gateway
         gateway.ensure_masks(duck_conn)

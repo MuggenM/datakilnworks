@@ -122,5 +122,71 @@ lineage.upsert_node("model:m1", "m1", "MODEL")
 lineage.upsert_edge("table:warehouse.dbo.src", "model:m1", edge_type="TRAINED_ON", query_text="Trained on dbo.src")
 check("a model's link keeps its description for everyone", sees("Trained on dbo.src") == set(WHO), sees("Trained on dbo.src"))
 
+print("a table in another catalog is that catalog's")
+os.makedirs(f"{WH}/catalogs/private/dbo", exist_ok=True)
+for t in ("hidden_in", "hidden_out"): write_deltalake(f"{WH}/catalogs/private/dbo/{t}", pa.table({"x": [1]}))
+WHO["admin"].post("/api/catalogs", json={"name": "Private", "id": "private"})
+P = lineage.parse_sql_lineage
+check("the catalog is kept when it is written out", P('CREATE TABLE private.dbo.b AS SELECT * FROM "private"."dbo"."a" JOIN dbo.c USING (x)')[:2] == ("private.dbo.b", {"private.dbo.a", "dbo.c"}),
+      P('CREATE TABLE private.dbo.b AS SELECT * FROM "private"."dbo"."a" JOIN dbo.c USING (x)'))
+check("also when the statement cannot be parsed", P("CREATE TABLE private.dbo.b AS FROM private.dbo.a SELECT !! x")[0] == "private.dbo.b", P("CREATE TABLE private.dbo.b AS FROM private.dbo.a SELECT !! x"))
+lineage.record_query_lineage("INSERT INTO private.dbo.hidden_out SELECT * FROM private.dbo.hidden_in", user="admin")
+lineage.record_query_lineage("INSERT INTO dbo.open_out SELECT * FROM private.dbo.hidden_in", user="admin")
+lineage.record_query_lineage("INSERT INTO hidden_out SELECT * FROM dbo.hidden_in", user="admin", catalog="private")
+ids = {n["id"] for n in WHO["admin"].get("/api/lineage/global").json()["nodes"]}
+check("it is recorded there, not in the default catalog", {"table:private.dbo.hidden_in", "table:private.dbo.hidden_out"} <= ids and
+      not {i for i in ids if i.startswith("table:warehouse.") and "hidden" in i}, sorted(i for i in ids if "hidden" in i))
+check("so its name is only for who may read it", sees("hidden_") == {"admin"}, sees("hidden_"))
+from web import workflow
+workflow.save_jobs(workflow.load_jobs() + [{"id": "jobcat", "name": "jobcat", "owner": "alice", "tasks": [{"id": "t", "name": "t", "type": "sql", "depends_on": [],
+                   "parameters": {"query": "CREATE OR REPLACE TABLE dbo.jobout AS SELECT * FROM private.dbo.hidden_in"}}]}])
+lineage.scan_and_sync_all_assets()
+ids = {n["id"] for n in WHO["admin"].get("/api/lineage/global").json()["nodes"]}
+check("the scanner does the same for jobs", "table:private.dbo.hidden_in" in ids and "table:warehouse.dbo.hidden_in" not in ids and sees("hidden_") == {"admin"}, sees("hidden_"))
+
+print("files")
+for fn in ("read_csv", "read_csv_auto", "read_parquet", "read_json", "read_json_auto", "parquet_scan"):
+    got = P(f"CREATE TABLE dbo.f AS SELECT * FROM {fn}('/data/in/file_{fn}.x')")[2]
+    check(f"{fn} is found", got == {f"file_{fn}.x"}, got)
+got = P("CREATE TABLE dbo.f AS SELECT * FROM read_parquet(['/a/one.parquet', '/a/two.parquet'], union_by_name = true)")[2]
+check("each file of a list, and no option", got == {"one.parquet", "two.parquet"}, got)
+got = P("CREATE TABLE dbo.f AS SELECT * FROM '/a/bare.parquet'")
+check("a path used as a table is a file, not a table", got[1] == set() and got[2] == {"bare.parquet"}, got)
+got = P("CREATE TABLE dbo.f AS SELECT * FROM read_csv('/a/x.csv', delim = ';', header = true)")[2]
+check("the options of read_csv are no files", got == {"x.csv"}, got)
+
+print("the counts are of what is shown")
+lineage.record_query_lineage("INSERT INTO private.dbo.hidden_out SELECT * FROM dbo.src2", user="admin")
+lineage.record_query_lineage("INSERT INTO dbo.src2 SELECT * FROM private.dbo.hidden_in", user="admin")
+for who in ("admin", "bob", "paula"):
+    g = WHO[who].get("/api/lineage/table/dbo/src2").json()
+    up = {e["source_id"] for e in g["edges"] if e["target_id"] == g["focus_table_id"]}; down = {e["target_id"] for e in g["edges"] if e["source_id"] == g["focus_table_id"]}
+    check(f"{who}: inputs and targets", (g["upstream_count"], g["downstream_count"]) == ((1, 1) if who == "admin" else (0, 0)) == (len(up), len(down)), (g["upstream_count"], g["downstream_count"], up, down))
+
+print("a refresh keeps what it cannot find again")
+write_deltalake(f"{WH}/dbo/keep_out", pa.table({"x": [1]})); write_deltalake(f"{WH}/dbo/gone_out", pa.table({"x": [1]}))
+lineage.record_query_lineage("CREATE TABLE dbo.keep_out AS SELECT x, 'KEEPSQL' FROM dbo.src", user="alice")
+lineage.record_query_lineage("CREATE TABLE dbo.keep_out AS SELECT x FROM read_csv('/in/keepfile.csv')", user="alice")
+lineage.record_query_lineage("INSERT INTO DBO.Keep_Out SELECT * FROM dbo.SRC2", user="alice")
+lineage.record_query_lineage("CREATE TABLE dbo.gone_out AS SELECT x, 'GONESQL' FROM dbo.src", user="alice")
+lineage.upsert_node("volume:v", "landing", "VOLUME"); lineage.upsert_edge("volume:v", "table:warehouse.dbo.keep_out", edge_type="AUTOLOADED_TO", job_id="pipe_1")
+lineage.upsert_node("kafka:t", "topic", "TOPIC"); lineage.upsert_edge("kafka:t", "table:warehouse.dbo.keep_out", edge_type="STREAMED_TO", job_id="str_1")
+lineage.upsert_edge("table:warehouse.dbo.src", "table:warehouse.dbo.keep_out", edge_type="MAINTAINS", job_id="deleted_job")
+import shutil; shutil.rmtree(f"{WH}/dbo/gone_out")
+for n in (1, 2):
+    WHO["bob"].post("/api/lineage/refresh")
+    edges = {(e["source_id"], e["target_id"], e["edge_type"]) for e in WHO["admin"].get("/api/lineage/global").json()["edges"]}
+    K = "table:warehouse.dbo.keep_out"
+    check(f"refresh {n}: the link of an editor query, with its text's rule", ("table:warehouse.dbo.src", K, "TRANSFORMS_TO") in edges and sees("KEEPSQL") == {"alice", "admin", "paula"}, (edges, sees("KEEPSQL")))
+    check(f"refresh {n}: also with other capitals", ("table:warehouse.dbo.SRC2", "table:warehouse.DBO.Keep_Out", "TRANSFORMS_TO") in edges, edges)
+    check(f"refresh {n}: the file it read", ("file:keepfile.csv", K, "INGESTS_TO") in edges, edges)
+    check(f"refresh {n}: what Auto Loader and a stream loaded", ("volume:v", K, "AUTOLOADED_TO") in edges and ("kafka:t", K, "STREAMED_TO") in edges, edges)
+    check(f"refresh {n}: not the link of a table that is gone, nor of a deleted job", "GONESQL" not in glob(WHO["admin"]) and not any("gone_out" in x for e in edges for x in e)
+          and ("table:warehouse.dbo.src", K, "MAINTAINS") not in edges, edges)
+from unittest import mock
+with mock.patch("web.warehouses.scan_all_catalogs_and_tables", side_effect=RuntimeError("disk")):
+    lineage.scan_and_sync_all_assets()
+check("a scan that fails loses no link", sees("KEEPSQL") == {"alice", "admin", "paula"}, sees("KEEPSQL"))
+
 print("\n" + ("ALL TESTS PASSED" if not FAIL else f"FAILED ({len(FAIL)}): {FAIL}"), flush=True)
 os._exit(1 if FAIL else 0)

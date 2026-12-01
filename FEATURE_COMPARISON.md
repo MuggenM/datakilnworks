@@ -55,14 +55,14 @@ Snowflake at their scale, and it is not fully compatible with either.
 |---|---|---|---|
 | Three-level names | ✅ † | ✅ † | ✅ |
 | File volumes | ✅ Volumes † | ⚠️ Stages † | ⚠️ List, upload, preview and delete. **No download and no presigned links**; an external location must be inside the warehouse folder |
-| Table lineage | ✅ † | ✅ [Lineage tab][sf-lineage] | ✅ From SQL, jobs, dbt, dashboards, Auto Loader and streams. Some SQL is missed, such as files read with `read_csv` |
-| Column lineage | ✅ † | ✅ [Per column, also through GET_LINEAGE][sf-lineage] | ❌ Not in the lineage view. It is only used internally, to carry dbt tags over |
-| Lineage follows access rights | ✅ † | ✅ † | ✅ Tables, jobs, saved queries, dashboards and SQL text are filtered. Some counts on a table's lineage view still include hidden items |
-| Row filters and column masks | ✅ † | ✅ † | ✅ Based on tags, by rewriting the query. This is done by the application, not by the storage |
-| Tags and tag-based policies | ✅ † | ✅ † | ✅ |
+| Table lineage | ✅ [Recorded automatically][dbx-lineage] | ✅ [Lineage tab][sf-lineage] | ✅ From SQL, jobs, dbt, dashboards, Auto Loader and streams, including the files a query reads. Not every SQL statement can be analysed. `USE` in the SQL is not followed |
+| Column lineage | ✅ [With gaps, such as UDFs and path-based references][dbx-lineage] | ✅ [Per column, also through GET_LINEAGE][sf-lineage] | ❌ Not in the lineage view. It is only used internally, to carry dbt tags over |
+| Lineage follows access rights | ✅ [Without access, only a masked node][dbx-lineage] | ✅ † | ✅ Tables, jobs, saved queries, dashboards, SQL text and the counts are filtered |
+| Row filters and column masks | ✅ [Per table or by policy][dbx-mask] | ✅ [Masking and row access policies][sf-table] | ✅ Based on tags, by rewriting the query. This is done by the application, not by the storage |
+| Tags and tag-based policies | ✅ [ABAC with governed tags; DENY policies are in beta][dbx-abac] | ⚠️ [Masking is generally available; row access by tag was listed as public preview][sf-abac] | ✅ |
 | Grants on tables and schemas | ✅ † | ✅ † | ⚠️ SELECT and MODIFY, plus SELECT on columns. The default catalog is open to every studio user |
-| Time travel | ✅ In SQL † | ✅ In SQL † | ⚠️ Look at, compare and restore a version in the studio. **Not in a query:** `VERSION AS OF` and `AT (VERSION => n)` both fail |
-| Cloning without copying data | ✅ † | ✅ † | ✅ `SHALLOW CLONE`, with hard links, for local tables |
+| Time travel | ✅ [In SQL; about 7 days by default][dbx-history]. [On tables with ABAC policies: beta][dbx-abac-time] | ✅ [In SQL][sf-time] | ⚠️ Look at, compare and restore a version in the studio. **Not in a query:** `VERSION AS OF` and `AT (VERSION => n)` both fail |
+| Cloning without copying data | ✅ [Shallow clone][dbx-clone] | ✅ [Clone][sf-clone] | ✅ `SHALLOW CLONE`, with hard links, for local tables |
 | Open sharing with other organisations | ✅ [OpenSharing, formerly Delta Sharing][dbx-share] | ⚠️ Own sharing, mainly between accounts † | ⚠️ Delta Sharing server. Tables with masks, row filters, deletion vectors or column mapping are refused. The Delta response format has not been tested from start to finish |
 | Marketplace | ✅ [Databricks Marketplace][dbx-share] | ✅ † | ❌ |
 | Reviewed data releases to suppliers | Not compared | Not compared | ✅ Supplier portal: approval by a second person, separate copies and passkeys. Its security check before public use has not been done yet |
@@ -72,7 +72,7 @@ Snowflake at their scale, and it is not fully compatible with either.
 | Topic | Databricks | Snowflake | Data Kiln Works |
 |---|---|---|---|
 | SQL editor | ✅ † | ✅ † | ✅ |
-| Result cache | ✅ [Local, plus a remote cache on serverless, 24 h][dbx-cache] | ✅ 24 h † | ⚠️ Dashboard widgets only, in memory, lost at a restart |
+| Result cache | ✅ [Local, plus a remote cache on serverless, 24 h][dbx-cache] | ✅ [24 h, extended on reuse up to 31 days][sf-cache] | ⚠️ Dashboard widgets only, in memory, lost at a restart |
 | Chart types | Not counted again | Not counted again | ✅ At least 17 chart types, plus tables. The earlier comparison of numbers was dropped |
 | Download a widget's data | ✅ [CSV, TSV and Excel, up to 1 million Excel rows][dbx-export] | ⚠️ [Worksheet results as CSV or TSV; legacy dashboards are being retired][sf-export] | ✅ CSV, Excel, JSON and Parquet |
 | Download a chart as an image | ✅ [PNG][dbx-export] | Not confirmed | ❌ Routes to store a PNG or SVG exist, but the studio has no button for it |
@@ -109,10 +109,10 @@ This was the least accurate part of the earlier version: it gave DKW 9 out of 9.
 
 | Topic | Databricks | Snowflake | Data Kiln Works |
 |---|---|---|---|
-| Ask an LLM in SQL | ✅ `ai_query` † | ✅ † | ❌ `ai_query` only uses registered models. Any other name gives an error |
-| Classify text | ✅ † | ✅ † | ❌ `ai_classify` takes a model name and features. Text with labels gives an error |
-| Summarise, translate, sentiment | ✅ † | ✅ † | ❌ The functions do not exist |
-| Vector search | ✅ † | ✅ † | ❌ `vector_search` does not exist |
+| Ask an LLM in SQL | ✅ [`ai_query`][dbx-aiq] | ✅ [`AI_COMPLETE`][sf-ai] | ❌ `ai_query` only uses registered models. Any other name gives an error |
+| Classify text | ✅ [`ai_classify`][dbx-aic] | ✅ [`AI_CLASSIFY`][sf-ai] | ❌ `ai_classify` takes a model name and features. Text with labels gives an error |
+| Summarise, translate, sentiment | ✅ [All three; sentiment was listed as public preview][dbx-ai] | ✅ [Translate, sentiment and a replacement for `SUMMARIZE`][sf-aimig] | ❌ The functions do not exist |
+| Vector search | ✅ [`vector_search`][dbx-ai] | ✅ [Vector similarity functions][sf-vec] | ❌ `vector_search` does not exist |
 | Predict with a registered model | ✅ † | ✅ † | ⚠️ `predict` and `predict_score`: the model's own prediction or an error. Loading model files is off by default, see below |
 | Choose a model version by alias | ✅ † | Not checked | ✅ For example `@champion` |
 | Explain a prediction | ⚠️ SHAP in Python † | ✅ [Shapley values, also from SQL (the overview calls it a preview)][sf-explain] | ❌ `ai_explain` returns a recommendation text, or "No action required.". It does not explain the model |
@@ -228,6 +228,23 @@ own rows while much larger cloud features did not, and 121% and 143% were ratios
 [dbx-share]: https://docs.databricks.com/aws/en/data-sharing/
 [dbx-play]: https://docs.databricks.com/aws/en/large-language-models/ai-playground
 [dbx-net]: https://docs.databricks.com/aws/en/security/network/context-based-policies
+[dbx-lineage]: https://docs.databricks.com/aws/en/data-governance/unity-catalog/data-lineage
+[dbx-mask]: https://docs.databricks.com/aws/en/data-governance/unity-catalog/filters-and-masks
+[dbx-abac]: https://docs.databricks.com/aws/en/data-governance/unity-catalog/abac/core-concepts
+[dbx-abac-time]: https://docs.databricks.com/aws/en/data-governance/unity-catalog/abac/time-travel
+[dbx-history]: https://docs.databricks.com/aws/en/tables/history
+[dbx-clone]: https://docs.databricks.com/aws/en/delta/clone
+[dbx-aiq]: https://docs.databricks.com/aws/en/sql/language-manual/functions/ai_query
+[dbx-aic]: https://docs.databricks.com/aws/en/sql/language-manual/functions/ai_classify
+[dbx-ai]: https://docs.databricks.com/aws/en/large-language-models/ai-functions
+[sf-table]: https://docs.snowflake.com/en/sql-reference/sql/alter-table
+[sf-abac]: https://docs.snowflake.com/en/user-guide/tag-based-policies
+[sf-time]: https://docs.snowflake.com/en/user-guide/data-time-travel
+[sf-clone]: https://docs.snowflake.com/en/sql-reference/sql/create-clone
+[sf-cache]: https://docs.snowflake.com/en/user-guide/querying-persisted-results
+[sf-ai]: https://docs.snowflake.com/en/user-guide/snowflake-cortex/aisql
+[sf-aimig]: https://docs.snowflake.com/en/user-guide/snowflake-cortex/aisql-migrate-legacy-functions
+[sf-vec]: https://docs.snowflake.com/en/user-guide/snowflake-cortex/vector-embeddings
 [sf-dbt]: https://docs.snowflake.com/en/release-notes/2025/other/2025-11-06-dbt-projects-on-snowflake-ga
 [sf-spark]: https://docs.snowflake.com/en/developer-guide/snowpark-connect/snowpark-connect-overview
 [sf-lineage]: https://docs.snowflake.com/en/user-guide/ui-snowsight-lineage

@@ -366,7 +366,7 @@ When deploying Data Kiln Works on a Kubernetes cluster (e.g. **k3s**, **microk8s
 
 ##### 1. The Heterogeneous Cluster Reality
 Real-world Kubernetes clusters (especially edge, on-premise, or homelab environments) rarely consist of identical machines. They frequently feature a **heterogeneous mix**:
-* **Mixed CPU Architectures**: ARM64 / ARMv8 (e.g. Raspberry Pi 4/5, Ampere Altra, Apple Silicon) alongside x86_64 (Intel Xeon, AMD EPYC, Intel NUCs).
+* **Mixed CPU Architectures**: ARM64 / ARMv8 (e.g. Raspberry Pi 4/5, Ampere Altra, Apple Silicon) alongside x86_64 (Intel Xeon, AMD EPYC, Intel NUCs). **CI builds and tests x86_64 only. ARM64 has not been tested**, and an image built on x86_64 does not run natively on an ARM64 node: that needs an image built for ARM64. The ARM64 rows below are sizing examples, not tested hardware.
 * **Varying Memory Capacities**: Nodes with 8 GB, 16 GB, 32 GB, or 64 GB+ RAM.
 * **Varying CPU Cores**: Nodes with 4, 6, 8, or 16+ cores.
 

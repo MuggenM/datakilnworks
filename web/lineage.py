@@ -10,6 +10,7 @@ import re
 import time
 import json
 import sqlite3
+import threading
 import logging
 import datetime
 from typing import Dict, Any, List, Optional, Set, Tuple
@@ -120,6 +121,28 @@ def make_table_id(catalog: str, schema_name: str, table_name: str) -> str:
     return f"table:{c}.{s}.{t}"
 
 
+def table_ref(name: str, default_catalog: str = "warehouse") -> Tuple[str, str, str, str]:
+    """(node id, catalog, schema, table) of a name in SQL. A catalog that is written out is kept: the node's catalog decides who sees it."""
+    parts = name.split(".")
+    table, schema = parts[-1], parts[-2] if len(parts) > 1 else "dbo"
+    catalog = parts[-3].lower() if len(parts) > 2 else default_catalog
+    return make_table_id(catalog, schema, table), catalog, schema, table
+
+
+def _upsert_table(name: str, default_catalog: str = "warehouse") -> str:
+    node_id, catalog, schema, table = table_ref(name, default_catalog)
+    upsert_node(node_id, table, "TABLE", catalog=catalog, schema_name=schema)
+    return node_id
+
+
+_FILE_NAME = re.compile(r"/|\.(parquet|csv|tsv|json|jsonl|ndjson|xlsx?)(\.(gz|zst))?$", re.IGNORECASE)
+
+
+def _file_label(path: str) -> str:
+    """The file's name only; an address may carry a signature after the ?, which never goes into the graph."""
+    return os.path.basename(path.split("?")[0] if "://" in path else path)
+
+
 def parse_sql_lineage(sql_text: str) -> Tuple[Optional[str], Set[str], Set[str]]:
     """
     Parses a SQL query using sqlglot to extract target table, source tables, and source files.
@@ -170,22 +193,25 @@ def parse_sql_lineage(sql_text: str) -> Tuple[Optional[str], Set[str], Set[str]]
         if not name:
             continue
         clean_name = name.replace('"', '').replace("'", "").strip()
-        if clean_name.lower() in cte_names:
+        if not db and _FILE_NAME.search(clean_name):          # FROM 'folder/file.parquet'
+            source_files.add(_file_label(clean_name))
+            continue
+        if not db and clean_name.lower() in cte_names:
             continue
 
-        full_name = f"{db}.{clean_name}" if db else clean_name
+        full_name = ".".join(x for x in (table_expr.catalog, db, clean_name) if x)
         if target_table and (full_name == target_table or clean_name == target_table):
             continue
         source_tables.add(full_name)
 
-    # 4. Extract Source Files (e.g. read_csv, read_parquet, range)
-    for func in parsed.find_all(exp.Anonymous):
-        fname = func.name.lower()
-        if fname in ["read_csv", "read_parquet", "read_json", "read_csv_auto", "sniff_csv"]:
-            for arg in func.expressions:
-                arg_sql = arg.sql().replace("'", "").replace('"', '').strip()
-                if arg_sql:
-                    source_files.add(os.path.basename(arg_sql))
+    # 4. Extract Source Files (read_csv, read_parquet, ...: the first argument, the rest are options) and generators
+    from web.governance.enforce import FILE_SCAN_FUNCS, _first_arg, _func_name, _literal_paths
+    for func in parsed.find_all(exp.Func):
+        fname = _func_name(func)
+        if fname in FILE_SCAN_FUNCS or fname == "sniff_csv":
+            arg = _first_arg(func)
+            for path in (_literal_paths(arg) if arg is not None else None) or []:
+                source_files.add(_file_label(path))
         elif fname == "range":
             source_files.add("generator:synthetic_range")
 
@@ -212,9 +238,9 @@ def fallback_regex_parse(sql_text: str) -> Tuple[Optional[str], Set[str], Set[st
             if m != target:
                 sources.add(m)
 
-    file_matches = re.findall(r'read_(?:csv|parquet|json)\s*\(\s*[\'"]([^\'"]+)[\'"]', sql_text, re.IGNORECASE)
+    file_matches = re.findall(r'(?:read_\w+|\w+_scan)\s*\(\s*\[?\s*[\'"]([^\'"]+)[\'"]', sql_text, re.IGNORECASE)
     for f in file_matches:
-        files.add(os.path.basename(f))
+        files.add(_file_label(f))
 
     if "range(" in sql_text.lower():
         files.add("generator:synthetic_range")
@@ -294,8 +320,9 @@ def upsert_edge(
         """, (edge_id, source_id, target_id, edge_type, query_text, job_id, now_iso, recorded_by))
 
 
-def record_query_lineage(sql_text: str, client: str = "SQL_EDITOR", job_id: Optional[str] = None, user: Optional[str] = None):
-    """Parses a query dynamically executed in the studio and updates the lineage graph."""
+def record_query_lineage(sql_text: str, client: str = "SQL_EDITOR", job_id: Optional[str] = None, user: Optional[str] = None,
+                         catalog: Optional[str] = None):
+    """Parses a query dynamically executed in the studio and updates the lineage graph. `catalog` = the one chosen for names without one."""
     if not sql_text or not sql_text.strip():
         return
 
@@ -303,10 +330,7 @@ def record_query_lineage(sql_text: str, client: str = "SQL_EDITOR", job_id: Opti
 
     # If this query creates/modifies a table
     if target:
-        target_clean = target.split(".")[-1]
-        target_schema = target.split(".")[-2] if "." in target else "dbo"
-        target_id = make_table_id("warehouse", target_schema, target_clean)
-        upsert_node(target_id, target_clean, "TABLE", catalog="warehouse", schema_name=target_schema)
+        target_id = _upsert_table(target, catalog or "warehouse")
 
         # Connect source files -> target
         for f in files:
@@ -316,20 +340,32 @@ def record_query_lineage(sql_text: str, client: str = "SQL_EDITOR", job_id: Opti
 
         # Connect source tables -> target
         for s in sources:
-            src_clean = s.split(".")[-1]
-            src_schema = s.split(".")[-2] if "." in s else "dbo"
-            src_id = make_table_id("warehouse", src_schema, src_clean)
-            upsert_node(src_id, src_clean, "TABLE", catalog="warehouse", schema_name=src_schema)
+            src_id = _upsert_table(s, catalog or "warehouse")
             upsert_edge(src_id, target_id, edge_type="TRANSFORMS_TO", query_text=sql_text, job_id=job_id, recorded_by=user)
 
 
+_SCAN_LOCK = threading.Lock()
+# Recorded when it happened, so no scan finds it again: editor queries (no job, not a dbt model's), Auto Loader pipelines and streams.
+_RECORDED = ("(edge_type IN ('AUTOLOADED_TO', 'STREAMED_TO') OR (edge_type IN ('TRANSFORMS_TO', 'INGESTS_TO') AND job_id IS NULL "
+             "AND target_id NOT LIKE 'table:dbt_analytics.%'))")
+
+
 def scan_and_sync_all_assets():
-    """Comprehensive asset scanner to build full Lakehouse lineage from all system metadata."""
+    """Comprehensive asset scanner to build full Lakehouse lineage from all system metadata. Recorded links stay (they are never
+    deleted and written back), except those of a table that no longer exists."""
+    with _SCAN_LOCK:
+        _scan_and_sync()
+
+
+def _scan_and_sync():
     logger.info("Starting comprehensive Lakehouse data lineage scan...")
 
     with get_db_connection() as conn:
-        conn.execute("DELETE FROM lineage_edges")
-        conn.execute("DELETE FROM lineage_nodes")
+        conn.execute(f"DELETE FROM lineage_edges WHERE NOT {_RECORDED}")
+        conn.execute("DELETE FROM lineage_nodes WHERE id NOT IN (SELECT source_id FROM lineage_edges UNION SELECT target_id FROM lineage_edges)")
+        recorded = [(e["id"], e["source_id"], e["target_id"]) for e in conn.execute("SELECT id, source_id, target_id FROM lineage_edges").fetchall()]
+    existing: Set[str] = set()
+    scanned: Set[str] = set()
 
     # 1. Scan Unity Catalog tables
     try:
@@ -338,12 +374,15 @@ def scan_and_sync_all_assets():
         catalogs = catalog_data.get("catalogs", []) if isinstance(catalog_data, dict) else catalog_data
         for cat in catalogs:
             cat_id = cat.get("id", "warehouse")
+            if not cat.get("is_mounted"):
+                scanned.add(cat_id.lower())
             for schema in cat.get("schemas", []):
                 schema_name = schema.get("name", "dbo")
                 for tbl in schema.get("tables", []):
                     tbl_name = tbl.get("name") if isinstance(tbl, dict) else str(tbl)
                     if tbl_name:
                         t_id = make_table_id(cat_id, schema_name, tbl_name)
+                        existing.add(t_id.lower())
                         upsert_node(
                             node_id=t_id,
                             name=tbl_name,
@@ -352,6 +391,12 @@ def scan_and_sync_all_assets():
                             schema_name=schema_name,
                             metadata={"format": "delta"}
                         )
+        def gone(node_id: str) -> bool:
+            return node_id.startswith("table:") and node_id[6:].split(".")[0].lower() in scanned and node_id.lower() not in existing
+        with get_db_connection() as conn:
+            conn.executemany("DELETE FROM lineage_edges WHERE id = ?", [(i,) for i, src, dst in recorded if gone(src) or gone(dst)])
+            conn.executemany("DELETE FROM lineage_nodes WHERE id = ? AND id NOT IN (SELECT source_id FROM lineage_edges UNION SELECT target_id FROM lineage_edges)",
+                             [(n,) for _, *ends in recorded for n in ends if n.lower() not in existing])
     except Exception as e:
         logger.warning(f"Error scanning catalog tables for lineage: {e}")
 
@@ -368,10 +413,7 @@ def scan_and_sync_all_assets():
                 if query:
                     target, sources, files = parse_sql_lineage(query)
                     if target:
-                        t_clean = target.split(".")[-1]
-                        t_schema = target.split(".")[-2] if "." in target else "dbo"
-                        t_id = make_table_id("warehouse", t_schema, t_clean)
-                        upsert_node(t_id, t_clean, "TABLE", schema_name=t_schema)
+                        t_id = _upsert_table(target)
                         upsert_edge(job_id, t_id, edge_type="ORCHESTRATES", job_id=job["id"])
 
                         for f in files:
@@ -380,19 +422,13 @@ def scan_and_sync_all_assets():
                             upsert_edge(f_id, t_id, edge_type="INGESTS_TO", query_text=query, job_id=job["id"])
 
                         for s in sources:
-                            s_clean = s.split(".")[-1]
-                            s_schema = s.split(".")[-2] if "." in s else "dbo"
-                            s_id = make_table_id("warehouse", s_schema, s_clean)
-                            upsert_node(s_id, s_clean, "TABLE", schema_name=s_schema)
+                            s_id = _upsert_table(s)
                             upsert_edge(s_id, t_id, edge_type="TRANSFORMS_TO", query_text=query, job_id=job["id"])
 
                 elif task.get("type") == "optimize":
                     target_tbl = params.get("target_table", "")
                     if target_tbl:
-                        t_clean = target_tbl.split(".")[-1]
-                        t_schema = target_tbl.split(".")[-2] if "." in target_tbl else "dbo"
-                        t_id = make_table_id("warehouse", t_schema, t_clean)
-                        upsert_node(t_id, t_clean, "TABLE", schema_name=t_schema)
+                        t_id = _upsert_table(target_tbl)
                         upsert_edge(job_id, t_id, edge_type="MAINTAINS", job_id=job["id"])
     except Exception as e:
         logger.warning(f"Error scanning jobs for lineage: {e}")
@@ -412,10 +448,7 @@ def scan_and_sync_all_assets():
                     if query:
                         _, sources, _ = parse_sql_lineage(query)
                         for s in sources:
-                            s_clean = s.split(".")[-1]
-                            s_schema = s.split(".")[-2] if "." in s else "dbo"
-                            s_id = make_table_id("warehouse", s_schema, s_clean)
-                            upsert_node(s_id, s_clean, "TABLE", schema_name=s_schema)
+                            s_id = _upsert_table(s)
                             upsert_edge(s_id, d_id, edge_type="READ_BY", query_text=query)
     except Exception as e:
         logger.warning(f"Error scanning dashboards for lineage: {e}")
@@ -429,10 +462,7 @@ def scan_and_sync_all_assets():
             upsert_node(q_id, q["name"], "QUERY", layer="ANALYTICS", metadata={"tags": q.get("tags", [])})
             _, sources, _ = parse_sql_lineage(q.get("query_text", ""))
             for s in sources:
-                s_clean = s.split(".")[-1]
-                s_schema = s.split(".")[-2] if "." in s else "dbo"
-                s_id = make_table_id("warehouse", s_schema, s_clean)
-                upsert_node(s_id, s_clean, "TABLE", schema_name=s_schema)
+                s_id = _upsert_table(s)
                 upsert_edge(s_id, q_id, edge_type="READ_BY", query_text=q.get("query_text", ""))
     except Exception as e:
         logger.warning(f"Error scanning saved queries for lineage: {e}")
@@ -633,6 +663,15 @@ def visible_graph(graph: Dict[str, Any], can_read, user: Dict[str, Any]) -> Dict
         out["layers"] = {}
         for n in out["nodes"]:
             out["layers"][n.get("layer", "UNKNOWN")] = out["layers"].get(n.get("layer", "UNKNOWN"), 0) + 1
+    if "focus_table_id" in out:
+        for key, near, far in (("upstream_count", "target_id", "source_id"), ("downstream_count", "source_id", "target_id")):
+            found, todo = {out["focus_table_id"]}, [out["focus_table_id"]]
+            while todo:
+                here = todo.pop()
+                new = {e[far] for e in out["edges"] if e[near] == here} - found
+                found |= new
+                todo += new
+            out[key] = len(found) - 1
     if "downstream_impact" in out:
         kept = {n["name"] for n in out["nodes"]}
         out["downstream_impact"] = {k: [x for x in v if x in kept] for k, v in out["downstream_impact"].items()}

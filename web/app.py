@@ -3661,7 +3661,7 @@ async def execute_sql(payload: QueryRequest, request: Request):
 
         try:
             from web.lineage import record_query_lineage
-            record_query_lineage(query, client="SQL_EDITOR", user=current_user.get("username"))
+            record_query_lineage(query, client="SQL_EDITOR", user=current_user.get("username"), catalog=payload.catalog)
         except Exception:
             pass
 
@@ -4055,7 +4055,7 @@ async def profile_sql(payload: QueryRequest, request: Request):
         if res["success"]:
             try:
                 from web.lineage import record_query_lineage
-                record_query_lineage(query, client="SQL_EDITOR", user=current_user.get("username"))
+                record_query_lineage(query, client="SQL_EDITOR", user=current_user.get("username"), catalog=payload.catalog)
             except Exception:
                 pass
 
