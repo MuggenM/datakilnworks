@@ -65,9 +65,12 @@ def init_lineage_db():
                     query_text TEXT,
                     job_id TEXT,
                     last_executed_at TEXT NOT NULL,
+                    recorded_by TEXT,
                     UNIQUE(source_id, target_id, edge_type)
                 );
             """)
+            if "recorded_by" not in {r[1] for r in conn.execute("PRAGMA table_info(lineage_edges)")}:
+                conn.execute("ALTER TABLE lineage_edges ADD COLUMN recorded_by TEXT")      # older texts: author unknown
             conn.execute("CREATE INDEX IF NOT EXISTS idx_lineage_source ON lineage_edges(source_id);")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_lineage_target ON lineage_edges(target_id);")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_lineage_layer ON lineage_nodes(layer);")
@@ -268,9 +271,11 @@ def upsert_edge(
     target_id: str,
     edge_type: str = "TRANSFORMS_TO",
     query_text: Optional[str] = None,
-    job_id: Optional[str] = None
+    job_id: Optional[str] = None,
+    recorded_by: Optional[str] = None
 ):
-    """Inserts or updates a directed edge in the lineage repository."""
+    """Inserts or updates a directed edge. `recorded_by` = the user whose query text it is. A new text replaces the old one's author and
+    job with it: `visible_graph` decides by them who sees the text."""
     if source_id == target_id:
         return
 
@@ -279,16 +284,17 @@ def upsert_edge(
 
     with get_db_connection() as conn:
         conn.execute("""
-            INSERT INTO lineage_edges (id, source_id, target_id, edge_type, query_text, job_id, last_executed_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO lineage_edges (id, source_id, target_id, edge_type, query_text, job_id, last_executed_at, recorded_by)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(source_id, target_id, edge_type) DO UPDATE SET
                 query_text=COALESCE(excluded.query_text, lineage_edges.query_text),
-                job_id=COALESCE(excluded.job_id, lineage_edges.job_id),
+                job_id=CASE WHEN excluded.query_text IS NULL THEN COALESCE(excluded.job_id, lineage_edges.job_id) ELSE excluded.job_id END,
+                recorded_by=CASE WHEN excluded.query_text IS NULL THEN lineage_edges.recorded_by ELSE excluded.recorded_by END,
                 last_executed_at=excluded.last_executed_at
-        """, (edge_id, source_id, target_id, edge_type, query_text, job_id, now_iso))
+        """, (edge_id, source_id, target_id, edge_type, query_text, job_id, now_iso, recorded_by))
 
 
-def record_query_lineage(sql_text: str, client: str = "SQL_EDITOR", job_id: Optional[str] = None):
+def record_query_lineage(sql_text: str, client: str = "SQL_EDITOR", job_id: Optional[str] = None, user: Optional[str] = None):
     """Parses a query dynamically executed in the studio and updates the lineage graph."""
     if not sql_text or not sql_text.strip():
         return
@@ -306,7 +312,7 @@ def record_query_lineage(sql_text: str, client: str = "SQL_EDITOR", job_id: Opti
         for f in files:
             file_id = f"file:{f}"
             upsert_node(file_id, f, "FILE", layer="RAW_FILE")
-            upsert_edge(file_id, target_id, edge_type="INGESTS_TO", query_text=sql_text, job_id=job_id)
+            upsert_edge(file_id, target_id, edge_type="INGESTS_TO", query_text=sql_text, job_id=job_id, recorded_by=user)
 
         # Connect source tables -> target
         for s in sources:
@@ -314,7 +320,7 @@ def record_query_lineage(sql_text: str, client: str = "SQL_EDITOR", job_id: Opti
             src_schema = s.split(".")[-2] if "." in s else "dbo"
             src_id = make_table_id("warehouse", src_schema, src_clean)
             upsert_node(src_id, src_clean, "TABLE", catalog="warehouse", schema_name=src_schema)
-            upsert_edge(src_id, target_id, edge_type="TRANSFORMS_TO", query_text=sql_text, job_id=job_id)
+            upsert_edge(src_id, target_id, edge_type="TRANSFORMS_TO", query_text=sql_text, job_id=job_id, recorded_by=user)
 
 
 def scan_and_sync_all_assets():
@@ -568,23 +574,43 @@ def get_global_lineage(
 
 
 def visible_graph(graph: Dict[str, Any], can_read, user: Dict[str, Any]) -> Dict[str, Any]:
-    """A lineage answer without the tables its reader may not read and the jobs that are not theirs (and every edge to them). A table
-    edge found in somebody else's job stays, without the job and its SQL."""
+    """A lineage answer without the tables its reader may not read and the jobs, saved queries and dashboards they may not see (and
+    every edge to them). A text follows the rule of where it comes from: a job's the job, an editor query's the query history (its
+    author, admins, power users; an unknown author = only the last two). A table edge stays for everyone, without the text."""
     from web.workflow import load_jobs, may_access
     admin = user.get("role") == "admin"
     jobs = {j["id"] for j in load_jobs() if may_access(j, user)}
+    kinds = {str(n.get("id", "")).partition(":")[0] for key in ("nodes", "impacted_nodes") for n in graph.get(key, [])}
+    queries, dashboards = set(), set()
+    if not admin and "query" in kinds:
+        from web.saved_queries import access_level, load_saved_queries
+        queries = {q.get("id") for q in load_saved_queries() if access_level(q, user)}
+    if not admin and "dashboard" in kinds:
+        from web.dashboard_apps import level_for
+        from web.dashboards import load_dashboards_store
+        dashboards = {d["id"] for d in load_dashboards_store() if level_for(d["id"], user) in ("viewer", "editor", "owner")}
+    mine = {"job": jobs, "query": queries, "dashboard": dashboards}
 
-    def foreign(e: Dict[str, Any]) -> bool:          # made from a job's SQL (pipelines and streams also use job_id, on their own edge types)
-        return bool(e.get("job_id")) and not admin and e.get("edge_type") not in ("AUTOLOADED_TO", "STREAMED_TO") and e["job_id"] not in jobs
+    def foreign(e: Dict[str, Any]) -> bool:          # its text (or job) is not for this reader
+        kind = e.get("edge_type")
+        if admin or kind in ("AUTOLOADED_TO", "STREAMED_TO", "READ_BY"):      # pipelines and streams (their id is in job_id); READ_BY goes with its node
+            return False
+        if e.get("job_id"):
+            return e["job_id"] not in jobs
+        if not e.get("query_text") or kind == "TRAINED_ON" or str(e["target_id"]).startswith("table:dbt_analytics."):
+            return False                             # no text, or a description the scanner wrote
+        return user.get("role") != "power_user" and not (user.get("username") and e.get("recorded_by") == user["username"])
 
-    def job_seen(n: Dict[str, Any]) -> bool:
-        return admin or not str(n.get("id", "")).startswith("job:") or str(n["id"])[4:] in jobs
+    def job_seen(n: Dict[str, Any]) -> bool:         # jobs, saved queries and dashboards; one that no longer exists is for admins
+        kind, _, rest = str(n.get("id", "")).partition(":")
+        return admin or kind not in mine or rest in mine[kind]
 
     if "edges" in graph:
         files = {e["source_id"] for e in graph["edges"] if foreign(e) and str(e["source_id"]).startswith("file:")}
         edges = [e for e in graph["edges"] if not (foreign(e) and e["source_id"] in files)]
-        files -= {e["source_id"] for e in edges}     # a file only somebody else's job names
-        graph = {**graph, "edges": [{**e, "query_text": None, "job_id": None} if foreign(e) else e for e in edges],
+        files -= {e["source_id"] for e in edges}     # a file only somebody else's job or query names
+        edges = [{**e, "query_text": None, "job_id": None} if foreign(e) else e for e in edges]
+        graph = {**graph, "edges": [{k: v for k, v in e.items() if k != "recorded_by"} for e in edges],
                  "nodes": [n for n in graph["nodes"] if n["id"] not in files]}
     graph = {**graph, **{key: [n for n in graph[key] if job_seen(n)] for key in ("nodes", "impacted_nodes") if key in graph}}
 
@@ -612,6 +638,9 @@ def visible_graph(graph: Dict[str, Any], can_read, user: Dict[str, Any]) -> Dict
         out["downstream_impact"] = {k: [x for x in v if x in kept] for k, v in out["downstream_impact"].items()}
     if "total_impacted_count" in out:
         out["total_impacted_count"] = len(out["impacted_nodes"])
+    if "summary" in out:
+        types = {"tables": "TABLE", "dashboards": "DASHBOARD", "queries": "QUERY", "jobs": "JOB", "models": "MODEL"}
+        out["summary"] = {k: sum(n["node_type"] == t for n in out["impacted_nodes"]) for k, t in types.items()}
     return out
 
 

@@ -32,7 +32,7 @@ Includes **Data Kiln Works**—a powerful data lakehouse web workbench with **Da
 │  - Elastic Sub-Second Scaling ([-] N w [+]): Zero container rebuilds or restarts   │
 │  - Distributed Map-Reduce / Scatter-Gather: Parallel Delta Lake Parquet scanning  │
 │  - Zero-Copy Apache Arrow table merging via Plasma Object Store                   │
-│  - Heterogeneous Kubernetes Portability: k3s/k8s/KubeRay across ARM64 & x86_64    │
+│  - Kubernetes: Helm chart, tested on one-node kind (x86_64)                       │
 │  - Sizing T-Shirt Profiles: 2X-Small (1T/1GB) to 2X-Large (16T/32GB)             │
 │  - Vectorized C++ execution, zero JVM overhead, dynamic SET threads & max_memory │
 │  - Local Workflow DAG Scheduler & Headless Papermill Notebook runner             │
@@ -247,6 +247,7 @@ docker compose up -d
 * Active DuckDB engine version, duckrun adapter version, total registered catalogs, and active tables.
 
 ### 14. 🏛️ Data Governance & Interactive Lakehouse Lineage (Unity Catalog Parity)
+* **Access**: tables, jobs, saved queries and dashboards appear only for people who may see them. The SQL of an editor query is only returned to its author, admins and power users; links between readable tables stay for everyone. Lineage works per table, not per column.
 * **Automated AST Pipeline Parsing**: `sqlglot` DuckDB dialect parser continuously extracts lineage edges from SQL `CREATE TABLE AS SELECT`, `INSERT INTO`, `MERGE INTO`, `SELECT ... FROM read_csv/read_parquet`, jobs, and Lakeview Dashboards into an embedded SQLite graph store.
 * **5-Stage Medallion Dependency DAG**: Visualizes end-to-end data lifecycle across `1. Sources & Files` $\rightarrow$ `2. Bronze Layer (Raw)` $\rightarrow$ `3. Silver Layer (Cleaned)` $\rightarrow$ `4. Gold Layer (Business Aggregates)` $\rightarrow$ `5. Dashboards & BI`.
 * **Global Lineage Explorer & Search**: Dedicated navigation link (`/lineage`), stage column filtering, real-time node search, and Slide-over Node Inspector displaying full schema metadata, upstream sources, downstream consumers, and direct navigation links.
@@ -507,7 +508,8 @@ spec:
 ### 26. 🔔 Alerts & Notifications
 * **SQL alerts** run a query on a schedule and compare one value with a threshold, always with the rights of the alert's owner.
 * **Messages** by email, Slack or webhook (generic JSON, Discord, Microsoft Teams, PagerDuty) when the status changes. They never contain the
-  value. Administrators and power users set them up; jobs have their own notifications.
+  value. Administrators and power users set them up. The same roles set job notifications and the email of scheduled exports, and the
+  owner's role is checked again at every send.
 
 ### 27. 📂 Unity Catalog Volumes & Volume Auto-Loader (Snowpipe / Databricks Auto Loader equivalent)
 * **Volumes** (`/Volumes/<catalog>/<schema>/<volume>/`): create, browse, upload, preview and delete files; paths are traversal-guarded and stored under `warehouse/volumes/`.

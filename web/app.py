@@ -3651,7 +3651,7 @@ async def execute_sql(payload: QueryRequest, request: Request):
 
         try:
             from web.lineage import record_query_lineage
-            record_query_lineage(query, client="SQL_EDITOR")
+            record_query_lineage(query, client="SQL_EDITOR", user=current_user.get("username"))
         except Exception:
             pass
 
@@ -4045,7 +4045,7 @@ async def profile_sql(payload: QueryRequest, request: Request):
         if res["success"]:
             try:
                 from web.lineage import record_query_lineage
-                record_query_lineage(query, client="SQL_EDITOR")
+                record_query_lineage(query, client="SQL_EDITOR", user=current_user.get("username"))
             except Exception:
                 pass
 
@@ -5682,88 +5682,68 @@ async def get_schedule(schedule_id: str, current_user: dict = Depends(get_curren
         raise HTTPException(status_code=404, detail="Schedule not found")
     return {"success": True, "schedule": schedule}
 
+class SchedulePayload(BaseModel):
+    """What the export dialog sends. On an update only the fields that are sent change."""
+    name: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    frequency: Optional[str] = None
+    format: Optional[str] = None
+    widget_ids: Optional[List[str]] = None
+    hour: Optional[int] = Field(default=None, ge=0, le=23)
+    minute: Optional[int] = Field(default=None, ge=0, le=59)
+    day_of_week: Optional[int] = Field(default=None, ge=0, le=6)
+    day_of_month: Optional[int] = Field(default=None, ge=1, le=31)
+    cron_expression: Optional[str] = None
+    enabled: Optional[bool] = None
+    email_enabled: Optional[bool] = None
+    email_recipients: Optional[List[str]] = None
+    email_cc: Optional[List[str]] = None
+    email_message: Optional[str] = Field(default=None, max_length=5000)
+
+
+class ScheduleCreatePayload(SchedulePayload):
+    dashboard_id: str
+    name: str = Field(min_length=1, max_length=200)
+    frequency: str
+
+
+def _check_schedule_email(new: Dict[str, Any], stored: Dict[str, Any], user: Dict[str, Any], creator: Dict[str, Any]) -> None:
+    """E-mail from an export: set by an admin or power user, for an export whose creator is one too (checked again at every run).
+    Switching it off, emptying a field or sending back what is stored is always allowed."""
+    from web.alerts import NOTIFY_ROLES
+    if any(new.get(f) and new[f] != stored.get(f) for f in ("email_enabled", "email_recipients", "email_cc", "email_message")):
+        if user.get("role") not in NOTIFY_ROLES:
+            raise HTTPException(status_code=403, detail="Only administrators and power users can send exports by e-mail.")
+        if creator.get("role") not in NOTIFY_ROLES:
+            raise HTTPException(status_code=400, detail="This export's creator may not send messages, so its e-mail would never be sent.")
+    merged = {**stored, **new}
+    for field in ("email_recipients", "email_cc"):
+        addresses = (merged if merged.get("email_enabled") else new).get(field) or []
+        if len(addresses) > 20 or any(not re.fullmatch(r"[^@\s,;]+@[^@\s,;]+\.[^@\s,;]+", a) for a in addresses):
+            raise HTTPException(status_code=400, detail="Enter at most twenty valid e-mail addresses.")
+    if merged.get("email_enabled") and not merged.get("email_recipients"):
+        raise HTTPException(status_code=400, detail="Enter who gets the e-mail.")
+
+
 @app.post("/api/schedules")
-async def create_schedule(
-    dashboard_id: str,
-    name: str,
-    frequency: str,
-    format: str = "csv",
-    widget_ids: Optional[List[str]] = None,
-    hour: int = 0,
-    minute: int = 0,
-    day_of_week: int = 0,
-    day_of_month: int = 1,
-    cron_expression: Optional[str] = None,
-    enabled: bool = True,
-    email_enabled: bool = False,
-    email_recipients: Optional[List[str]] = None,
-    email_cc: Optional[List[str]] = None,
-    email_message: Optional[str] = None,
-    current_user: dict = Depends(get_current_user)
-):
+async def create_schedule(payload: ScheduleCreatePayload, current_user: dict = Depends(get_current_user)):
     """Create a new scheduled export."""
     from web.scheduled_exports import create_schedule as create_schedule_func
-    _dashboard_level(dashboard_id, current_user, "viewer")
-    schedule_id = create_schedule_func(
-        dashboard_id=dashboard_id,
-        name=name,
-        frequency=frequency,
-        format=format,
-        widget_ids=widget_ids,
-        created_by=current_user["username"],
-        hour=hour,
-        minute=minute,
-        day_of_week=day_of_week,
-        day_of_month=day_of_month,
-        cron_expression=cron_expression,
-        enabled=enabled,
-        email_enabled=email_enabled,
-        email_recipients=email_recipients,
-        email_cc=email_cc,
-        email_message=email_message
-    )
-    return {"success": True, "schedule_id": schedule_id}
+    _dashboard_level(payload.dashboard_id, current_user, "viewer")
+    fields = payload.model_dump(exclude_none=True)
+    _check_schedule_email(fields, {}, current_user, current_user)
+    return {"success": True, "schedule_id": create_schedule_func(created_by=current_user["username"], **fields)}
 
 @app.put("/api/schedules/{schedule_id}")
-async def update_schedule(
-    schedule_id: str,
-    name: Optional[str] = None,
-    frequency: Optional[str] = None,
-    format: Optional[str] = None,
-    widget_ids: Optional[List[str]] = None,
-    enabled: Optional[bool] = None,
-    hour: Optional[int] = None,
-    minute: Optional[int] = None,
-    day_of_week: Optional[int] = None,
-    day_of_month: Optional[int] = None,
-    cron_expression: Optional[str] = None,
-    email_enabled: Optional[bool] = None,
-    email_recipients: Optional[List[str]] = None,
-    email_cc: Optional[List[str]] = None,
-    email_message: Optional[str] = None,
-    current_user: dict = Depends(get_current_user)
-):
+async def update_schedule(schedule_id: str, payload: SchedulePayload, current_user: dict = Depends(get_current_user)):
     """Update a scheduled export."""
+    from web.auth import get_user_by_username
     from web.scheduled_exports import update_schedule as update_schedule_func
-    _own_schedule(schedule_id, current_user)
-    success = update_schedule_func(
-        schedule_id=schedule_id,
-        name=name,
-        frequency=frequency,
-        format=format,
-        widget_ids=widget_ids,
-        enabled=enabled,
-        hour=hour,
-        minute=minute,
-        day_of_week=day_of_week,
-        day_of_month=day_of_month,
-        cron_expression=cron_expression,
-        email_enabled=email_enabled,
-        email_recipients=email_recipients,
-        email_cc=email_cc,
-        email_message=email_message
-    )
-    if not success:
+    stored = _own_schedule(schedule_id, current_user)
+    fields = payload.model_dump(exclude_none=True)
+    if any(f.startswith("email_") for f in fields):
+        creator = current_user if stored.get("created_by") == current_user["username"] else (get_user_by_username(stored.get("created_by") or "") or {})
+        _check_schedule_email(fields, stored, current_user, creator)
+    if not update_schedule_func(schedule_id=schedule_id, **fields):
         raise HTTPException(status_code=404, detail="Schedule not found")
     return {"success": True}
 
@@ -6913,7 +6893,7 @@ async def list_jobs_endpoint(request: Request):
 
 @app.post("/api/jobs")
 async def save_job_endpoint(payload: Dict[str, Any], request: Request):
-    from web.workflow import JobValidationError, may_follow
+    from web.workflow import JobValidationError, check_notification_rights, may_follow
     user = await resolve_principal(request)
     for computed in ("last_run", "recent_runs", "next_run", "run_as"):          # fields the list endpoint adds; a client that echoes a job back must not persist them
         payload.pop(computed, None)
@@ -6931,7 +6911,10 @@ async def save_job_endpoint(payload: Dict[str, Any], request: Request):
         if isinstance(tr, dict) and tr.get("type") == "job" and tr.get("job_id") and not may_follow(payload, str(tr["job_id"])):
             raise HTTPException(status_code=400, detail="A job can only start after a job its owner may see.")
     try:
+        check_notification_rights(payload, existing, user)
         saved = create_or_update_job(payload)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
     except JobValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return saved

@@ -129,17 +129,17 @@ vid = BOB.post(f"/api/dashboards/{did}/version").json().get("version_id")
 wid = BOB.post(f"/api/dashboards/{did}/widgets", json={"title": "w", "type": "table", "query": "SELECT 1 AS a"}).json()["id"]
 share = BOB.post(f"/api/dashboards/{did}/share").json().get("share_token")
 com = BOB.post(f"/api/widgets/{wid}/comments", params={"text": "bobs comment"}).json().get("comment_id")
-sid = BOB.post("/api/schedules", params={"dashboard_id": did, "name": "s", "frequency": "daily"}).json().get("schedule_id")
+sid = BOB.post("/api/schedules", json={"dashboard_id": did, "name": "s", "frequency": "daily"}).json().get("schedule_id")
 check("the owner can do all of it", all((vid, wid, share, com, sid)), (vid, wid, share, com, sid))
 with mock.patch.object(scheduled_exports, "trigger_schedule_now", lambda s: True), mock.patch.object(email_reports, "send_email", lambda **k: {"success": True}), \
      mock.patch.object(email_reports, "send_dashboard_report", lambda **k: {"success": True}):
     for method, url in (("POST", f"/api/dashboards/{did}/share"), ("DELETE", f"/api/dashboards/share/{share}"), ("POST", f"/api/dashboards/{did}/version"),
                         ("GET", f"/api/dashboards/{did}/versions"), ("POST", f"/api/dashboards/{did}/restore/{vid}"), ("POST", f"/api/dashboards/{did}/move?folder_id=folder_root"),
                         ("GET", f"/api/widgets/{wid}/comments"), ("POST", f"/api/widgets/{wid}/comments?text=x"), ("PUT", f"/api/widgets/{wid}/comments/{com}?text=x"),
-                        ("DELETE", f"/api/widgets/{wid}/comments/{com}"), ("POST", f"/api/schedules?dashboard_id={did}&name=x&frequency=daily"),
-                        ("GET", f"/api/schedules/{sid}"), ("PUT", f"/api/schedules/{sid}?name=x"), ("POST", f"/api/schedules/{sid}/trigger"),
+                        ("DELETE", f"/api/widgets/{wid}/comments/{com}"), ("POST", "/api/schedules"),
+                        ("GET", f"/api/schedules/{sid}"), ("PUT", f"/api/schedules/{sid}"), ("POST", f"/api/schedules/{sid}/trigger"),
                         ("GET", f"/api/schedules/{sid}/history"), ("DELETE", f"/api/schedules/{sid}"), ("DELETE", f"/api/incremental/watermarks/{wid}")):
-        r = ALICE.request(method, url)
+        r = ALICE.request(method, url, json={"dashboard_id": did, "name": "x", "frequency": "daily"} if url.startswith("/api/schedules") else None)
         check(f"someone without access: {method} {url.split('?')[0].replace(did, 'ID')}", r.status_code in (403, 404), (r.status_code, r.text))
     r = ALICE.post(f"/api/dashboards/{did}/email", json={"recipients": ["x@example.com"]})
     check("nor e-mail it", r.status_code in (403, 404), (r.status_code, r.text))

@@ -237,7 +237,11 @@ def execute_scheduled_export(schedule_id: str):
         schedule["last_export_dir"] = export_dir
 
         # Send email if enabled
-        if schedule.get("email_enabled") and schedule.get("email_recipients"):
+        from web.alerts import NOTIFY_ROLES
+        if schedule.get("email_enabled") and schedule.get("email_recipients") and owner.get("role") not in NOTIFY_ROLES:
+            schedule["last_email_status"] = "refused"       # the creator's role now, not when it was saved
+            schedule["last_email_error"] = "Not sent: only an administrator's or power user's export sends e-mail."
+        elif schedule.get("email_enabled") and schedule.get("email_recipients"):
             try:
                 from web.email_reports import send_dashboard_report
 

@@ -366,7 +366,7 @@
 ┌────────────────────────────────────────────▼────────────────────────────────────────────┐
 │                  COMPUTE LAYER: SQL WAREHOUSES & RAY DISTRIBUTED ENGINE                 │
 │  - Dynamic SQL Warehouses: Serverless Starter, Analytics Pro, ETL Heavy Batch           │
-│  - Ray Actor Cluster: Distributed DuckDB Worker Actors with sub-20ms dynamic allocation │
+│  - Ray Actor Cluster: DuckDB workers for parallel scans, 0 to 16 per warehouse      │
 │  - Parallel Scatter-Gather & Map-Reduce over Delta Lake Parquet partitions              │
 │  - Plasma Object Store: Zero-copy in-memory Arrow table passing across workers          │
 │  - In-Memory LRU Result Cache: Instant repeat query execution with TTL management       │
@@ -386,7 +386,7 @@
         <ul>
           <li><strong>Zero JVM Overhead:</strong> By substituting the traditional JVM-heavy Apache Spark cluster with <em>DuckDB</em> and <em>SQLFrame</em>, memory consumption drops by 85%, eliminating garbage collection pauses, Java heap sizing, and slow cluster spin-up delays.</li>
           <li><strong>True Open Formats:</strong> All lakehouse tables are stored in <em>Delta Lake (Parquet + JSON transaction log)</em>. There are no proprietary lock-in formats (such as Snowflake micro-partitions), ensuring full external interoperability.</li>
-          <li><strong>Sub-20ms Elasticity:</strong> Scaling compute workers in standard cloud platforms takes 2 to 5 minutes. DataKilnWorks leverages <em>Ray Worker Actors</em> to allocate or release worker processes in under 20 milliseconds without restarting containers.</li>
+          <li><strong>Workers on demand:</strong> <em>Ray</em> workers can be added or removed for each warehouse without restarting its container.</li>
           <li><strong>Complete Air-Gapped Operation:</strong> The platform operates 100% offline with zero external cloud dependencies, making it suitable for defense, healthcare, proprietary IP, and strict data sovereignty environments.</li>
         </ul>
 
@@ -659,7 +659,7 @@ CREATE TABLE sandbox.scratch.emp SHALLOW CLONE warehouse.dbo.silver_employees;</
           <li><strong>Managed Volumes:</strong> Storage is hosted and governed directly inside the studio storage layer (<code>./warehouse/volumes/{catalog}/{schema}/{volume}/</code>).</li>
           <li><strong>External Volumes:</strong> Mapped to external storage mounts, NFS, or S3-compatible endpoints.</li>
           <li><strong>Auto-Loader:</strong> a volume can be watched by an <a href="#autoloader-pipelines">Auto-Loader pipeline</a> that ingests new files into a Delta table.</li>
-          <li><strong>Interactive Volume Explorer:</strong> Browse directories, upload files via drag-and-drop, and generate presigned download links directly within the UI.</li>
+          <li><strong>Interactive Volume Explorer:</strong> Browse folders, upload, preview and delete files in the studio. Volumes have no download or presigned links.</li>
         </ul>
 
         <h3 id="external-mounts">External Mounts (PostgreSQL, S3, OneLake, ...)</h3>
@@ -671,10 +671,11 @@ CREATE TABLE sandbox.scratch.emp SHALLOW CLONE warehouse.dbo.silver_employees;</
           <li><strong>Testing against an emulator</strong> (development only, API only): <code>POST /api/catalogs/onelake/mount</code> also takes <code>authority</code> (a sign-in authority other than Microsoft's) and <code>ca_cert_pem</code> (a CA certificate to trust, for an emulator's self-signed certificate; it is trusted container-wide and removed again on unmount). Neither is needed for a real tenant.</li>
         </ul>
 
-        <h3 id="interactive-data-lineage">Interactive Data Lineage (22-Node DAG)</h3>
+        <h3 id="interactive-data-lineage">Interactive Data Lineage</h3>
         <p>
-          The <strong>Data Lineage</strong> workbench visualizes column-level and table-level lineage. The engine statically parses SQL DDL/DML, dbt schemas, and Delta log operations to construct an interactive Directed Acyclic Graph (DAG) displaying upstream sources and downstream consumers.
+          The <strong>Data Lineage</strong> workbench shows which tables, files, jobs, dashboards, saved queries and models are connected. It reads SQL, the dbt project, Auto Loader pipelines and streams. It works per table, not per column, and may miss some SQL.
         </p>
+        <p>Lineage follows the access rules. You only see tables you can read, and only the jobs, saved queries and dashboards you can open. The API, which also returns SQL, gives the SQL of an editor query only to the person who ran it, administrators and power users. If you can read both tables, you still see the link between them.</p>
 
         <h3 id="tags-masking-policies">Tags, Tag-Driven Masking Policies & Row-Level Security</h3>
         <p>
@@ -818,10 +819,10 @@ SELECT name, region FROM warehouse.hr.employees;
           <table>
             <thead><tr><th>Feature</th><th>Channels</th><th>Sent when</th></tr></thead>
             <tbody>
-              <tr><td><a href="#jobs-pipelines-workflows">Jobs</a></td><td>Email, Slack, webhook</td><td>A run succeeds, fails or is cancelled, as set in the job's notifications.</td></tr>
+              <tr><td><a href="#jobs-pipelines-workflows">Jobs</a></td><td>Email, Slack, webhook</td><td>A run succeeds, fails or is cancelled, as set in the job's notifications, if the job's owner is an administrator or power user.</td></tr>
               <tr><td><a href="#supplier-portal">Supplier portal</a> releases</td><td>Email, Slack, Teams, webhook</td><td>A release needs attention or changes, through the approver team's channel.</td></tr>
               <tr><td><a href="#alerts-notifications">Alerts</a></td><td>Email, Slack, webhook</td><td>The status changes, as set in the alert.</td></tr>
-              <tr><td>Scheduled dashboard exports</td><td>Email</td><td>An export is ready and email is on for that schedule.</td></tr>
+              <tr><td>Scheduled dashboard exports</td><td>Email</td><td>An export is ready, email is on for that schedule, and its creator is an administrator or power user.</td></tr>
             </tbody>
           </table>
         </div>
@@ -958,8 +959,8 @@ SELECT name, region FROM warehouse.hr.employees;
           </div>
           <div class="feature-card">
             <div class="feature-card-icon"><i class="ph ph-gauge"></i></div>
-            <div class="feature-card-title">Confidence & Reasoning</div>
-            <div class="feature-card-desc">Computes a confidence score percentage and displays step-by-step reasoning explaining how the query was formulated.</div>
+            <div class="feature-card-title">Explanation</div>
+            <div class="feature-card-desc">Explains briefly what the query does. There is no confidence score, so check the SQL before you rely on a result.</div>
           </div>
           <div class="feature-card">
             <div class="feature-card-icon"><i class="ph ph-chart-pie"></i></div>
@@ -1253,6 +1254,7 @@ WHERE trip_distance > 0 AND total_amount > 0</code></pre>
         <p>
           Per job, choose the events (failure, success, cancelled) and a channel: <strong>email</strong> (comma-separated addresses, SMTP settings of the studio), <strong>Slack</strong> or a configured <strong>webhook</strong>. The message names the failing tasks and their errors; the delivery result of each channel is stored with the run and shown in the run details. A failing channel never affects the run.
         </p>
+        <p>Only administrators and power users can add or change notifications, and only on a job whose <strong>owner</strong> is one too. The owner's role is checked again for every message; if it no longer allows messages, the run details say why nothing was sent. Anyone who can edit the job can remove notifications or keep them as they are. The same rules apply to the email of a <strong>scheduled export</strong> and its creator: the export still runs, but no email is sent.</p>
       </section>
 
       <!-- SECTION 6: MACHINE LEARNING & AI -->
@@ -1329,12 +1331,12 @@ WHERE trip_distance > 0 AND total_amount > 0</code></pre>
           <li><strong>Databricks Payload Format:</strong> 100% compatible with Databricks Model Serving JSON payload structures:
             <code>{"dataframe_records": [...]}</code>, <code>{"inputs": [...]}</code>, and <code>{"instances": [...]}</code>.
           </li>
-          <li><strong>Scale-to-Zero:</strong> Idle endpoints release memory automatically and resume on the next incoming HTTP request.</li>
+          <li><strong>Check where a prediction comes from:</strong> pickled models are only loaded with <code>MODEL_PICKLE_LOADING=on</code>. If no model can be loaded or scoring fails, the result comes from a <strong>fixed formula</strong>, without a warning. Models are scored inside the studio, so there is no separate serving container.</li>
         </ul>
 
         <h3 id="sql-native-ai-inference">SQL-Native AI & ML Inference</h3>
         <p>
-          You can invoke AI models directly within SQL queries without writing Python glue code:
+          You can use registered models in SQL. These functions do <strong>not</strong> call an LLM: without a registered model of that name, <code>ai_query()</code> returns your own text with a label in front. Functions to summarise, translate or analyse sentiment, and vector search, don't exist. <code>ai_classify()</code> returns a model's label and <code>ai_explain()</code> a recommendation text, not an explanation of the model. Predictions can also come from a fixed formula, as described above.
         </p>
 
         <div class="code-container">
@@ -1346,15 +1348,7 @@ WHERE trip_distance > 0 AND total_amount > 0</code></pre>
             <span class="code-lang-tag">SQL</span>
             <button class="copy-btn"><i class="ph ph-copy"></i> Copy</button>
           </div>
-          <pre><code class="language-sql">-- 1. General LLM Prompting via ai_query()
-SELECT 
-    customer_id,
-    review_text,
-    ai_query('llama3.2:3b', 'Summarize this review in 1 sentence: ' || review_text) AS brief_summary
-FROM warehouse.dbo.customer_reviews
-LIMIT 5;
-
--- 2. Structured Model Evaluation via predict() with @champion alias
+          <pre><code class="language-sql">-- Score rows with a registered model, chosen by its @champion alias
 SELECT 
     employee_id,
     salary,
@@ -1362,7 +1356,7 @@ SELECT
     predict('hr_analytics.models.turnover_predictor@champion', 
             json_object('salary', salary, 'tenure_years', tenure_years)) AS turnover_risk,
     ai_explain('hr_analytics.models.turnover_predictor@champion',
-               json_object('salary', salary, 'tenure_years', tenure_years)) AS explanation
+               json_object('salary', salary, 'tenure_years', tenure_years)) AS recommendation
 FROM warehouse.dbo.silver_employees
 WHERE active = true;</code></pre>
         </div>
@@ -1378,9 +1372,9 @@ WHERE active = true;</code></pre>
         </p>
         <ul>
           <li><strong>Dynamic Actor Pools:</strong> DuckDB worker actors are spun up dynamically per warehouse.</li>
-          <li><strong>Sub-20ms Scaling:</strong> Scale from 0 to 16 compute workers in milliseconds without container recreation.</li>
+          <li><strong>Scaling:</strong> 0 to 16 workers per warehouse, without recreating the container.</li>
           <li><strong>Plasma Object Store:</strong> Workers exchange Apache Arrow RecordBatches via shared memory with zero serialization overhead.</li>
-          <li><strong>Heterogeneous Clusters:</strong> Runs across mixed x86_64 and ARM64 nodes (e.g. Apple Silicon M-series, AWS Graviton, and Raspberry Pi 5).</li>
+          <li><strong>Processors:</strong> CI tests x86_64 only. ARM64 has not been tested.</li>
         </ul>
 
         <h3 id="iam-security-auth">Identity, Authentication & Governance</h3>
