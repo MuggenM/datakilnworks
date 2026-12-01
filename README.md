@@ -323,15 +323,17 @@ docker compose up -d
   - Active mount registry management (`warehouse/.metadata/mounts.json`) with auto-attachment across all SQL warehouse sessions.
 * **Monaco SQL & Copilot Autocomplete**: Tables and columns from external mounts are automatically indexed into Monaco Editor context-aware autocomplete and Copilot prompts for seamless cross-database joins (`SELECT * FROM warehouse.dbo.silver_employees e JOIN pg_local.public.demo_data p ON e.id = p.id`).
 
-### 21. 🤖 MLflow Model Registry & Low-Latency Local Serving
+### 21. 🤖 MLflow Model Registry & Local Scoring
+* **A prediction or an error**: predictions come from the chosen model version, never from a substitute. Trained model files are only loaded
+  with `MODEL_PICKLE_LOADING=on` (off by default: loading one runs its code), missing inputs are never filled in, and a failed prediction
+  stops a SQL query. The two sample models are demo formulas and are labelled as such.
 * **Enterprise Model Governance & Versioning**:
-  - Register machine learning models (`employee_turnover_predictor`, `equipment_failure_forecaster`) with multi-version lifecycle tracking (`v1`, `v2`, `v3`).
+  - Register machine learning models with multi-version lifecycle tracking (`v1`, `v2`, `v3`).
   - Model metadata tracking: Model flavors (`xgboost`, `lightgbm`, `sklearn`, `python_function`), training run IDs, registration timestamps, and evaluation metrics (`accuracy`, `auc_roc`, `f1_score`).
   - Stage governance: Transition model versions between stages (`None`, `Staging`, `Production`, `Archived`) with automated live routing to the active `Production` version.
 * **In-Process HTTP Scoring Endpoint**:
   - Real-time scoring endpoint (`POST /api/models/{name}/score`) running locally inside the web runtime.
-  - Ultra-low latency inference (< 2ms) with zero heavy container deployment overhead.
-  - Flexible payload formats: Pandas-compatible DataFrame records (`{"dataframe_records": [...]}`), split format (`{"columns": [...], "data": [...]}`), or input vectors (`{"inputs": [...]}`).
+  - Flexible payload formats: Pandas-compatible DataFrame records (`{"dataframe_records": [...]}`), split format (`{"dataframe_split": {"columns": [...], "data": [...]}}`), `{"inputs": [...]}` or `{"instances": [...]}`, always with the names of the inputs.
   - Serving lifecycle toggle: One-click Start/Pause endpoint controls with live request counters and moving average latency gauges.
 * **Interactive In-Studio Scoring Playground**:
   - Test inference queries interactively without leaving Data Kiln Works.

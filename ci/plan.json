@@ -205,6 +205,10 @@
    "extras": "scikit-learn==1.9.1"
   },
   {
+   "name": "honest_predictions",
+   "extras": "scikit-learn==1.9.1"
+  },
+  {
    "name": "table_grants",
    "extras": ""
   },

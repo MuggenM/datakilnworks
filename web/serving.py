@@ -115,6 +115,7 @@ def init_serving_db():
         if cursor.fetchone()[0] == 0:
             seed_default_models(conn)
         else:
+            _relabel_old_samples(conn)
             # Check if aliases need default seeding
             cur_a = conn.execute("SELECT COUNT(*) FROM model_aliases;")
             if cur_a.fetchone()[0] == 0:
@@ -124,8 +125,46 @@ def init_serving_db():
                 conn.execute("INSERT OR REPLACE INTO model_aliases (model_name, alias, version, created_at, updated_at) VALUES ('equipment_failure_forecaster', 'champion', 1, ?, ?);", (now_str, now_str))
 
 
+class PredictionError(RuntimeError):
+    """The model gave no prediction. Never answer with anything in its place: whoever reads a prediction acts on it."""
+
+
+# The sample models are formulas, not trained models: exactly these versions, only without a model file, marked in every answer.
+DEMO_VERSIONS = {("employee_turnover_predictor", "aca979a9b4d140948cac6dd6400ca781"), ("employee_turnover_predictor", "eae654bf2d284fe19a6489d86f775b4f"),
+                 ("equipment_failure_forecaster", "22b243763b6546deb1c564c01abed94d")}
+DEMO_ALGORITHM = "Demo formula (not trained)"
+DEMO_NOTICE = "Demo: a fixed formula, not a trained model. Don't use it for decisions."
+DEMO_DESCRIPTIONS = {"employee_turnover_predictor": "DEMO, a fixed formula and not a trained model: example of an employee turnover model.",
+                     "equipment_failure_forecaster": "DEMO, a fixed formula and not a trained model: example of an equipment failure model."}
+# what older versions seeded as if it were real: (algorithm, metrics) of a version, description of a model, requests of an endpoint
+_OLD_SEED_VERSIONS = [("RandomForestClassifier", {"accuracy": 0.884, "auc_roc": 0.912, "f1_score": 0.865}),
+                      ("XGBClassifier", {"accuracy": 0.946, "auc_roc": 0.968, "f1_score": 0.938}),
+                      ("LGBMClassifier", {"accuracy": 0.971, "auc_roc": 0.985, "precision": 0.962})]
+_OLD_SEED_DESCRIPTIONS = {
+    "employee_turnover_predictor": "Predicts probability of employee attrition and voluntary turnover risk based on tenure, salary, and satisfaction telemetry.",
+    "equipment_failure_forecaster": "Real-time industrial IoT telemetry failure forecasting and predictive maintenance time-to-failure scoring."}
+_OLD_SEED_REQUESTS = {"employee_turnover_predictor": 148, "equipment_failure_forecaster": 892}
+
+
+def _relabel_old_samples(conn: sqlite3.Connection) -> None:
+    """Takes the invented algorithms, accuracies and request counts off samples seeded before; what somebody changed stays."""
+    for name, run_id in DEMO_VERSIONS:
+        for algorithm, metrics in _OLD_SEED_VERSIONS:
+            old = (name, run_id, algorithm, json.dumps(metrics))
+            if not conn.execute("SELECT 1 FROM model_versions WHERE name = ? AND run_id = ? AND algorithm = ? AND metrics = ?", old).fetchone():
+                continue
+            conn.execute("UPDATE model_versions SET algorithm = ?, metrics = '{}', description = ? WHERE name = ? AND run_id = ? AND algorithm = ? AND metrics = ?",
+                         (DEMO_ALGORITHM, DEMO_NOTICE, *old))
+            conn.execute("UPDATE registered_models SET description = ?, tags = ? WHERE name = ? AND description = ?",
+                         (DEMO_DESCRIPTIONS[name], json.dumps({"demo": "true"}), name, _OLD_SEED_DESCRIPTIONS[name]))
+            conn.execute("UPDATE serving_endpoints SET request_count = request_count - ? WHERE endpoint_id = ? AND request_count >= ? AND version = "
+                         "(SELECT version FROM model_versions WHERE name = ? AND run_id = ?)",
+                         (_OLD_SEED_REQUESTS[name], {"employee_turnover_predictor": "ep_turnover_prod", "equipment_failure_forecaster": "ep_equipment_prod"}[name],
+                          _OLD_SEED_REQUESTS[name], name, run_id))
+
+
 def seed_default_models(conn: sqlite3.Connection):
-    """Seeds production-grade demonstration models and endpoints into MLflow registry."""
+    """Seeds the two sample models (formulas, marked as demo) and their endpoints."""
     now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     # 1. employee_turnover_predictor
@@ -133,9 +172,9 @@ def seed_default_models(conn: sqlite3.Connection):
         "INSERT INTO registered_models (name, description, user_id, tags, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?);",
         (
             "employee_turnover_predictor",
-            "Predicts probability of employee attrition and voluntary turnover risk based on tenure, salary, and satisfaction telemetry.",
+            DEMO_DESCRIPTIONS["employee_turnover_predictor"],
             "admin",
-            json.dumps({"domain": "people_analytics", "framework": "xgboost", "task": "binary_classification"}),
+            json.dumps({"demo": "true"}),
             now_str,
             now_str
         )
@@ -166,9 +205,9 @@ def seed_default_models(conn: sqlite3.Connection):
         "/workspace/warehouse/mlflow/artifacts/98763edf/aca979a9b4d140948cac6dd6400ca781/artifacts/model",
         "READY",
         "python_function",
-        "RandomForestClassifier",
-        "Initial tree ensemble benchmark on historical personnel records",
-        json.dumps({"accuracy": 0.884, "auc_roc": 0.912, "f1_score": 0.865}),
+        DEMO_ALGORITHM,
+        DEMO_NOTICE,
+        "{}",
         turnover_sig,
         now_str,
         now_str
@@ -185,9 +224,9 @@ def seed_default_models(conn: sqlite3.Connection):
         "/workspace/warehouse/mlflow/artifacts/98763edf/eae654bf2d284fe19a6489d86f775b4f/artifacts/model",
         "READY",
         "python_function",
-        "XGBClassifier",
-        "Fine-tuned gradient boosting model with early stopping and balanced class weighting",
-        json.dumps({"accuracy": 0.946, "auc_roc": 0.968, "f1_score": 0.938}),
+        DEMO_ALGORITHM,
+        DEMO_NOTICE,
+        "{}",
         turnover_sig,
         now_str,
         now_str
@@ -203,7 +242,7 @@ def seed_default_models(conn: sqlite3.Connection):
         2,
         "Production",
         "READY",
-        148,
+        0,
         now_str,
         now_str,
         now_str
@@ -214,9 +253,9 @@ def seed_default_models(conn: sqlite3.Connection):
         "INSERT INTO registered_models (name, description, user_id, tags, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?);",
         (
             "equipment_failure_forecaster",
-            "Real-time industrial IoT telemetry failure forecasting and predictive maintenance time-to-failure scoring.",
+            DEMO_DESCRIPTIONS["equipment_failure_forecaster"],
             "admin",
-            json.dumps({"domain": "iot_manufacturing", "framework": "lightgbm", "task": "anomaly_detection"}),
+            json.dumps({"demo": "true"}),
             now_str,
             now_str
         )
@@ -247,9 +286,9 @@ def seed_default_models(conn: sqlite3.Connection):
         "/workspace/warehouse/mlflow/artifacts/13c30f05/22b243763b6546deb1c564c01abed94d/artifacts/model",
         "READY",
         "python_function",
-        "LGBMClassifier",
-        "Anomaly detection classifier on vibration and temperature sensors",
-        json.dumps({"accuracy": 0.971, "auc_roc": 0.985, "precision": 0.962}),
+        DEMO_ALGORITHM,
+        DEMO_NOTICE,
+        "{}",
         sensor_sig,
         now_str,
         now_str
@@ -265,7 +304,7 @@ def seed_default_models(conn: sqlite3.Connection):
         1,
         "Production",
         "READY",
-        892,
+        0,
         now_str,
         now_str,
         now_str
@@ -859,7 +898,6 @@ def _find_model_artifact_path(version_info: Dict[str, Any], model_name: str) -> 
     ver = version_info.get("version", 1)
     std_paths = [
         os.path.join(WAREHOUSE_DIR, "mlflow", "models", model_name, f"v{ver}", "model.pkl"),
-        os.path.join(WAREHOUSE_DIR, "mlflow", "models", model_name, "model.pkl"),
         os.path.join(WAREHOUSE_DIR, "mlflow", "models", model_name, f"v{ver}", "model.joblib"),
     ]
     for sp in std_paths:
@@ -880,170 +918,139 @@ def _find_model_artifact_path(version_info: Dict[str, Any], model_name: str) -> 
     return None
 
 
-def _load_model_artifact(artifact_path: str, model_name: str, version: int) -> Optional[Any]:
-    """Loads and caches trained model object using joblib. Loading a pickle RUNS whatever code it holds, with the studio's rights, and
-    everyone with a notebook can write to the artifact folders: off unless the operator sets MODEL_PICKLE_LOADING=on (only where all
-    notebook users are trusted with the studio itself)."""
-    global _LOADED_MODEL_CACHE
+def _load_model_artifact(artifact_path: str, model_name: str, version: int) -> Any:
+    """Loads and caches the trained model with joblib, or raises PredictionError. Loading a pickle RUNS whatever code it holds, with the
+    studio's rights, and everyone with a notebook can write to the artifact folders: off unless the operator sets
+    MODEL_PICKLE_LOADING=on (only where all notebook users are trusted with the studio itself)."""
     if os.getenv("MODEL_PICKLE_LOADING", "off").strip().lower() not in ("on", "true", "1", "yes"):
-        logger.warning("A trained model file was not loaded: MODEL_PICKLE_LOADING is off (see the manual).")
-        return None
+        raise PredictionError("its model file is not loaded, because MODEL_PICKLE_LOADING is off (see the manual before turning it on)")
     try:
         mtime = os.path.getmtime(artifact_path)
         cache_key = f"{model_name}:{version}:{artifact_path}"
-        if cache_key in _LOADED_MODEL_CACHE:
-            cached_mtime, cached_obj = _LOADED_MODEL_CACHE[cache_key]
-            if cached_mtime == mtime:
-                return cached_obj
+        cached = _LOADED_MODEL_CACHE.get(cache_key)
+        if cached and cached[0] == mtime:
+            return cached[1]
 
         import joblib
         model_obj = joblib.load(artifact_path)
-
-        # LRU eviction if cache grows beyond 32 models
         if len(_LOADED_MODEL_CACHE) >= 32:
-            oldest_key = next(iter(_LOADED_MODEL_CACHE))
-            del _LOADED_MODEL_CACHE[oldest_key]
-
+            del _LOADED_MODEL_CACHE[next(iter(_LOADED_MODEL_CACHE))]
         _LOADED_MODEL_CACHE[cache_key] = (mtime, model_obj)
         return model_obj
     except Exception as e:
         logger.warning(f"Failed to load model artifact at '{artifact_path}': {e}")
-        return None
+        raise PredictionError(f"its model file could not be loaded ({type(e).__name__}; details are in the studio log)")
 
 
-def _score_with_trained_model(
-    loaded_model: Any,
-    records: List[Dict[str, Any]],
-    selected_version: Dict[str, Any],
-    clean_model_name: str
-) -> Optional[List[Dict[str, Any]]]:
-    """
-    Executes native inference using a loaded Scikit-Learn, XGBoost, or PyFunc model artifact.
-    Aligns record features against model signature or feature_names_in_.
-    """
-    if not records:
-        return []
+def _require_inputs(records: List[Dict[str, Any]], names: List[str]) -> None:
+    """Every record needs every input: one left out or misspelled would otherwise be scored with a value nobody gave."""
+    for idx, rec in enumerate(records):
+        missing = [n for n in names if n not in rec]
+        if missing:
+            raise PredictionError(f"record {idx} has missing inputs: {', '.join(missing)}")
+
+
+def _plain(value: Any) -> Any:
+    """A NumPy scalar as a Python value; anything that is no usable result raises."""
+    value = value.item() if hasattr(value, "item") else value
+    if value is None or (isinstance(value, float) and not math.isfinite(value)) or not isinstance(value, (str, bool, int, float)):
+        raise PredictionError("the model returned no usable value")
+    return value
+
+
+def _score_with_trained_model(loaded_model: Any, records: List[Dict[str, Any]], selected_version: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The model's own predictions, or PredictionError. Only what the model itself returns: a probability comes from predict_proba (a
+    decision value is none), and without one there is no confidence and no alert level."""
+    import pandas as pd
+
+    names = None
+    if hasattr(loaded_model, "feature_names_in_"):
+        names = [str(c) for c in loaded_model.feature_names_in_]
+    elif hasattr(loaded_model, "get_booster"):
+        names = [str(c) for c in (loaded_model.get_booster().feature_names or [])]
+    if not names and isinstance(selected_version.get("signature"), dict):
+        inputs = selected_version["signature"].get("inputs")
+        names = [i["name"] for i in inputs if isinstance(i, dict) and "name" in i] if isinstance(inputs, list) else None
+    if not names:
+        names = list(dict.fromkeys(k for rec in records for k in rec))
+    if not names:
+        raise PredictionError("the records have no inputs")
+    _require_inputs(records, names)
+
+    df = pd.DataFrame([{n: rec[n] for n in names} for rec in records], columns=names)
+    for n in names:
+        numbers = pd.to_numeric(df[n], errors="coerce")
+        if numbers.isna().sum() == df[n].isna().sum():          # otherwise it holds text: the model decides, text never becomes "missing"
+            df[n] = numbers
+
+    def call(method):
+        try:
+            return method(df)
+        except Exception:
+            return method(df.values)          # a model trained without column names
 
     try:
-        import numpy as np
-        import pandas as pd
-
-        # Determine expected feature column order
-        cols = None
-        if hasattr(loaded_model, "feature_names_in_"):
-            cols = [str(c) for c in loaded_model.feature_names_in_]
-        elif hasattr(loaded_model, "get_booster") and hasattr(loaded_model.get_booster(), "feature_names"):
-            booster_cols = loaded_model.get_booster().feature_names
-            if booster_cols:
-                cols = [str(c) for c in booster_cols]
-        elif selected_version.get("signature") and isinstance(selected_version["signature"], dict):
-            sig_inputs = selected_version["signature"].get("inputs", [])
-            if sig_inputs and isinstance(sig_inputs, list):
-                sig_cols = [inp["name"] for inp in sig_inputs if isinstance(inp, dict) and "name" in inp]
-                if sig_cols:
-                    cols = sig_cols
-
-        # Convert records to DataFrame with aligned columns
-        if cols:
-            aligned_rows = []
-            for r in records:
-                aligned_rows.append({c: r.get(c, 0.0) for c in cols})
-            df = pd.DataFrame(aligned_rows, columns=cols)
-            for c in cols:
-                df[c] = pd.to_numeric(df[c], errors="coerce")
-        else:
-            df = pd.DataFrame(records)
-            for c in df.columns:
-                df[c] = pd.to_numeric(df[c], errors="coerce")
-
-        # Execute predictions
-        try:
-            preds = loaded_model.predict(df)
-        except Exception:
-            try:
-                preds = loaded_model.predict(df.values)
-            except Exception as e_pred:
-                logger.warning(f"Inference error with DataFrame and numpy values: {e_pred}")
-                return None
-
-        # Execute probabilities if classification model
-        probs = None
-        if hasattr(loaded_model, "predict_proba"):
-            try:
-                raw_probs = loaded_model.predict_proba(df)
-            except Exception:
-                try:
-                    raw_probs = loaded_model.predict_proba(df.values)
-                except Exception:
-                    raw_probs = None
-
-            if raw_probs is not None:
-                try:
-                    arr = np.asarray(raw_probs)
-                    if len(arr.shape) == 2:
-                        if arr.shape[1] == 2:
-                            probs = arr[:, 1]
-                        else:
-                            probs = np.max(arr, axis=1)
-                    elif len(arr.shape) == 1:
-                        probs = arr
-                except Exception:
-                    pass
-
-        elif hasattr(loaded_model, "decision_function"):
-            try:
-                raw_df = loaded_model.decision_function(df)
-                arr = np.asarray(raw_df)
-                if len(arr.shape) == 1 or (len(arr.shape) == 2 and arr.shape[1] == 1):
-                    flat = arr.flatten()
-                    probs = 1.0 / (1.0 + np.exp(-np.clip(flat, -15.0, 15.0)))
-            except Exception:
-                pass
-
-        results: List[Dict[str, Any]] = []
-        for idx, rec in enumerate(records):
-            p_val = preds[idx]
-            if hasattr(p_val, "item"):
-                p_val = p_val.item()
-
-            prob_val = None
-            if probs is not None and idx < len(probs):
-                pv = probs[idx]
-                if hasattr(pv, "item"):
-                    pv = pv.item()
-                prob_val = round(float(pv), 4)
-
-            tier = None
-            alert = None
-            if prob_val is not None and 0.0 <= prob_val <= 1.0:
-                if prob_val >= 0.70:
-                    tier = "HIGH"
-                    alert = "CRITICAL"
-                elif prob_val >= 0.35:
-                    tier = "MEDIUM"
-                    alert = "WARNING"
-                else:
-                    tier = "LOW"
-                    alert = "NORMAL"
-
-            results.append({
-                "record_index": idx,
-                "prediction": p_val,
-                "class": p_val,
-                "label": str(p_val),
-                "score": prob_val if prob_val is not None else (round(float(p_val), 4) if isinstance(p_val, (int, float)) else 0.0),
-                "probability": prob_val,
-                "confidence": round(abs(prob_val - 0.5) * 2, 4) if (prob_val is not None and 0.0 <= prob_val <= 1.0) else 1.0,
-                "risk_tier": tier or str(p_val),
-                "alert_level": alert or ("WARNING" if str(p_val) in ["1", "true", "True"] else "NORMAL"),
-                "recommendation": f"Model prediction: {p_val}" + (f" (confidence {prob_val})" if prob_val is not None else ""),
-                "input_features": rec
-            })
-
-        return results
+        preds = list(call(loaded_model.predict))
+        probs = list(call(loaded_model.predict_proba)) if hasattr(loaded_model, "predict_proba") else None
     except Exception as e:
-        logger.warning(f"Error executing trained model scoring: {e}")
-        return None
+        logger.warning(f"Scoring with '{selected_version.get('name')}' v{selected_version.get('version')} failed: {e}")
+        raise PredictionError(f"the model could not score these inputs ({type(e).__name__}; details are in the studio log)")
+    if len(preds) != len(records) or (probs is not None and len(probs) != len(records)):
+        raise PredictionError("the model returned a different number of predictions than records")
+
+    results: List[Dict[str, Any]] = []
+    for idx, rec in enumerate(records):
+        value = preds[idx]
+        value = _plain(value[0] if getattr(value, "shape", ()) == (1,) else value)
+        prob = None
+        if probs is not None:
+            row = [float(x) for x in probs[idx]] if hasattr(probs[idx], "__len__") else [float(probs[idx])]
+            prob = round(_plain(row[1] if len(row) == 2 else max(row)), 4)          # two classes: of the second one
+        tier, alert = (None, None) if prob is None else ("HIGH", "CRITICAL") if prob >= 0.70 else ("MEDIUM", "WARNING") if prob >= 0.35 else ("LOW", "NORMAL")
+        numeric = isinstance(value, (int, float)) and not isinstance(value, bool)
+        results.append({
+            "record_index": idx,
+            "prediction": value,
+            "class": value,
+            "label": str(value),
+            "score": prob if prob is not None else (round(float(value), 4) if numeric else None),
+            "probability": prob,
+            "confidence": round(abs(prob - 0.5) * 2, 4) if prob is not None else None,
+            "risk_tier": tier or str(value),
+            "alert_level": alert,
+            "recommendation": f"Model prediction: {value}" + (f" (probability {prob})" if prob is not None else ""),
+            "input_features": rec
+        })
+    return results
+
+
+def _demo_predictions(name: str, records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The formulas of the two sample models. Like a real model they need every input; every prediction is marked."""
+    names = {"employee_turnover_predictor": ["tenure_years", "salary", "satisfaction_score", "overtime_hours"],
+             "equipment_failure_forecaster": ["vibration_rms", "temperature_c", "pressure_psi", "operating_hours"]}[name]
+    _require_inputs(records, names)
+    out: List[Dict[str, Any]] = []
+    for idx, rec in enumerate(records):
+        try:
+            values = [float(rec[n]) for n in names]
+        except (TypeError, ValueError):
+            raise PredictionError(f"record {idx} has an input that is not a number")
+        if not all(math.isfinite(v) for v in values):
+            raise PredictionError(f"record {idx} has an input that is not a number")
+        if name == "employee_turnover_predictor":
+            tenure, salary, satisfaction, overtime = values
+            logit = 0.8 + (overtime * 0.09) - (satisfaction * 3.2) - (salary / 100000.0 * 0.6) + (0.5 if tenure < 2.0 else -0.3)
+            prob = 1.0 / (1.0 + math.exp(-max(-10.0, min(10.0, logit))))
+            tier = "HIGH" if prob >= 0.60 else ("MEDIUM" if prob >= 0.35 else "LOW")
+            result = {"turnover_probability": round(prob, 4), "risk_tier": tier, "recommendation": f"Example text for {tier}. {DEMO_NOTICE}"}
+        else:
+            vib, temp, psi, hours = values
+            stress = (max(0.0, vib - 2.0) * 0.55) + (max(0.0, temp - 70.0) * 0.04) + (max(0.0, psi - 105.0) * 0.03) + (hours / 15000.0 * 0.4)
+            prob = min(0.999, max(0.001, 1.0 / (1.0 + math.exp(-max(-500.0, min(500.0, stress - 1.2))))))
+            result = {"failure_probability": round(prob, 4), "alert_level": "CRITICAL" if prob >= 0.70 else ("WARNING" if prob >= 0.35 else "NORMAL"),
+                      "hours_to_failure": round(max(2.0, (1.0 - prob) * 1400.0), 1), "recommendation": DEMO_NOTICE}
+        out.append({"record_index": idx, "demo": True, **result, "input_features": rec})
+    return out
 
 
 def score_model(
@@ -1051,7 +1058,8 @@ def score_model(
     payload: Dict[str, Any],
     version: Optional[int] = None
 ) -> Dict[str, Any]:
-    """In-process local prediction scoring endpoint supporting MLflow DataFrame split or records format."""
+    """Scores records (MLflow's split / records, `inputs`, `instances`) with the registered model. The model's own prediction for every
+    record or an error: ValueError = no such model, PredictionError = it gave none. Only the sample models are formulas ("demo")."""
     start_time = time.perf_counter()
     init_serving_db()
 
@@ -1064,105 +1072,27 @@ def score_model(
     # Use canonized model name for telemetry and feature scoring
     clean_model_name = model["name"]
 
-    # Parse inputs from payload
-    records: List[Dict[str, Any]] = []
     if "dataframe_split" in payload:
-        ds = payload["dataframe_split"]
-        cols = ds.get("columns", [])
-        data = ds.get("data", [])
-        for row in data:
-            records.append(dict(zip(cols, row)))
-    elif "dataframe_records" in payload:
-        records = payload["dataframe_records"]
-    elif "inputs" in payload:
-        inputs = payload["inputs"]
-        if isinstance(inputs, list):
-            if inputs and isinstance(inputs[0], dict):
-                records = inputs
-            else:
-                records = [{"input": x} for x in inputs]
-        elif isinstance(inputs, dict):
-            records = [inputs]
-    elif "records" in payload:
-        records = payload["records"]
+        split = payload["dataframe_split"]
+        cols, data = (split.get("columns"), split.get("data")) if isinstance(split, dict) else (None, None)
+        if not isinstance(cols, list) or not isinstance(data, list) or any(not isinstance(row, list) or len(row) != len(cols) for row in data):
+            raise PredictionError("dataframe_split needs columns, and data rows of the same length")
+        records = [dict(zip(cols, row)) for row in data]
     else:
-        # Check if top-level dict is a single record
-        if any(k in payload for k in ["tenure_years", "vibration_rms", "vibration", "salary", "satisfaction_score"]):
-            records = [payload]
-        else:
-            records = [payload]
+        records = next((payload[key] for key in ("dataframe_records", "inputs", "instances", "records") if key in payload), payload)
+        records = [records] if isinstance(records, dict) else records
+    if not isinstance(records, list) or not records or not all(isinstance(rec, dict) for rec in records):
+        raise PredictionError("send at least one record, each with the names and values of its inputs")
 
-    predictions: List[Dict[str, Any]] = []
-
-    # 1. Attempt dynamic scoring with trained model artifact (.pkl / .joblib)
     artifact_path = _find_model_artifact_path(selected_version, clean_model_name)
-    if artifact_path:
+    demo = not artifact_path and (clean_model_name, selected_version.get("run_id")) in DEMO_VERSIONS
+    if demo:
+        predictions = _demo_predictions(clean_model_name, records)
+    elif not artifact_path:
+        raise PredictionError("no model file was found for this version")
+    else:
         loaded_model = _load_model_artifact(artifact_path, clean_model_name, selected_version["version"])
-        if loaded_model is not None:
-            trained_preds = _score_with_trained_model(loaded_model, records, selected_version, clean_model_name)
-            if trained_preds is not None and len(trained_preds) == len(records):
-                predictions = trained_preds
-
-    # 2. Fallback to domain heuristics if no trained artifact is available or artifact scoring failed
-    if not predictions:
-        m_name_lower = clean_model_name.lower()
-        for idx, rec in enumerate(records):
-            if "turnover" in m_name_lower or "churn" in m_name_lower:
-                # Employee turnover prediction model
-                tenure = float(rec.get("tenure_years", rec.get("tenure", 2.0)))
-                salary = float(rec.get("salary", 75000.0))
-                satisfaction = float(rec.get("satisfaction_score", rec.get("satisfaction", 0.5)))
-                overtime = float(rec.get("overtime_hours", rec.get("overtime", 0.0)))
-                
-                # Feature logic
-                logit = 0.8 + (overtime * 0.09) - (satisfaction * 3.2) - (salary / 100000.0 * 0.6) + (0.5 if tenure < 2.0 else -0.3)
-                prob = 1.0 / (1.0 + math.exp(-max(-10.0, min(10.0, logit))))
-                tier = "HIGH" if prob >= 0.60 else ("MEDIUM" if prob >= 0.35 else "LOW")
-                rec_action = (
-                    "Immediate retention intervention: schedule 1-on-1 and review compensation"
-                    if tier == "HIGH"
-                    else ("Monitor engagement and project allocation" if tier == "MEDIUM" else "Satisfied; standard retention tracking")
-                )
-
-                predictions.append({
-                    "record_index": idx,
-                    "turnover_probability": round(prob, 4),
-                    "risk_tier": tier,
-                    "confidence": round(abs(prob - 0.5) * 2, 4),
-                    "recommendation": rec_action,
-                    "input_features": rec
-                })
-
-            elif "equipment" in m_name_lower or "failure" in m_name_lower or "sensor" in m_name_lower or "anomaly" in m_name_lower:
-                # Industrial equipment predictive maintenance model
-                vib = float(rec.get("vibration_rms", rec.get("vibration", 2.0)))
-                temp = float(rec.get("temperature_c", rec.get("temperature", 65.0)))
-                psi = float(rec.get("pressure_psi", rec.get("pressure", 100.0)))
-                hours = float(rec.get("operating_hours", rec.get("hours", 2000.0)))
-
-                stress = (max(0.0, vib - 2.0) * 0.55) + (max(0.0, temp - 70.0) * 0.04) + (max(0.0, psi - 105.0) * 0.03) + (hours / 15000.0 * 0.4)
-                prob = min(0.999, max(0.001, 1.0 / (1.0 + math.exp(-stress + 1.2))))
-                alert = "CRITICAL" if prob >= 0.70 else ("WARNING" if prob >= 0.35 else "NORMAL")
-                time_to_fail = round(max(2.0, (1.0 - prob) * 1400.0), 1)
-
-                predictions.append({
-                    "record_index": idx,
-                    "failure_probability": round(prob, 4),
-                    "alert_level": alert,
-                    "hours_to_failure": time_to_fail,
-                    "input_features": rec
-                })
-
-            else:
-                # Generic model prediction
-                numeric_sum = sum(float(v) for v in rec.values() if isinstance(v, (int, float)))
-                prob = 1.0 / (1.0 + math.exp(-numeric_sum / 100.0))
-                predictions.append({
-                    "record_index": idx,
-                    "score": round(prob, 4),
-                    "class": 1 if prob >= 0.5 else 0,
-                    "input_features": rec
-                })
+        predictions = _score_with_trained_model(loaded_model, records, selected_version)
 
     elapsed_ms = round((time.perf_counter() - start_time) * 1000, 2)
     now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -1180,12 +1110,14 @@ def score_model(
 
     return {
         "predictions": predictions,
+        "demo": demo,
+        "notice": DEMO_NOTICE if demo else None,
         "model_name": clean_model_name,
         "full_name": model.get("full_name", clean_model_name),
         "model_version": selected_version["version"],
         "stage": selected_version["current_stage"],
         "aliases": selected_version.get("aliases", []),
-        "algorithm": selected_version.get("algorithm", "xgboost"),
+        "algorithm": selected_version.get("algorithm"),
         "latency_ms": elapsed_ms,
         "served_at": now_str,
         "record_count": len(predictions)

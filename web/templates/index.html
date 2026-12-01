@@ -3197,12 +3197,12 @@
 
                 <!-- 3. SQL Inference Preview Tab -->
                 <div x-show="modelActiveTab === 'inference'" class="space-y-4">
-                  <!-- Snippet 1: Fast Scoring with Champion -->
+                  <!-- The model in SQL -->
                   <div class="border border-slate-200 dark:border-dbx-border rounded-lg p-4 bg-white dark:bg-slate-900/60 space-y-2">
                     <div class="flex items-center justify-between">
                       <div class="flex items-center space-x-2">
-                        <span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 font-mono text-[10px] font-bold">ai_score()</span>
-                        <h4 class="text-xs font-bold text-slate-900 dark:text-white">Batch Scoring via 3-Level Governance (@champion)</h4>
+                        <span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 font-mono text-[10px] font-bold">SQL</span>
+                        <h4 class="text-xs font-bold text-slate-900 dark:text-white">Use this model in SQL (@champion)</h4>
                       </div>
                       <div class="flex items-center space-x-2">
                         <button @click="copyToClipboard(getModelSqlSnippet(selectedModel, 'score_champion'))" class="text-xs text-slate-500 hover:text-slate-900 dark:hover:text-white flex items-center space-x-1 px-2 py-1 rounded bg-slate-100 dark:bg-slate-800 transition">
@@ -3216,48 +3216,6 @@
                       </div>
                     </div>
                     <pre class="p-3 bg-slate-950 rounded border border-slate-800 text-slate-200 text-xs font-mono overflow-x-auto leading-relaxed" x-text="getModelSqlSnippet(selectedModel, 'score_champion')"></pre>
-                  </div>
-
-                  <!-- Snippet 2: A/B Champion vs Challenger Drift Comparison -->
-                  <div class="border border-slate-200 dark:border-dbx-border rounded-lg p-4 bg-white dark:bg-slate-900/60 space-y-2">
-                    <div class="flex items-center justify-between">
-                      <div class="flex items-center space-x-2">
-                        <span class="px-2 py-0.5 rounded bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300 font-mono text-[10px] font-bold">A/B Testing</span>
-                        <h4 class="text-xs font-bold text-slate-900 dark:text-white">Champion vs Challenger Performance & Drift Comparison</h4>
-                      </div>
-                      <div class="flex items-center space-x-2">
-                        <button @click="copyToClipboard(getModelSqlSnippet(selectedModel, 'ab_comparison'))" class="text-xs text-slate-500 hover:text-slate-900 dark:hover:text-white flex items-center space-x-1 px-2 py-1 rounded bg-slate-100 dark:bg-slate-800 transition">
-                          <i class="ph ph-copy text-xs"></i>
-                          <span>Copy</span>
-                        </button>
-                        <button @click="runModelSnippetInEditor(selectedModel, 'ab_comparison')" class="text-xs bg-dbx-orange hover:bg-dbx-orange/90 text-white flex items-center space-x-1 px-2.5 py-1 rounded font-medium shadow-2xs transition">
-                          <i class="ph ph-play text-xs"></i>
-                          <span>Run Query</span>
-                        </button>
-                      </div>
-                    </div>
-                    <pre class="p-3 bg-slate-950 rounded border border-slate-800 text-slate-200 text-xs font-mono overflow-x-auto leading-relaxed" x-text="getModelSqlSnippet(selectedModel, 'ab_comparison')"></pre>
-                  </div>
-
-                  <!-- Snippet 3: Full JSON Output & Explainability -->
-                  <div class="border border-slate-200 dark:border-dbx-border rounded-lg p-4 bg-white dark:bg-slate-900/60 space-y-2">
-                    <div class="flex items-center justify-between">
-                      <div class="flex items-center space-x-2">
-                        <span class="px-2 py-0.5 rounded bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300 font-mono text-[10px] font-bold">ai_predict() & ai_explain()</span>
-                        <h4 class="text-xs font-bold text-slate-900 dark:text-white">Structured Predictions & Feature Attribution</h4>
-                      </div>
-                      <div class="flex items-center space-x-2">
-                        <button @click="copyToClipboard(getModelSqlSnippet(selectedModel, 'predict_explain'))" class="text-xs text-slate-500 hover:text-slate-900 dark:hover:text-white flex items-center space-x-1 px-2 py-1 rounded bg-slate-100 dark:bg-slate-800 transition">
-                          <i class="ph ph-copy text-xs"></i>
-                          <span>Copy</span>
-                        </button>
-                        <button @click="runModelSnippetInEditor(selectedModel, 'predict_explain')" class="text-xs bg-dbx-orange hover:bg-dbx-orange/90 text-white flex items-center space-x-1 px-2.5 py-1 rounded font-medium shadow-2xs transition">
-                          <i class="ph ph-play text-xs"></i>
-                          <span>Run Query</span>
-                        </button>
-                      </div>
-                    </div>
-                    <pre class="p-3 bg-slate-950 rounded border border-slate-800 text-slate-200 text-xs font-mono overflow-x-auto leading-relaxed" x-text="getModelSqlSnippet(selectedModel, 'predict_explain')"></pre>
                   </div>
                 </div>
 
@@ -15612,7 +15570,7 @@
           </div>
           <div>
             <h3 class="text-base font-bold text-slate-900 dark:text-white flex items-center space-x-2 font-mono">
-              <span x-text="scoreModelTarget?.name"></span>
+              <span x-text="scoreModelTarget?.name + (scoreModelVersion ? ' v' + scoreModelVersion : '')"></span>
               <span class="text-[10px] px-1.5 py-0.2 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800 uppercase font-sans">Scoring Playground</span>
             </h3>
             <p class="text-xs text-slate-500 dark:text-slate-400">Execute real-time low-latency HTTP inference queries directly against local MLflow model serving</p>
@@ -15678,6 +15636,7 @@
             <div x-show="scoreError" class="p-3 bg-red-950/60 border border-red-800 rounded text-red-300 text-[11px]" x-text="scoreError"></div>
 
             <div x-show="scoreResult && !isScoringModel" class="space-y-3">
+              <div x-show="scoreResult?.demo" data-testid="score-demo" class="p-2 rounded border border-amber-600 bg-amber-950/60 text-amber-200 text-[11px] font-bold" x-text="scoreResult?.notice"></div>
               <!-- Prediction Highlight Badge -->
               <template x-for="p in scoreResult?.predictions || []" :key="p.record_index">
                 <div class="p-2.5 rounded border" :class="(p.risk_tier === 'HIGH' || p.alert_level === 'CRITICAL') ? 'bg-red-950/60 border-red-700 text-red-200' : 'bg-emerald-950/60 border-emerald-700 text-emerald-200'">
@@ -19511,6 +19470,7 @@
         },
         showScorePlaygroundModal: false,
         scoreModelTarget: null,
+        scoreModelVersion: null,
         scoreInputPayload: '',
         isScoringModel: false,
         scoreResult: null,
@@ -24306,25 +24266,17 @@
           const name = model.name;
           const fullRef = `${cat}.${sch}.${name}`;
 
-          if (name === 'employee_turnover_predictor') {
-            if (type === 'score_champion') {
-              return `-- Real-time batch scoring using Unity Catalog Champion Model\nSELECT\n    name,\n    department,\n    salary,\n    round(ai_score('${fullRef}@champion', json_object(\n        'tenure_years', 2.5,\n        'salary', salary,\n        'satisfaction_score', 0.45,\n        'overtime_hours', 12.0\n    )), 4) AS turnover_risk_score\nFROM warehouse.dbo.silver_employees\nORDER BY turnover_risk_score DESC\nLIMIT 25;`;
-            } else if (type === 'ab_comparison') {
-              return `-- Champion vs Challenger Model Drift & Performance Evaluation\nSELECT\n    name,\n    department,\n    round(ai_score('${fullRef}@champion', json_object(\n        'tenure_years', 2.5, 'salary', salary, 'satisfaction_score', 0.45, 'overtime_hours', 12.0\n    )), 4) AS champion_score,\n    round(ai_score('${fullRef}@challenger', json_object(\n        'tenure_years', 2.5, 'salary', salary, 'satisfaction_score', 0.45, 'overtime_hours', 12.0\n    )), 4) AS challenger_score,\n    round(abs(\n        ai_score('${fullRef}@champion', json_object(\n            'tenure_years', 2.5, 'salary', salary, 'satisfaction_score', 0.45, 'overtime_hours', 12.0\n        )) -\n        ai_score('${fullRef}@challenger', json_object(\n            'tenure_years', 2.5, 'salary', salary, 'satisfaction_score', 0.45, 'overtime_hours', 12.0\n        ))\n    ), 4) AS model_drift_delta\nFROM warehouse.dbo.silver_employees\nLIMIT 25;`;
-            } else if (type === 'predict_explain') {
-              return `-- Structured Output and Feature Attribution in SQL\nSELECT\n    name,\n    department,\n    ai_predict('${fullRef}@champion', json_object(\n        'tenure_years', 2.5, 'salary', salary, 'satisfaction_score', 0.45, 'overtime_hours', 12.0\n    )) ->> '$.risk_tier' AS predicted_risk_tier,\n    ai_explain('${fullRef}@champion', json_object(\n        'tenure_years', 2.5, 'salary', salary, 'satisfaction_score', 0.45, 'overtime_hours', 12.0\n    )) AS attribution_summary\nFROM warehouse.dbo.silver_employees\nLIMIT 20;`;
-            }
-          } else if (name === 'equipment_failure_forecaster') {
-            if (type === 'score_champion') {
-              return `-- Industrial IoT Predictive Maintenance Scoring\nSELECT\n    device_id,\n    sensor_type,\n    temp_c,\n    round(ai_score('${fullRef}@champion', json_object(\n        'operating_hours', 5200,\n        'vibration_amplitude', 4.5,\n        'temperature_celsius', temp_c,\n        'pressure_psi', 120.0\n    )), 4) AS failure_probability\nFROM warehouse.dbo.silver_telemetry\nORDER BY failure_probability DESC\nLIMIT 25;`;
-            } else if (type === 'ab_comparison') {
-              return `-- Industrial IoT: Champion Failure Forecaster Benchmark\nSELECT\n    device_id,\n    sensor_type,\n    ai_score('${fullRef}@champion', json_object(\n        'operating_hours', 5200, 'vibration_amplitude', 4.5, 'temperature_celsius', temp_c, 'pressure_psi', 120.0\n    )) AS champion_prediction\nFROM warehouse.dbo.silver_telemetry\nLIMIT 25;`;
-            } else if (type === 'predict_explain') {
-              return `-- Structured Failure Prediction & Explanations\nSELECT\n    device_id,\n    ai_predict('${fullRef}@champion', json_object(\n        'operating_hours', 5200, 'vibration_amplitude', 4.5, 'temperature_celsius', temp_c, 'pressure_psi', 120.0\n    )) ->> '$.hours_to_failure' AS est_hours_to_failure,\n    ai_explain('${fullRef}@champion', json_object(\n        'operating_hours', 5200, 'vibration_amplitude', 4.5, 'temperature_celsius', temp_c, 'pressure_psi', 120.0\n    )) AS telemetry_attribution\nFROM warehouse.dbo.silver_telemetry\nLIMIT 20;`;
-            }
+          // The sample models are formulas: ai_predict() marks its result as a demo, ai_score() refuses them.
+          const demos = {
+            employee_turnover_predictor: ["'tenure_years', 2.5, 'salary', salary, 'satisfaction_score', 0.45, 'overtime_hours', 12.0", 'silver_employees', 'name, department', 'turnover_probability', 'risk_tier'],
+            equipment_failure_forecaster: ["'vibration_rms', 4.5, 'temperature_c', temp_c, 'pressure_psi', 120.0, 'operating_hours', 5200", 'silver_telemetry', 'device_id, sensor_type', 'failure_probability', 'alert_level']
+          };
+          if (demos[name]) {
+            const [inputs, table, cols, score, level] = demos[name];
+            return `-- DEMO: this sample model is a fixed formula, not a trained model\nWITH scored AS (\n    SELECT ${cols},\n        ai_predict('${fullRef}@champion', json_object(${inputs})) AS p\n    FROM warehouse.dbo.${table}\n)\nSELECT ${cols},\n    p ->> '$.demo' AS is_demo,\n    CAST(p ->> '$.${score}' AS DOUBLE) AS demo_score,\n    p ->> '$.${level}' AS demo_level\nFROM scored\nLIMIT 25;`;
           }
 
-          return `-- Unity Catalog Model Inference (${fullRef})\nSELECT\n    *,\n    ai_score('${fullRef}@champion', json_object()) AS score\nFROM warehouse.dbo.silver_employees\nLIMIT 25;`;
+          return `-- Replace the example input and the table with your own: the model needs every input it was trained with\nSELECT\n    *,\n    predict('${fullRef}@champion', json_object('input_name', your_column)) AS prediction\nFROM warehouse.dbo.your_table\nLIMIT 25;`;
         },
 
         runModelSnippetInEditor(model, type) {
@@ -33543,6 +33495,7 @@
         openScorePlayground(model, version = null) {
           if (!model) return;
           this.scoreModelTarget = model;
+          this.scoreModelVersion = version;          // null = the champion
           this.scoreResult = null;
           this.scoreError = null;
 
@@ -33629,7 +33582,7 @@
           }
 
           try {
-            const res = await fetch(`/api/models/${encodeURIComponent(this.scoreModelTarget.name)}/score`, {
+            const res = await fetch(`/api/models/${encodeURIComponent(this.scoreModelTarget.name)}/score${this.scoreModelVersion ? '?version=' + encodeURIComponent(this.scoreModelVersion) : ''}`, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(parsed)
@@ -33649,7 +33602,7 @@
 
         copyCurlScoringCommand() {
           if (!this.scoreModelTarget) return;
-          const url = `http://localhost:8891/api/models/${this.scoreModelTarget.name}/score`;
+          const url = `${window.location.origin}/api/models/${encodeURIComponent(this.scoreModelTarget.name)}/score${this.scoreModelVersion ? '?version=' + this.scoreModelVersion : ''}`;
           let compact = this.scoreInputPayload.replace(/\n\s*/g, ' ');
           const cmd = `curl -X POST "${url}" \\\n  -H "Content-Type: application/json" \\\n  -d '${compact}'`;
           this.copyToClipboard(cmd);

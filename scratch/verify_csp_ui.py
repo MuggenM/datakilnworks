@@ -137,6 +137,18 @@ try:
         real = page.evaluate("() => document.querySelectorAll('[onclick]').length")
         check("no element of the page uses an inline onclick", real == 0, real)
 
+        print("the scoring window")
+        page.evaluate("async () => { const d = Alpine.$data(document.body); await d.fetchRegisteredModels(); }")
+        for version in (1, 2):
+            page.evaluate("""async (v) => { const d = Alpine.$data(document.body);
+                d.openScorePlayground({ name: 'employee_turnover_predictor' }, v); await d.executeModelScore(); }""", version)
+            got = page.evaluate("() => { const d = Alpine.$data(document.body); return [d.scoreResult && d.scoreResult.model_version, d.scoreError]; }")
+            check(f"testing version {version} scores version {version}", got == [version, None], got)
+        check("the demo warning shows", page.locator('[data-testid="score-demo"]').is_visible() and "not a trained model" in page.locator('[data-testid="score-demo"]').inner_text())
+        page.evaluate("""async () => { const d = Alpine.$data(document.body); d.scoreInputPayload = '{"inputs": [{"salary": 1}]}'; await d.executeModelScore(); }""")
+        got = page.evaluate("() => { const d = Alpine.$data(document.body); const r = [d.scoreResult, d.scoreError]; d.showScorePlaygroundModal = false; return r; }")
+        check("a missing input shows the error and no result", got[0] is None and "missing inputs" in (got[1] or ""), got)
+
         print("other pages")
         for path, label in (("/docs/", "manual"), ("/api/docs", "Swagger UI")):
             pg = ctx.new_page(); pe = []; pg.on("pageerror", lambda e: pe.append(str(e)))
