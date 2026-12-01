@@ -229,6 +229,10 @@ def init_experiments_db():
                     seed_default_traces(conn)
             except Exception as e_seed:
                 logger.debug(f"Trace seeding notice: {e_seed}")
+            try:
+                _label_samples(conn)
+            except Exception as e_label:
+                logger.warning(f"The sample data could not be marked as demo: {e_label}")
 
     except Exception as e:
         logger.error(f"Failed to initialize experiments database: {e}", exc_info=True)
@@ -1374,12 +1378,60 @@ def compare_runs(run_ids: List[str]) -> Dict[str, Any]:
     }
 
 
+DEMO = "DEMO: "
+# The samples as they are (or once were) stored: what must still match before something is marked, so a user's own data never is.
+_SAMPLE_TRACES = {"tr_rag_agent_8f1a": ("customer_support_rag_agent", "production"), "tr_sql_copilot_9e2b": ("sql_copilot_pipeline", "production"),
+                  "tr_risk_doc_7c3d": ("document_risk_analyzer", "staging")}
+_SAMPLE_RATINGS = [("tr_rag_agent_8f1a", "admin", "Accurate mTLS steps with correct server.properties directive"),
+                   ("tr_sql_copilot_9e2b", "eval_judge_01", "Valid DuckDB CTE query generated with proper group by")]
+_OLD_DEMO_RUNS = [     # experiment, run, source, figures
+    ("customer_churn_prediction", "xgboost_churn_baseline", "notebooks/customer_churn_ml.ipynb", {"accuracy": 0.942, "f1_score": 0.915, "roc_auc": 0.963, "latency_ms": 4.8}),
+    ("customer_churn_prediction", "random_forest_v1", "notebooks/customer_churn_ml.ipynb", {"accuracy": 0.921, "f1_score": 0.887, "roc_auc": 0.938, "latency_ms": 8.2}),
+    ("customer_churn_prediction", "logistic_regression_baseline", "notebooks/customer_churn_ml.ipynb", {"accuracy": 0.845, "f1_score": 0.792, "roc_auc": 0.860, "latency_ms": 1.2}),
+    ("sensor_telemetry_anomaly_detection", "isolation_forest_prod", "job_medallion_pipeline", {"anomalies_detected": 14.0, "anomaly_pct": 2.8, "silhouette_score": 0.724, "latency_ms": 6.5})]
+
+
+def _label_samples(conn: sqlite3.Connection) -> None:
+    """Marks the invented sample traces, ratings and demo runs as demo, new and older ones alike. Runs at every start: each condition
+    is only true before the label, and only for data nobody changed."""
+    for rid, (name, environment) in _SAMPLE_TRACES.items():
+        row = conn.execute("SELECT tags FROM traces WHERE request_id = ? AND name = ?", (rid, name)).fetchone()
+        if row:
+            tags = _safe_json_loads(row["tags"], {})
+            tags = tags if isinstance(tags, dict) else {}
+            if tags.get("environment") == environment:
+                tags["environment"] = "demo"
+            conn.execute("UPDATE traces SET name = ?, tags = ? WHERE request_id = ?", (DEMO + name, json.dumps({**tags, "demo": "true"}), rid))
+    for rid, source, rationale in _SAMPLE_RATINGS:
+        if conn.execute("SELECT 1 FROM trace_assessments WHERE trace_id = ? AND source_id = ? AND rationale = ?", (rid, source, rationale)).fetchone():
+            conn.execute("UPDATE trace_assessments SET source_id = 'demo', rationale = ? WHERE trace_id = ? AND source_id = ? AND rationale = ?",
+                         (DEMO + rationale, rid, source, rationale))
+    for experiment, name, source, figures in _OLD_DEMO_RUNS:
+        for row in conn.execute("SELECT r.run_id FROM runs r JOIN experiments e ON e.experiment_id = r.experiment_id "
+                                "WHERE e.name = ? AND r.run_name = ? AND r.source_name = ? AND r.user_id = 'admin'", (experiment, name, source)).fetchall():
+            run_id = row["run_id"]
+            stored = {m["key"]: m["value"] for m in conn.execute("SELECT key, value FROM run_metrics WHERE run_id = ?", (run_id,)).fetchall()}
+            if any(stored.get(k) != v for k, v in figures.items()):
+                continue
+            conn.execute("UPDATE runs SET run_name = ?, user_id = 'demo', source_name = 'demo' WHERE run_id = ?", (DEMO + name, run_id))
+            conn.execute("UPDATE run_tags SET value = 'demo' WHERE run_id = ? AND key = 'mlflow.user'", (run_id,))
+            conn.execute("DELETE FROM run_tags WHERE run_id = ? AND key = 'candidate_stage'", (run_id,))
+            conn.execute("INSERT OR REPLACE INTO run_tags (run_id, key, value) VALUES (?, 'demo', 'true')", (run_id,))
+
+
 def seed_demo_experiments() -> Dict[str, Any]:
-    """Generates realistic demo MLflow experiments and training runs."""
+    """Adds demo experiments with invented figures, once. They have their own experiments: never runs in one a user made."""
     init_experiments_db()
+    names = (DEMO + "customer_churn_prediction", DEMO + "sensor_telemetry_anomaly_detection")
+    for name in names:
+        found = mlflow_get_experiment_by_name(name)
+        if found:
+            with get_exp_db() as conn:
+                if conn.execute("SELECT 1 FROM runs WHERE experiment_id = ?", (found["experiment_id"],)).fetchone():
+                    return {"status": "SUCCESS", "message": "The demo experiments are already there. Their figures are invented."}
 
     # 1. Experiment: Customer Churn Classification
-    exp_churn_name = "customer_churn_prediction"
+    exp_churn_name = names[0]
     exp_churn = mlflow_get_experiment_by_name(exp_churn_name)
     if not exp_churn:
         exp_res = mlflow_create_experiment(exp_churn_name)
@@ -1389,7 +1441,7 @@ def seed_demo_experiments() -> Dict[str, Any]:
 
     # Run 1: XGBoost Classifier (Champion model)
     now_ms = int(time.time() * 1000)
-    r1 = mlflow_create_run(churn_id, run_name="xgboost_churn_baseline", start_time=now_ms - 3600000, source_type="NOTEBOOK", source_name="notebooks/customer_churn_ml.ipynb")
+    r1 = mlflow_create_run(churn_id, run_name=DEMO + "xgboost_churn_baseline", start_time=now_ms - 3600000, user_id="demo", source_type="DEMO", source_name="demo")
     r1_id = r1["info"]["run_id"]
     mlflow_log_batch(
         r1_id,
@@ -1419,14 +1471,14 @@ def seed_demo_experiments() -> Dict[str, Any]:
         ],
         tags=[
             {"key": "framework", "value": "xgboost"},
-            {"key": "mlflow.user", "value": "admin"},
-            {"key": "candidate_stage", "value": "Production"}
+            {"key": "mlflow.user", "value": "demo"},
+            {"key": "demo", "value": "true"}
         ]
     )
     mlflow_update_run(r1_id, status="FINISHED", end_time=now_ms - 3548000)
 
     # Run 2: Random Forest
-    r2 = mlflow_create_run(churn_id, run_name="random_forest_v1", start_time=now_ms - 7200000, source_type="NOTEBOOK", source_name="notebooks/customer_churn_ml.ipynb")
+    r2 = mlflow_create_run(churn_id, run_name=DEMO + "random_forest_v1", start_time=now_ms - 7200000, user_id="demo", source_type="DEMO", source_name="demo")
     r2_id = r2["info"]["run_id"]
     mlflow_log_batch(
         r2_id,
@@ -1455,14 +1507,14 @@ def seed_demo_experiments() -> Dict[str, Any]:
         ],
         tags=[
             {"key": "framework", "value": "scikit-learn"},
-            {"key": "mlflow.user", "value": "admin"},
-            {"key": "candidate_stage", "value": "Staging"}
+            {"key": "mlflow.user", "value": "demo"},
+            {"key": "demo", "value": "true"}
         ]
     )
     mlflow_update_run(r2_id, status="FINISHED", end_time=now_ms - 7149000)
 
     # Run 3: Logistic Regression
-    r3 = mlflow_create_run(churn_id, run_name="logistic_regression_baseline", start_time=now_ms - 10800000, source_type="NOTEBOOK", source_name="notebooks/customer_churn_ml.ipynb")
+    r3 = mlflow_create_run(churn_id, run_name=DEMO + "logistic_regression_baseline", start_time=now_ms - 10800000, user_id="demo", source_type="DEMO", source_name="demo")
     r3_id = r3["info"]["run_id"]
     mlflow_log_batch(
         r3_id,
@@ -1491,14 +1543,14 @@ def seed_demo_experiments() -> Dict[str, Any]:
         ],
         tags=[
             {"key": "framework", "value": "scikit-learn"},
-            {"key": "mlflow.user", "value": "admin"},
-            {"key": "candidate_stage", "value": "Archived"}
+            {"key": "mlflow.user", "value": "demo"},
+            {"key": "demo", "value": "true"}
         ]
     )
     mlflow_update_run(r3_id, status="FINISHED", end_time=now_ms - 10749000)
 
     # 2. Experiment: Sensor Telemetry Anomaly Detection
-    exp_anomaly_name = "sensor_telemetry_anomaly_detection"
+    exp_anomaly_name = names[1]
     exp_anomaly = mlflow_get_experiment_by_name(exp_anomaly_name)
     if not exp_anomaly:
         exp_res2 = mlflow_create_experiment(exp_anomaly_name)
@@ -1506,7 +1558,7 @@ def seed_demo_experiments() -> Dict[str, Any]:
     else:
         anom_id = exp_anomaly["experiment_id"]
 
-    r_anom = mlflow_create_run(anom_id, run_name="isolation_forest_prod", start_time=now_ms - 1800000, source_type="JOB", source_name="job_medallion_pipeline")
+    r_anom = mlflow_create_run(anom_id, run_name=DEMO + "isolation_forest_prod", start_time=now_ms - 1800000, user_id="demo", source_type="DEMO", source_name="demo")
     r_anom_id = r_anom["info"]["run_id"]
     mlflow_log_batch(
         r_anom_id,
@@ -1524,12 +1576,12 @@ def seed_demo_experiments() -> Dict[str, Any]:
         ],
         tags=[
             {"key": "domain", "value": "IoT Telemetry"},
-            {"key": "pipeline", "value": "Medallion Automated"}
+            {"key": "demo", "value": "true"}
         ]
     )
     mlflow_update_run(r_anom_id, status="FINISHED", end_time=now_ms - 1785000)
 
-    return {"status": "SUCCESS", "message": "Seeded demo experiments: customer_churn_prediction (3 runs) and sensor_telemetry_anomaly_detection (1 run)"}
+    return {"status": "SUCCESS", "message": "Added the demo experiments. Their figures are invented, not from trained models."}
 
 
 # =========================================================================
@@ -1552,7 +1604,7 @@ def _safe_json_loads(val: Any, default: Any = None) -> Any:
 
 
 def seed_default_traces(conn: sqlite3.Connection):
-    """Seeds rich demonstration GenAI & LLM traces with nested span hierarchies and assessments."""
+    """Adds three invented sample traces; `_label_samples` marks them as demo right after."""
     now_ms = int(time.time() * 1000)
     now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 

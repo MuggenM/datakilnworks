@@ -209,6 +209,10 @@
    "extras": "scikit-learn==1.9.1"
   },
   {
+   "name": "demo_labels",
+   "extras": ""
+  },
+  {
    "name": "table_grants",
    "extras": ""
   },
