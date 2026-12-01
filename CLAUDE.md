@@ -306,7 +306,9 @@ docker compose exec datakilnworks-studio python scratch/test_sql_native_inferenc
   rule, one of these. **SQL for non-admins** (`enforce._gate_sandbox`, with or without policies): no ATTACH / DETACH / INSTALL / LOAD /
   EXPORT / PREPARE / secrets; table functions are default deny (`SANDBOX_TABLE_FUNCS` + `FILE_SCAN_FUNCS`); a scan of a table's files
   needs the rights of that table (`_check_scan_access`; a portal build's audience via `audience_user`), a `volumes/<catalog>/` path
-  that catalog's; links out of the warehouse and the secrets dirs are refused; COPY TO only writes volumes and exports; SQL that cannot
+  that catalog's; links out of the warehouse and the secrets dirs are refused; `enforce.resolve_path` names a table only
+  from folders that are written out (never from the part of a name before a wildcard), refuses a wildcard that could reach a link or has
+  a backslash, and a link to another table; COPY TO only writes volumes and exports; SQL that cannot
   be analysed is refused when it could reach a file (`_UNVERIFIED_RISKY`). **Writes** (`permissions._enforce_write`, inside
   `enforce_sql_permissions`): WRITE on the target's catalog or MODIFY on the table, READ on the sources; the chosen catalog goes
   through `default_catalog_for` (a compute node does `USE` on it). **Jobs** (`workflow._task_account`): the owner's account is resolved

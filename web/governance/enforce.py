@@ -143,26 +143,84 @@ class PathInfo:
 _GLOB = re.compile(r"[*?\[]")
 
 
+MAX_GLOB_ENTRIES = 200_000
+
+
+def _glob_may_follow_link(folder: str, pattern: str) -> bool:
+    """Whether a wildcard below the folder could reach a symbolic link (DuckDB follows one, kernels can create them). Every entry at
+    the pattern's depth counts as a match, so this never depends on how DuckDB matches names; too many entries = yes (refused)."""
+    depth = None if "**" in pattern else pattern.count("/") + 1
+    todo, seen = [(os.path.realpath(folder), 1)], 0
+    while todo:
+        here, level = todo.pop()
+        try:
+            with os.scandir(here) as entries:
+                for e in entries:
+                    seen += 1
+                    if e.is_symlink() or seen > MAX_GLOB_ENTRIES:
+                        return True
+                    if (depth is None or level < depth) and e.is_dir(follow_symlinks=False):
+                        todo.append((e.path, level + 1))
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            return True
+    return False
+
+
 def resolve_path(path: str, home_catalog: str) -> PathInfo:
-    """Classifies a literal file path. Globs resolve by their static prefix."""
+    """Classifies a literal file path: what it is called AND where it really is. A wildcard may only stand for files below a place
+    whose name is written out: a table is never identified by the first part of its name, and no link is followed."""
+    info = _classify_path(path, home_catalog)
+    p = path.strip()
+    local = _local_prefix(p)
+    if info.kind in ("metadata", "outside", "remote-unknown", "warehouse-other") or _is_remote(p):
+        return info
+    if _GLOB.search(p):
+        static = local if local.endswith(os.sep) else os.path.dirname(local)
+        # a backslash escapes the next character in DuckDB's patterns: the folder would not be the one checked here
+        if "\\" in p or _glob_may_follow_link(static, p[len(_GLOB.split(p)[0].rpartition("/")[0]):].lstrip("/")):
+            return PathInfo("outside")
+        local = static
+    named, real = os.path.abspath(local), os.path.realpath(local)
+    if real != named and _classify_path(real, home_catalog) != _classify_path(named, home_catalog):
+        return PathInfo("outside")                            # a link to another table, or from a volume into a table
+    return info
+
+
+def _is_remote(p: str) -> bool:
+    return bool(re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", p)) and not p.lower().startswith("file://")
+
+
+def _table_parts(parts: List[str], tail: Optional[str]) -> Optional[List[str]]:
+    """[schema, table] or [table] of a path's written-out folders; `tail` = the pattern below them (None: no wildcard). A single
+    folder can be a schema too, so a wildcard below it may only stand for its own files, never for tables."""
+    if tail is not None and (not parts or (len(parts) == 1 and ("/" in tail or "**" in tail))):
+        return None
+    return parts[:2] or None
+
+
+def _classify_path(path: str, home_catalog: str) -> PathInfo:
     p = path.strip()
     if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", p):
         scheme, rest = p.split("://", 1)
         if scheme.lower() == "file":
-            return resolve_path("/" + rest.lstrip("/"), home_catalog)
+            return _classify_path("/" + rest.lstrip("/"), home_catalog)
         if scheme.lower() in ("s3", "s3a", "s3n"):
             bucket, _, key = rest.partition("/")
             try:
                 from web.mounts import load_mounts
                 for m in load_mounts():
                     if m.get("enabled", True) and m.get("type") == "s3" and (m.get("config") or {}).get("bucket") == bucket:
-                        parts = [x for x in _GLOB.split(key)[0].split("/") if x]
+                        start, tail = _GLOB.split(key)[0], None
+                        if _GLOB.search(key):
+                            start = start.rpartition("/")[0]
+                            tail = key[len(start):].lstrip("/")
+                        found = _table_parts([x for x in start.split("/") if x], tail)
                         cat = m.get("catalog_name", "")
-                        if len(parts) >= 2:
-                            return PathInfo("table", (tags.norm(cat), tags.norm(parts[0]), tags.norm(parts[1])))
-                        if len(parts) == 1:
-                            return PathInfo("table", (tags.norm(cat), "dbo", tags.norm(parts[0])))
-                        return PathInfo("remote-unknown")
+                        if not found or ".." in key.split("/") or "\\" in key:
+                            return PathInfo("remote-unknown")
+                        return PathInfo("table", (tags.norm(cat), *(tags.norm(x) for x in (["dbo"] + found)[-2:])))
             except Exception:
                 pass
         return PathInfo("remote-unknown")
@@ -176,6 +234,11 @@ def resolve_path(path: str, home_catalog: str) -> PathInfo:
     real_target = os.path.realpath(prefix)
     if real_target == os.path.join(root, ".metadata") or real_target.startswith(os.path.join(root, ".metadata") + os.sep):
         return PathInfo("metadata")
+    tail = None
+    if _GLOB.search(p):                                      # only folders that are written out say what is read
+        tail = p[len(_GLOB.split(p)[0].rpartition("/")[0]):].lstrip("/")
+        prefix = prefix if prefix.endswith(os.sep) else os.path.dirname(prefix)
+        real_target = os.path.realpath(prefix)
     # The supplier portal's released copies (web/portal_store.py, $WAREHOUSE_DIR/.portal/<audience>/<dataset>) are tables of the
     # `portal` catalog: a scan of their files is that table, with that catalog's access rule (_check_portal_read), never a table
     # of the open default catalog. Anything else under .portal (the folder itself, an audience folder, a glob across them) is refused.
@@ -183,7 +246,7 @@ def resolve_path(path: str, home_catalog: str) -> PathInfo:
     for cand in (real_target, os.path.abspath(prefix)):
         if cand == portal_root or cand.startswith(portal_root + os.sep):
             rel = [x for x in os.path.relpath(cand, portal_root).split(os.sep) if x and x != "."]
-            if len(rel) >= 2:            # from the literal prefix before any wildcard; access is per audience schema anyway
+            if len(rel) >= 2:
                 return PathInfo("table", ("portal", tags.norm(rel[0]), tags.norm(rel[1])))
             return PathInfo("metadata")
     real = os.path.abspath(prefix)
@@ -196,13 +259,11 @@ def resolve_path(path: str, home_catalog: str) -> PathInfo:
         if any(real == a or real.startswith(a + os.sep) for a in allowed):
             return PathInfo("volume")
         return PathInfo("outside")
-    has_glob = bool(_GLOB.search(p))
-    if has_glob:
-        static_dir = prefix if prefix.endswith(os.sep) else os.path.dirname(prefix)
+    if tail is not None:
         # a wildcard in the first component under the warehouse root (`.meta*`, `[.]metadata`, `**`) could expand to .metadata
-        if os.path.abspath(static_dir) == root:
+        if real == root:
             return PathInfo("warehouse-other")
-        if ".." in p[len(_GLOB.split(p)[0]):].split("/"):
+        if ".." in tail.split("/"):
             return PathInfo("outside")
     parts = [x for x in os.path.relpath(real, root).split(os.sep) if x and x != "."]
     if not parts:
@@ -214,13 +275,20 @@ def resolve_path(path: str, home_catalog: str) -> PathInfo:
         return PathInfo("volume")
     if head == "exports":
         return PathInfo("exports")
-    if head == "catalogs" and len(parts) >= 4:
-        return PathInfo("table", (tags.norm(parts[1]), tags.norm(parts[2]), tags.norm(parts[3])))
-    if head in ("catalogs", "mlflow", "notebooks"):
+    if head in ("mlflow", "notebooks"):
         return PathInfo("warehouse-other")
-    if len(parts) >= 2:
-        return PathInfo("table", (tags.norm(home_catalog), tags.norm(parts[0]), tags.norm(parts[1])))
-    return PathInfo("table", (tags.norm(home_catalog), "dbo", tags.norm(parts[0])))
+    base, catalog = root, home_catalog
+    if head == "catalogs":
+        if len(parts) < 3:
+            return PathInfo("warehouse-other")
+        base, catalog, parts = os.path.join(root, *parts[:2]), parts[1], parts[2:]
+    if os.path.isdir(os.path.join(base, parts[0], "_delta_log")):
+        found: Optional[List[str]] = parts[:1]               # a table without a schema folder: what follows is its own files
+    else:
+        found = _table_parts(parts, tail)
+        if not found or (head == "catalogs" and len(found) < 2):
+            return PathInfo("warehouse-other")
+    return PathInfo("table", (tags.norm(catalog), *(tags.norm(x) for x in (["dbo"] + found)[-2:])))
 
 
 # ----------------------------------------------------------------------------

@@ -15,6 +15,9 @@ import pyarrow as pa
 from deltalake import write_deltalake
 write_deltalake(f"{WH}/dbo/people", pa.table({"v": ["PUBLIC"]}))
 write_deltalake(f"{WH}/catalogs/private/dbo/t", pa.table({"v": ["PRIVATE"]}))
+for name in ("people2", "masked", "filtered"): write_deltalake(f"{WH}/dbo/{name}", pa.table({"v": ["HIDDEN" if name != "people2" else "PUBLIC"], "owner": ["bob"]}))
+write_deltalake(f"{WH}/flatmasked", pa.table({"v": ["HIDDEN"]}))
+for name in ("a", "ab"): write_deltalake(f"{WH}/catalogs/private/dbo/{name}", pa.table({"v": ["GRANTED" if name == "a" else "PRIVATE"]}))
 open(f"{WH}/.metadata/probe.txt", "w").write("TOP-SECRET")
 open(f"{TMP}/outside.csv", "w").write("a\nTOP-SECRET\n")
 open(f"{WH}/volumes/warehouse/dbo/v/ok.csv", "w").write("a\nVOLUME\n")
@@ -78,6 +81,87 @@ for label, q in {"a volume file": f"SELECT * FROM read_csv_auto('{WH}/volumes/wa
                  "unnest": "SELECT unnest([1, 2]) AS a", "EXPLAIN": "EXPLAIN SELECT * FROM people", "DESCRIBE": "DESCRIBE people"}.items():
     r = sql(ALICE, q)
     check(f"still works: {label}", r.get("success"), r)
+
+print("a wildcard follows no link")
+V2 = f"{WH}/volumes/warehouse/dbo/v2"
+os.makedirs(f"{V2}/sub/deep"); os.makedirs(f"{TMP}/outdir")
+for f in (f"{V2}/a.csv", f"{V2}/b.csv", f"{V2}/sub/c.csv", f"{V2}/sub/deep/d.csv"): open(f, "w").write("a\nVOLUME\n")
+open(f"{TMP}/outdir/o.csv", "w").write("a\nTOP-SECRET\n"); open(f"{WH}/.metadata/m.csv", "w").write("a\nTOP-SECRET\n")
+def glob_rows(c, pattern): return sql(c, f"SELECT a FROM read_csv_auto('{V2}/{pattern}')")
+for pattern, n in {"*.csv": 2, "[ab].csv": 2, "?.csv": 2, "*/*.csv": 1, "**/*.csv": 4, "s*/d*/d.csv": 1}.items():
+    r = glob_rows(ALICE, pattern)
+    check(f"without links {pattern} reads {n} file(s)", r.get("success") and str(r.get("rows")).count("VOLUME") == n, r)
+LINKS = {"to a file outside": (f"{V2}/planted.csv", f"{TMP}/outdir/o.csv", ("*.csv", "plant*.csv", "**/*.csv", "[p]lanted.csv")),
+         "to the metadata": (f"{V2}/planted.csv", f"{WH}/.metadata/m.csv", ("*.csv", "plante?.csv", "**/*.csv")),
+         "to a folder outside": (f"{V2}/dir", f"{TMP}/outdir", ("*/o.csv", "d?r/o.csv", "[d]ir/*.csv")),
+         "to another catalog's volume": (f"{V2}/dir", f"{WH}/volumes/private/dbo/v", ("*/p.csv", "d*/p.csv")),
+         "deeper down": (f"{V2}/sub/deep/planted.csv", f"{TMP}/outdir/o.csv", ("*/*/*.csv", "s*/deep/planted.csv", "**/*.csv"))}
+for label, (link, target, patterns) in LINKS.items():
+    os.symlink(target, link)
+    for pattern in patterns:
+        for who, c in (("a user", ALICE), ("a power user", PAULA)):
+            r = glob_rows(c, pattern)
+            check(f"{who}: {pattern} with a link {label} is refused", r.get("governance_blocked") is True and not any(x in str(r.get("rows")) for x in ("TOP-SECRET", "PRIVATE")), r)
+    os.remove(link)
+os.symlink(f"{TMP}/outdir/o.csv", f"{V2}/planted.csv")
+for label, q in {"in a list": f"SELECT a FROM read_csv_auto(['{V2}/a.csv', '{V2}/p*.csv'])", "as a bare path": f"SELECT a FROM '{V2}/p*.csv'",
+                 "as a file:// address": f"SELECT a FROM read_csv_auto('file://{V2}/p*.csv')", "in COPY FROM": f"COPY dbo.people FROM '{V2}/p*.csv'", "with an escape": f"SELECT a FROM read_csv_auto('{V2}/\\\\p*.csv')"}.items():
+    r = sql(ALICE, q)
+    check(f"the same {label}", r.get("governance_blocked") is True, r)
+r = glob_rows(ALICE, "sub/*.csv")
+check("a link elsewhere in the volume does not stop another folder's wildcard", r.get("success") and "VOLUME" in str(r.get("rows")), r)
+os.remove(f"{V2}/planted.csv")
+r = sql(ALICE, f"SELECT v FROM read_parquet('{WH}/dbo/people/*.parquet')")
+check("a wildcard over a table's files still works", r.get("success") and "PUBLIC" in str(r.get("rows")), r)
+
+print("the files of a table keep its rules, whatever the path looks like")
+from web import groups, table_access
+from web.governance import policies, row_filters, tags
+groups.grant("table", "private.dbo.a", "user:" + auth.get_user_by_username("alice")["id"], "SELECT", "admin")
+tags.create_definition("probe")
+tags.set_tag(catalog="warehouse", schema_name="dbo", table_name="masked", column_name="v", tag_key="probe", tag_value="m")
+tags.set_tag(catalog="warehouse", schema_name="dbo", table_name="flatmasked", column_name="v", tag_key="probe", tag_value="m")
+tags.set_tag(catalog="warehouse", schema_name="dbo", table_name="filtered", tag_key="probe", tag_value="r")
+policies.create_policy({"name": "probe mask", "tag_key": "probe", "tag_value": "m", "mask_type": "null"})
+row_filters.create_row_policy({"name": "probe rows", "tag_key": "probe", "tag_value": "r", "filter_mode": "owner", "filter_column": "owner"})
+import glob as _glob
+flat_file = _glob.glob(f"{WH}/flatmasked/*.parquet")[0]
+r = sql(ALICE, "SELECT v FROM dbo.masked")
+check("by name the mask applies", r.get("success") and "HIDDEN" not in str(r.get("rows")), r)
+PATHS = {"the mask: a wildcard in the table's name": f"{WH}/dbo/mask*/*.parquet", "the mask: a wildcard for the table": f"{WH}/dbo/*/*.parquet",
+         "the mask: one character": f"{WH}/dbo/maske?/*.parquet", "the mask: **": f"{WH}/dbo/**/*.parquet", "the mask: brackets": f"{WH}/dbo/[m]asked/*.parquet",
+         "the row filter": f"{WH}/dbo/filter*/*.parquet", "a granted table's neighbour": f"{WH}/catalogs/private/dbo/a*/*.parquet",
+         "a granted table's catalog": f"{WH}/catalogs/private/dbo/*/*.parquet", "a granted table's schema": f"{WH}/catalogs/private/*/a*/*.parquet",
+         "a table at the top: its files": f"{WH}/flatmasked/*.parquet", "a table at the top: one file": flat_file}
+for label, path in PATHS.items():
+    r = sql(ALICE, f"SELECT v FROM read_parquet('{path}')")
+    check(f"{label}: nothing hidden comes out", not any(x in str(r.get("rows")) for x in ("HIDDEN", "PRIVATE")), r)
+r = sql(ALICE, f"SELECT v FROM read_parquet('{WH}/catalogs/private/dbo/a/*.parquet')")
+check("the granted table's own files can be read", r.get("success") and "GRANTED" in str(r.get("rows")), r)
+r = sql(ALICE, f"SELECT v FROM read_parquet('{WH}/dbo/people2/*.parquet')")
+check("and an open table's", r.get("success") and "PUBLIC" in str(r.get("rows")), r)
+os.symlink(f"{WH}/catalogs/private/dbo/ab", f"{WH}/dbo/people2/sub")
+for label, path in {"a link in an open table's folder": _glob.glob(f"{WH}/dbo/people2/sub/*.parquet")[0], "with a wildcard": f"{WH}/dbo/people2/sub/*.parquet"}.items():
+    r = sql(ALICE, f"SELECT v FROM read_parquet('{path}')")
+    check(f"{label} does not open another table", "PRIVATE" not in str(r.get("rows")) and not r.get("success"), r)
+os.remove(f"{WH}/dbo/people2/sub")
+for pol in policies.list_policies(): policies.delete_policy(pol["id"])
+for pol in row_filters.list_row_policies(): row_filters.delete_row_policy(pol["id"])
+
+from web.governance.enforce import resolve_path
+from unittest import mock
+with mock.patch("web.mounts.load_mounts", return_value=[{"type": "s3", "enabled": True, "catalog_name": "lake", "config": {"bucket": "b"}}]):
+    for path, expect in {"s3://b/dbo/t/x.parquet": ("table", ("lake", "dbo", "t")), "s3://b/dbo/t/*.parquet": ("table", ("lake", "dbo", "t")),
+                         "s3://b/dbo/t*/x.parquet": ("remote-unknown", None), "s3://b/dbo/*/x.parquet": ("remote-unknown", None),
+                         "s3://b/d*/t/x.parquet": ("remote-unknown", None), "s3://b/flat/*.parquet": ("table", ("lake", "dbo", "flat"))}.items():
+        i = resolve_path(path, "warehouse")
+        check(f"{path} is {expect[0]}", (i.kind, i.identity) == expect, i)
+
+os.makedirs(f"{WH}/.portal/acme/sales")
+for path, expect in {"acme/sales/*.parquet": ("table", ("portal", "acme", "sales")), "acme/sal*/x.parquet": ("metadata", None),
+                     "acme/*/x.parquet": ("metadata", None), "ac*/sales/x.parquet": ("metadata", None)}.items():
+    i = resolve_path(f"{WH}/.portal/{path}", "warehouse")
+    check(f"a portal copy: {path} is {expect[0]}", (i.kind, i.identity) == expect, i)
 
 print("catalog rights")
 use = lambda c, q, cat: c.post("/api/sql/execute", json={"query": q, "catalog": cat}).json()
