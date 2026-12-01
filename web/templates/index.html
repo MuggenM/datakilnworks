@@ -10881,7 +10881,7 @@
         </div>
 
         <!-- Email Delivery Options -->
-        <div class="border-t border-dbx-border pt-3 space-y-3">
+        <div class="border-t border-dbx-border pt-3 space-y-3" x-show="['admin', 'power_user'].includes(currentUser?.role)" data-testid="schedule-email">
           <div class="flex items-center space-x-2">
             <input type="checkbox" x-model="newSchedule.email_enabled" id="scheduleEmailEnabled" class="w-4 h-4 bg-slate-900 border border-dbx-border rounded focus:ring-indigo-500">
             <label for="scheduleEmailEnabled" class="text-xs font-semibold text-slate-300">📧 Email reports automatically</label>
@@ -11453,7 +11453,7 @@
 
           <div class="space-y-1.5">
             <div class="flex items-center justify-between"><span class="text-[11px] text-slate-400">Notifications</span>
-              <button type="button" @click="jobForm.notifications.push({on_failure:true, on_success:false, on_cancelled:false, channel:'email', target:''})" class="text-[11px] text-cyan-400 hover:text-cyan-300">+ notification</button></div>
+              <button type="button" x-show="['admin', 'power_user'].includes(currentUser?.role)" data-testid="job-notify-add" @click="jobForm.notifications.push({on_failure:true, on_success:false, on_cancelled:false, channel:'email', target:''})" class="text-[11px] text-cyan-400 hover:text-cyan-300">+ notification</button></div>
             <template x-for="(n, ni) in jobForm.notifications" :key="ni">
               <div class="grid grid-cols-12 gap-1.5 text-xs items-center">
                 <label class="col-span-1 text-slate-300"><input type="checkbox" x-model="n.on_failure"> fail</label>
@@ -26343,7 +26343,7 @@
               this.showCreateScheduleModal = false;
               await this.fetchScheduledExports();
             } else {
-              alert('Failed to create schedule: ' + (data.error || 'Unknown error'));
+              alert('Failed to create schedule: ' + (typeof data.detail === 'string' ? data.detail : data.error || 'Check the values and try again.'));
             }
           } catch (e) {
             alert('Error creating schedule: ' + e.message);

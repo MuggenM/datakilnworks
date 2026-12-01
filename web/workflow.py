@@ -852,9 +852,13 @@ def validate_job(job: Dict[str, Any]) -> Dict[str, Any]:
         else:
             raise JobValidationError("A trigger is of type job, autoloader or table.")
     job["triggers"] = triggers
-    # notifications
+    job["notifications"] = clean_notifications(job.get("notifications"))
+    return job
+
+
+def clean_notifications(rules: Any) -> List[Dict[str, Any]]:
     notes = []
-    for n in job.get("notifications") or []:
+    for n in rules or []:
         on = [e for e in (n or {}).get("on") or [] if e in ("failure", "success", "cancelled")]
         channel = str((n or {}).get("channel") or "")
         target = str((n or {}).get("target") or "").strip()
@@ -866,8 +870,30 @@ def validate_job(job: Dict[str, Any]) -> Dict[str, Any]:
                 raise JobValidationError("An email notification needs one to twenty valid addresses.")
             target = ", ".join(addrs)
         notes.append({"on": on, "channel": channel, "target": target})
-    job["notifications"] = notes
-    return job
+    return notes
+
+
+def _owner_may_notify(job: Dict[str, Any]) -> bool:
+    """Messages go out with the OWNER's rights: an admin or power user, or the system's own jobs (resolved now, not when saved)."""
+    from web.alerts import NOTIFY_ROLES
+    try:
+        account = _task_account(job_principal(job))
+    except ValueError:
+        return False
+    return account is None or account.get("role") in NOTIFY_ROLES
+
+
+def check_notification_rights(job: Dict[str, Any], stored: Optional[Dict[str, Any]], user: Dict[str, Any]) -> None:
+    """Before a save by `user`: adding or changing a notification needs somebody who may send messages (PermissionError) and an owner
+    who may (JobValidationError), otherwise it would never be sent. Keeping or removing stored ones is always allowed."""
+    from web.alerts import NOTIFY_ROLES
+    before = (stored or {}).get("notifications") or []
+    if all(n in before for n in clean_notifications(job.get("notifications"))):
+        return
+    if user.get("role") not in NOTIFY_ROLES:
+        raise PermissionError("Only administrators and power users can set notifications.")
+    if not _owner_may_notify(job):
+        raise JobValidationError("This job's owner may not send messages, so its notifications would never be sent.")
 
 
 def _check_param_value(p: Dict[str, Any], value: str) -> None:
@@ -1104,6 +1130,9 @@ def _notify(job: Dict[str, Any], run: Dict[str, Any]) -> List[Dict[str, Any]]:
     rules = [n for n in job.get("notifications") or [] if event in n.get("on", [])]
     if not rules:
         return sent
+    if not _owner_may_notify(job):
+        return [{"channel": r["channel"], "target": r.get("target", ""), "ok": False,
+                 "error": "Not sent: only a job whose owner is an administrator or power user sends messages."} for r in rules]
     bad = [t for t in run["task_runs"] if t["status"] == "FAILED"]
     lines = [f"Job '{job['name']}' finished {run['status']} in {run['duration_sec']}s (run {run['run_id']}, trigger {run['trigger']})."]
     for t in bad[:5]:

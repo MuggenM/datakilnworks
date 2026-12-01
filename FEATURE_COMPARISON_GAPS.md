@@ -1,12 +1,16 @@
 # DataKilnWorks vs Databricks/Snowflake: Honest Gap Assessment
 
-`FEATURE_COMPARISON.md` is a marketing-style scorecard. This document is its counterweight: what DataKilnWorks (DKW) still
+> **Update, 1 December 2026:** [FEATURE_COMPARISON.md](FEATURE_COMPARISON.md) was checked against the code and rewritten without a total
+> score. The old version **still had made-up rows**, which this document had missed; see "What changed" there. The rest of this document
+> dates from September 2026. If the two documents disagree, go by the newer comparison.
+
+`FEATURE_COMPARISON.md` compares features. This document covers the limits in more detail: what DataKilnWorks (DKW) still
 does **not** do, what cannot be done because of how it is built, and what could still be built. It was first written when
 several rows of the scorecard described features that did not exist (MFA, OIDC login, Git, shallow clone, real auto-suspend,
 IP allowlists, RLS, LDAP). All of those have since been built and tested; this revision (September 2026) replaces the
 original text, records what closed, and lists what is genuinely left.
 
-Every statement below was checked against the code and the test scripts in `scratch/`, not against the marketing rows. Where
+In September 2026, the statements below were checked against the code and the test scripts in `scratch/`. Where
 something is implemented but only partly verified, that is said in section 1b.
 
 ---
@@ -28,8 +32,7 @@ something is implemented but only partly verified, that is said in section 1b.
 | HA was "documentation only" | **Partly built**: Helm chart, init container, health probes, optional Traefik TLS proxy. Not exercised on a cluster, see 1b | `deploy/helm/`, `web/init.py`, `deploy/traefik/` |
 | Workflows had no orchestration | **Built**: retries, timeouts, run conditions, parameters, event triggers, cancel, repair, notifications, a drag-to-edit task graph, live run page, workflows table | `workflow.py`, `web/static/dag.js` |
 
-The original headline ("94/98, 96%") should not be repeated: it was computed before these rows were corrected, and it has
-not been recomputed since (see 1b, last row).
+None of the old scores (96%, 97%, 98%, 121% or 143%) should be repeated. The score has been removed.
 
 ---
 
@@ -43,6 +46,9 @@ not been recomputed since (see 1b, last row).
 | Marketplace and data monetisation | Delta Sharing covers sharing with named recipients. There is no listing, discovery, request workflow or billing service. |
 | Spark-class continuous processing | Kafka streams are exactly-once micro-batches into Delta tables. There is no Structured Streaming, no streaming SQL / materialised streaming tables, no windowed aggregation over unbounded streams. |
 | Cloud event queues as Auto-Loader triggers | Bucket events arrive through webhooks (MinIO, Garage, anything that can POST S3 event JSON). SQS, SNS, EventBridge, Event Grid and Pub/Sub are not consumed; only S3 has an instant-webhook trigger, Azure Blob and GCS sources are polled or cron only. |
+| AI functions in SQL | `ai_query` never calls an LLM and `ai_classify` does not classify text. There are no functions to summarise, translate or analyse sentiment, and no vector search. |
+| Trustworthy model scoring | Without a model that can be loaded (loading pickled models is off by default), `predict` and the model endpoints use a fixed formula without saying so. |
+| Smaller gaps | No volume download, time travel in a query, column lineage in the lineage view, chart image button, live dbt output or Genie confidence score. |
 | Compliance certifications and a managed SLA | Not attainable for self-hosted software, see section 2. |
 
 ### 1b. Implemented, but with a caveat a technical reader should know
@@ -123,21 +129,18 @@ Ordered by how much they would change the honest picture. None needs a new engin
    out. See 1b.)*
 9. **A multi-replica studio.** The metadata lives in SQLite files; moving the shared pieces (sessions, challenges, run
    state) to a shared store would allow replicas. This is the one item here that is a real re-design, not a feature.
-10. ~~**Recompute `FEATURE_COMPARISON.md`.**~~ *(Done: rows for the newer features -- Delta Sharing, passkeys, streaming, the
-    workflow UI -- were already present in the document from earlier sessions; what was actually stale was section 6's
-    scorecard, which still counted "98 Dimensions" against tables that by then held 114 rows. Recomputed mechanically from
-    the tables' own ✅/⚠️/❌ markers (methodology documented under section 6), including one content correction (the Network
-    Policies row, to reflect item 8 above). The overall percentages barely moved -- 97% to 98% for DataKilnWorks Studio,
-    83% to 81% for Databricks, 68% to 68% for Snowflake -- a reasonable sanity check that the original scoring was not
-    wildly off, just stale in its row counts.)*
+10. ~~**Recompute `FEATURE_COMPARISON.md`.**~~ *(Replaced on 1 December 2026. Recalculating it in September only added up the marks, without
+    checking whether the features existed. The comparison has now been rewritten without a score.)*
+11. **Make predictions honest.** Return an error, or at least say so, when a prediction comes from a fixed formula. **Do this first:** it
+    is a small change, and a made-up result can look real.
+12. **Make the SQL AI functions real**, through the models that are already set up for Genie, with limits on cost, time and access, or
+    remove `ai_query`'s fallback answer.
+13. **Close the smaller gaps:** volume download with the same access rules, time travel in a query, a chart image button and live dbt output.
 
 ---
 
 ## Recommendation
 
-`FEATURE_COMPARISON.md` no longer contains the fabricated rows this document originally warned about, and its scorecard
-(section 6) is now recomputed from the tables' own row counts and markers, not stale round numbers. Items 1, 2, 3, 4, 5, 6,
-7, 8 and 10 are now done. What remains is item 9 (a multi-replica studio), the one item here that is a genuine architectural
-re-design rather than a feature -- it needs a decision on a shared store (Postgres? Redis? something else?) before any
-code gets written, since it touches nearly every module that currently owns its own SQLite file. Tell me how you would
-like to approach it.
+Start with item 11, because made-up predictions can mislead people, and then decide on item 12. Item 9 (several studio copies) is still the
+only real redesign. It needs a decision about a shared database first, because most modules now have their own SQLite file. The comparison
+also still has † cells that need checking in the vendors' documentation.
