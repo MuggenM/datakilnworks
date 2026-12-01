@@ -21211,6 +21211,7 @@
         async onUserChanged() {
           const epoch = ++this.authEpoch;   // loads started for the previous session drop their answers
           Object.assign(this, { alerts: [], selectedAlert: null, alertHistory: [], alertToDelete: null, showAlertModal: false, showAlertHistoryModal: false,
+            jobs: [], selectedJob: null, jobRuns: [], runView: null, graphDraft: [], graphOrig: '[]', graphSel: null,
             showDeleteAlertModal: false, alertsSummary: { total: 0, triggered: 0, ok: 0, muted: 0, error: 0, recent_triggered: [] } });
           // A release approver reaches only the release review in the studio (_approver_gate in app.py): none of the loads below.
           if (this.isAuthenticated && this.currentUser?.role === 'release_approver') { this.currentView = 'portal_releases'; this.loadPortalReview(); return; }
@@ -28593,9 +28594,11 @@
         // ==================== JOBS & PIPELINES METHODS ====================
         async fetchJobs() {
           try {
+            const epoch = this.authEpoch;
             const res = await fetch('/api/jobs');
             if (res.ok) {
               const data = await res.json();
+              if (epoch !== this.authEpoch) return;   // an answer for an earlier session: a job belongs to its owner
               this.jobs = data.jobs || [];
               if (this.selectedJob) {
                 const updated = this.jobs.find(j => j.id === this.selectedJob.id);

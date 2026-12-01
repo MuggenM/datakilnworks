@@ -6877,10 +6877,28 @@ async def manual_log_query(payload: ManualLogPayload, request: Request):
 
 # ==================== JOBS & PIPELINES (WORKFLOWS) APIS ====================
 
+def _job_for(user: Dict[str, Any], job_id: str) -> Optional[Dict[str, Any]]:
+    """The job, for its owner or an admin (workflow.may_access); anyone else gets the 404 of an unknown job. None: deleted, admins only."""
+    from web import workflow
+    job = get_job(job_id)
+    if not workflow.may_access(job, user):
+        raise HTTPException(status_code=404, detail="Job not found")
+    return job
+
+
+def _run_for(user: Dict[str, Any], run_id: str) -> Dict[str, Any]:
+    from web import workflow
+    run = get_run_detail(run_id)
+    if not run or not workflow.may_access(get_job(run["job_id"]), user):
+        raise HTTPException(status_code=404, detail="Run not found")
+    return run
+
+
 @app.get("/api/jobs")
-async def list_jobs_endpoint():
+async def list_jobs_endpoint(request: Request):
     from web import workflow as _wf
-    jobs = load_jobs()
+    user = await resolve_principal(request)
+    jobs = [j for j in load_jobs() if _wf.may_access(j, user)]
     recent = _wf.recent_runs_by_job(10)
     enriched = []
     for j in jobs:
@@ -6895,18 +6913,23 @@ async def list_jobs_endpoint():
 
 @app.post("/api/jobs")
 async def save_job_endpoint(payload: Dict[str, Any], request: Request):
-    from web.workflow import JobValidationError
+    from web.workflow import JobValidationError, may_follow
     user = await resolve_principal(request)
     for computed in ("last_run", "recent_runs", "next_run", "run_as"):          # fields the list endpoint adds; a client that echoes a job back must not persist them
         payload.pop(computed, None)
     existing = get_job(payload.get("id")) if payload.get("id") else None
+    if existing:
+        _job_for(user, existing["id"])
+    elif payload.get("id") and user.get("role") != "admin" and get_job_runs(job_id=payload["id"], limit=1):
+        raise HTTPException(status_code=409, detail="A deleted job had this id; choose another one.")      # its runs would become readable
     if (existing or {}).get("managed_by") or payload.get("managed_by"):
         # The supplier portal's build jobs (web/portal_build.py) follow their dataset; they change with the dataset, never here.
         raise HTTPException(status_code=409, detail="This job is managed by the supplier portal; change the dataset instead.")
-    if existing and existing.get("created_by") and user.get("role") != "admin" and existing["created_by"] != user.get("username"):
-        raise HTTPException(status_code=403, detail="Only the job's owner or an admin can change it.")
     # Ownership is server-side: jobs run as their owner, so the client must not be able to name one.
     payload["created_by"] = (existing or {}).get("created_by") or user.get("username")
+    for tr in payload.get("triggers") or []:
+        if isinstance(tr, dict) and tr.get("type") == "job" and tr.get("job_id") and not may_follow(payload, str(tr["job_id"])):
+            raise HTTPException(status_code=400, detail="A job can only start after a job its owner may see.")
     try:
         saved = create_or_update_job(payload)
     except JobValidationError as exc:
@@ -6914,8 +6937,8 @@ async def save_job_endpoint(payload: Dict[str, Any], request: Request):
     return saved
 
 @app.get("/api/jobs/{job_id}")
-async def get_job_endpoint(job_id: str):
-    job = get_job(job_id)
+async def get_job_endpoint(job_id: str, request: Request):
+    job = _job_for(await resolve_principal(request), job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
     runs = get_job_runs(job_id=job_id, limit=20)
@@ -6924,11 +6947,9 @@ async def get_job_endpoint(job_id: str):
 @app.delete("/api/jobs/{job_id}")
 async def delete_job_endpoint(job_id: str, request: Request):
     user = await resolve_principal(request)
-    existing = get_job(job_id)
+    existing = _job_for(user, job_id)
     if (existing or {}).get("managed_by"):
         raise HTTPException(status_code=409, detail="This job is managed by the supplier portal; withdraw the dataset instead.")
-    if existing and existing.get("created_by") and user.get("role") != "admin" and existing["created_by"] != user.get("username"):
-        raise HTTPException(status_code=403, detail="Only the job's owner or an admin can delete it.")
     ok = delete_job(job_id)
     if not ok:
         raise HTTPException(status_code=404, detail="Job not found")
@@ -6941,11 +6962,11 @@ class JobRunPayload(BaseModel):
 
 @app.post("/api/jobs/{job_id}/run")
 async def trigger_job_run_endpoint(job_id: str, request: Request, payload: Optional[JobRunPayload] = None):
-    """Runs a job now. Parameters must satisfy the job's declared allowed values/patterns; the job itself runs as its owner."""
+    """Runs a job now (its owner or an admin). Parameters must satisfy the job's declared allowed values/patterns; the job itself runs as its owner."""
     from web import workflow
-    await resolve_principal(request)          # authentication only: the job itself runs as its owner
+    user = await resolve_principal(request)
     payload = payload or JobRunPayload()
-    if not get_job(job_id):
+    if not _job_for(user, job_id):
         raise HTTPException(status_code=404, detail="Job not found")
     try:
         if not payload.wait:
@@ -6963,20 +6984,11 @@ async def trigger_job_run_endpoint(job_id: str, request: Request, payload: Optio
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-def _may_control_run(user: Dict[str, Any], run: Dict[str, Any]) -> bool:
-    job = get_job(run["job_id"]) or {}
-    return user.get("role") == "admin" or not job.get("created_by") or job.get("created_by") == user.get("username")
-
 @app.post("/api/jobs/runs/{run_id}/cancel")
 async def cancel_job_run_endpoint(run_id: str, request: Request):
     """Stops a running run: nothing further starts and a running SQL statement is interrupted (owner or admin)."""
     from web import workflow
-    user = await resolve_principal(request)
-    run = get_run_detail(run_id)
-    if not run:
-        raise HTTPException(status_code=404, detail="Run not found")
-    if not _may_control_run(user, run):
-        raise HTTPException(status_code=403, detail="Only the job's owner or an admin can cancel its runs.")
+    _run_for(await resolve_principal(request), run_id)
     if not workflow.cancel_run(run_id):
         raise HTTPException(status_code=409, detail="That run is not running.")
     return {"success": True, "run_id": run_id}
@@ -6985,25 +6997,20 @@ async def cancel_job_run_endpoint(run_id: str, request: Request):
 async def repair_job_run_endpoint(run_id: str, request: Request):
     """Runs only what did not succeed in a failed or cancelled run, with the same parameters; finished tasks are reused."""
     from web import workflow
-    await resolve_principal(request)
-    run = get_run_detail(run_id)
-    if not run:
-        raise HTTPException(status_code=404, detail="Run not found")
+    run = _run_for(await resolve_principal(request), run_id)
     try:
         return {"run_id": workflow.start_run_in_background(run["job_id"], trigger="REPAIR", repair_of=run_id), "status": "RUNNING"}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
 @app.get("/api/jobs/{job_id}/runs")
-async def list_job_runs_endpoint(job_id: str, limit: int = 50):
+async def list_job_runs_endpoint(job_id: str, request: Request, limit: int = 50):
+    _job_for(await resolve_principal(request), job_id)
     return {"runs": get_job_runs(job_id=job_id, limit=limit)}
 
 @app.get("/api/jobs/runs/{run_id}")
-async def get_single_run_endpoint(run_id: str):
-    detail = get_run_detail(run_id)
-    if not detail:
-        raise HTTPException(status_code=404, detail="Run not found")
-    return detail
+async def get_single_run_endpoint(run_id: str, request: Request):
+    return _run_for(await resolve_principal(request), run_id)
 
 # ==================== DBT CORE / TRANSFORMATIONS APIS ====================
 
@@ -8938,9 +8945,10 @@ async def get_global_lineage_endpoint(
 ):
     from web.lineage import get_global_lineage, visible_graph
     from web.permissions import table_reader
-    can_read = table_reader(await resolve_principal(request))
+    user = await resolve_principal(request)
+    can_read = table_reader(user)
     try:
-        return visible_graph(get_global_lineage(layer=layer, schema=schema, search=search), can_read)
+        return visible_graph(get_global_lineage(layer=layer, schema=schema, search=search), can_read, user)
     except Exception as e:
         logger.error(f"Error getting global lineage: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -8955,9 +8963,10 @@ async def get_table_lineage_endpoint(
 ):
     from web.lineage import get_table_lineage, visible_graph
     from web.permissions import table_reader
-    can_read = table_reader(await resolve_principal(request))
+    user = await resolve_principal(request)
+    can_read = table_reader(user)
     try:
-        return visible_graph(get_table_lineage(schema_name, table_name, depth=min(max(depth, 1), 10)), can_read)
+        return visible_graph(get_table_lineage(schema_name, table_name, depth=min(max(depth, 1), 10)), can_read, user)
     except Exception as e:
         logger.error(f"Error getting table lineage: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -8967,12 +8976,13 @@ async def get_table_lineage_endpoint(
 async def get_node_impact_endpoint(node_id: str, request: Request):
     from web.lineage import get_node_impact_analysis, visible_graph
     from web.permissions import table_reader
-    can_read = table_reader(await resolve_principal(request))
+    user = await resolve_principal(request)
+    can_read = table_reader(user)
     try:
         res = get_node_impact_analysis(node_id)
-        if res.get("source_node") and not visible_graph({"nodes": [res["source_node"]]}, can_read)["nodes"]:
+        if res.get("source_node") and not visible_graph({"nodes": [res["source_node"]]}, can_read, user)["nodes"]:
             raise HTTPException(status_code=404, detail="Node not found")
-        return visible_graph(res, can_read)
+        return visible_graph(res, can_read, user)
     except HTTPException:
         raise
     except Exception as e:
@@ -8984,10 +8994,11 @@ async def get_node_impact_endpoint(node_id: str, request: Request):
 async def refresh_lineage_endpoint(request: Request):
     from web.lineage import scan_and_sync_all_assets, get_global_lineage, visible_graph
     from web.permissions import table_reader
-    can_read = table_reader(await resolve_principal(request))
+    user = await resolve_principal(request)
+    can_read = table_reader(user)
     try:
         scan_and_sync_all_assets()
-        return {"status": "SUCCESS", "graph": visible_graph(get_global_lineage(), can_read)}
+        return {"status": "SUCCESS", "graph": visible_graph(get_global_lineage(), can_read, user)}
     except Exception as e:
         logger.error(f"Error refreshing lineage: {e}")
         raise HTTPException(status_code=500, detail=str(e))

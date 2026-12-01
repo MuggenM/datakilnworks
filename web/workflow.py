@@ -159,6 +159,23 @@ def get_job(job_id: str) -> Optional[Dict[str, Any]]:
     jobs = load_jobs()
     return next((j for j in jobs if j["id"] == job_id), None)
 
+def may_access(job: Optional[Dict[str, Any]], user: Optional[Dict[str, Any]]) -> bool:
+    """THE rule for a job, its runs and its SQL: its owner and admins, to look as well as to start or change it. A job without an owner
+    (the samples, old ones) and a deleted job (None: its runs are left) are for admins."""
+    if not user:
+        return False
+    return user.get("role") == "admin" or bool(job and job.get("created_by") and job["created_by"] == user.get("username"))
+
+
+def may_follow(job: Dict[str, Any], upstream_id: str) -> bool:
+    """May this job start after that one? Its owner must be allowed to see it (the system's own jobs may follow any)."""
+    try:
+        account = _task_account(job_principal(job))
+    except ValueError:
+        return False
+    return account is None or may_access(get_job(upstream_id), account)
+
+
 def create_or_update_job(job: Dict[str, Any]) -> Dict[str, Any]:
     validate_job(job)
     jobs = load_jobs()
@@ -1416,6 +1433,9 @@ def fire_event(event: Dict[str, Any], ctx: Optional[Dict[str, Any]] = None, only
             elif event["type"] == "table" and tr["type"] == "table" and tr["table"] == event["table"]:
                 hit = True
             if not hit:
+                continue
+            if event["type"] == "job" and not may_follow(job, event["job_id"]):
+                logger.warning(f"Not starting job {job['id']}: its owner may not see job {event['job_id']}.")
                 continue
             if ctx["depth"] + 1 > MAX_CHAIN_DEPTH or job["id"] in ctx["chain"]:
                 logger.warning(f"Not starting job {job['id']} from {event}: the trigger chain would loop or is too deep ({ctx['chain']}).")
