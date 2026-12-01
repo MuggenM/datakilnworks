@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Invented sample data says so: the demo experiments and runs have their own DEMO experiments (never a user's), the sample traces and
 their ratings are marked and nobody's account is named as their author. Samples from before are labelled once, only while unchanged.
-Throwaway warehouse."""
-import json, os, sys, tempfile
+Deleted sample traces stay deleted. Throwaway warehouse."""
+import json, os, subprocess, sys, tempfile
 TMP = tempfile.mkdtemp(prefix="demolab_")
 WH = os.path.join(TMP, "warehouse"); os.makedirs(f"{WH}/.metadata")
 os.environ.update(WAREHOUSE_DIR=WH)
@@ -79,6 +79,20 @@ st = {x["key"]: x["value"] for x in q("SELECT key, value FROM run_tags WHERE run
 check("and its tags", st.get("demo") == "true" and st.get("mlflow.user") == "demo" and "candidate_stage" not in st, st)
 check("a run with other figures, or another name, is a user's and stays", r[real]["run_name"] == "xgboost_churn_baseline" and r[real]["user_id"] == "admin" and r[renamed]["run_name"] == "kept by a user"
       and r[own]["run_name"] == "xgboost_churn_baseline")
+
+print("deleted samples stay deleted")
+for rid in [x["request_id"] for x in q("SELECT request_id FROM traces")]:
+    ex.mlflow_delete_trace(rid)
+left = lambda: [x["request_id"] for x in q("SELECT request_id FROM traces")]
+check("the traces list stays empty after the last one is deleted", ex.mlflow_search_traces()["traces"] == [] and left() == [], left())
+check("a deleted sample cannot be opened again", not ex.mlflow_get_trace("tr_rag_agent_8f1a"))
+out = subprocess.run([sys.executable, "-c", "from web import experiments as ex; ex.init_experiments_db(); print('TRACES', len(ex.mlflow_search_traces()['traces']))"],
+                     capture_output=True, text=True, env=os.environ, cwd=os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+check("nor do they come back after a restart", "TRACES 0" in out.stdout and left() == [], (out.stdout, out.stderr[-200:], left()))
+check("with their steps and ratings gone too", not q("SELECT 1 FROM spans") and not q("SELECT 1 FROM trace_assessments"))
+ex.mlflow_create_trace(name="my own trace", request_id="tr_mine")
+ex.init_experiments_db()
+check("a user's own trace is then the only one", left() == ["tr_mine"], left())
 
 print("\n" + ("ALL TESTS PASSED" if not FAIL else f"FAILED ({len(FAIL)}): {FAIL}"), flush=True)
 os._exit(1 if FAIL else 0)

@@ -354,7 +354,9 @@ docker compose exec datakilnworks-studio python scratch/test_sql_native_inferenc
   `ai_score`. Never match a model by words in its name. Test: `scratch/test_honest_predictions.py` (scikit-learn as its pip extra).
   **Invented sample data is marked too** (`experiments._label_samples`, at every start, only while it still matches what was seeded):
   traces and runs are named `DEMO: ...`, tagged `demo`, and neither they nor the sample ratings name a real account. The demo
-  experiments have their own names: they used to add runs to a user's experiment of the same name. Test: `scratch/test_demo_labels.py`.
+  experiments have their own names: they used to add runs to a user's experiment of the same name. The sample traces are added only
+  when the `traces` table is created, never because it is empty: deleted ones used to come back with the next call. Test:
+  `scratch/test_demo_labels.py`.
 
 - **Platform Settings**: `POST /api/email/config` takes JSON; an empty or all-`*` password keeps the stored one, the file is 0600.
   Branding is rendered into `index.html` by the server (`brand_customization.page_brand`, escaped by Jinja; old default texts count as

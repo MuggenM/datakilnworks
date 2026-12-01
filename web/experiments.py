@@ -150,6 +150,7 @@ def init_experiments_db():
             # -------------------------------------------------------------
             # GenAI & LLM Tracing (MLflow 2.14+ OpenTelemetry-compatible)
             # -------------------------------------------------------------
+            new_traces = not conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'traces'").fetchone()
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS traces (
                     request_id TEXT PRIMARY KEY,
@@ -222,10 +223,9 @@ def init_experiments_db():
                 )
                 logger.info("Initialized default experiment '0'")
 
-            # Check if default demo traces need seeding
+            # The sample traces come only with a new table: an empty one means somebody deleted them, and this runs on nearly every call
             try:
-                cur_traces = conn.execute("SELECT COUNT(*) FROM traces")
-                if cur_traces.fetchone()[0] == 0:
+                if new_traces:
                     seed_default_traces(conn)
             except Exception as e_seed:
                 logger.debug(f"Trace seeding notice: {e_seed}")
