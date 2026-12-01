@@ -423,7 +423,84 @@ def _plain_query(sql_query: str) -> bool:
     return not any(isinstance(n, (exp.Insert, exp.Update, exp.Delete, exp.Create, exp.Drop, exp.Merge, exp.Command)) for n in stmts[0].walk())
 
 
-def enforce_sql_permissions(sql_query: str, user: Dict[str, Any], action: str = "READ"):
+def _write_targets(sql_query: str, default_catalog: str, all_catalogs: Set[str]):
+    """[(catalog, schema, table)] every statement of the SQL writes to ([] = it only reads), or None when that cannot be told.
+    `x.y` can mean catalog.table or schema.table: a name that is a catalog counts as one."""
+    import sqlglot
+    from sqlglot import exp
+    try:
+        stmts = [s for s in sqlglot.parse(sql_query, read="duckdb") if s is not None]
+    except Exception:
+        return None
+    current, out = default_catalog, []
+    for stmt in stmts:
+        if isinstance(stmt, exp.Use):
+            names = [i.name.lower() for i in stmt.find_all(exp.Identifier, exp.Var)]
+            current = next((n for n in names if n in all_catalogs), current)
+            continue
+        if isinstance(stmt, (exp.Query, exp.Describe, exp.Show, exp.Summarize, exp.Set, exp.Pragma, exp.Transaction, exp.Commit, exp.Rollback)):
+            if any(isinstance(n, (exp.Insert, exp.Update, exp.Delete, exp.Merge, exp.Create, exp.Drop, exp.Command)) for n in stmt.walk()):
+                return None
+            continue
+        if isinstance(stmt, exp.Copy) and not stmt.args.get("kind"):       # COPY ... TO a file
+            continue
+        if isinstance(stmt, (exp.Insert, exp.Update, exp.Delete, exp.Merge, exp.Create, exp.Alter, exp.Comment, exp.Copy)):
+            tables = list(stmt.this.find_all(exp.Table))[:1] if isinstance(stmt.this, exp.Expression) else []
+        elif isinstance(stmt, (exp.Drop, exp.TruncateTable)):
+            tables = list(stmt.find_all(exp.Table))
+        else:
+            return None
+        if not tables:
+            return None
+        for t in tables:
+            cat, schema = t.catalog.lower(), t.db.lower()
+            if not cat:
+                cat, schema = (schema, "") if schema in all_catalogs else (current, schema)
+            out.append((cat, schema, t.name.lower()))
+    return out
+
+
+def _enforce_write(sql_query: str, user: Dict[str, Any], referenced: Set[str], default_catalog: str) -> None:
+    """Changing something needs WRITE on the catalog (or MODIFY on the table); reading from another catalog in the same statement
+    needs only READ. When the target cannot be told, every catalog the statement names counts."""
+    from web import table_access
+    registered = get_all_catalog_ids()
+    targets = _write_targets(sql_query, default_catalog, registered)
+    if targets is None:
+        targets = [(c, "", "") for c in referenced | {default_catalog}]
+    for cat, schema, table in targets:
+        if cat not in registered and cat != default_catalog:        # memory, temp: the engine's own, guarded by governance
+            continue
+        if can_user_access_catalog(user, cat, action="WRITE"):
+            continue
+        if cat != "portal" and schema and table and table_access.can_access_table(user, cat, schema, table, "WRITE"):
+            continue
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail=f"Access denied: User '{user.get('username')}' does not have permission to change catalog '{cat}'.")
+
+
+def table_reader(user: Optional[Dict[str, Any]]):
+    """can_read(catalog, schema, table) for one request (catalog decisions are remembered): what listings of tables, columns and sample
+    rows are filtered with. No user = only what an ordinary user may read in the default catalog."""
+    from web import table_access
+    user = user or {"role": "user"}
+    known: Dict[str, bool] = {}
+
+    def can_read(catalog: str, schema: str = "", table: str = "") -> bool:
+        cat = (catalog or "warehouse").lower()
+        if cat not in known:
+            known[cat] = can_user_access_catalog(user, cat, action="READ")
+        return known[cat] or bool(schema and table and table_access.can_access_table(user, cat, schema, table, "READ"))
+    return can_read
+
+
+def default_catalog_for(user: Dict[str, Any], catalog: Optional[str]) -> str:
+    """The catalog unqualified names resolve in: the chosen one only if the user may read it (a compute node switches to it)."""
+    chosen = (catalog or "warehouse").strip()
+    return chosen if chosen in get_all_catalog_ids() and can_user_access_catalog(user, chosen, action="READ") else "warehouse"
+
+
+def enforce_sql_permissions(sql_query: str, user: Dict[str, Any], action: str = "READ", default_catalog: str = "warehouse"):
     """
     Inspects SQL query and verifies that user has appropriate permissions
     for every referenced catalog. Raises HTTPException(403) if unauthorized.
@@ -441,6 +518,8 @@ def enforce_sql_permissions(sql_query: str, user: Dict[str, Any], action: str = 
 
     denied = [c for c in sorted(referenced_catalogs) if not can_user_access_catalog(user, c, action=action)]
     if not denied:
+        if not _plain_query(sql_query):
+            _enforce_write(sql_query, user, referenced_catalogs, default_catalog)
         return
     if action.upper() == "READ":
         from web import table_access

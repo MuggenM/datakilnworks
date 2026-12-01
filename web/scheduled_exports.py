@@ -179,7 +179,11 @@ def execute_scheduled_export(schedule_id: str):
         from web.governance import gateway
         gateway.ensure_masks(conn)
         # Exports run as the schedule's owner (role resolved now): a masked owner gets masked files.
-        owner = gateway.principal_for_username(schedule.get("created_by"))
+        # The full account, not just a governance identity: the catalog rules need it. No active account or no access = no export.
+        from web.alerts import _owner_account
+        from web.dashboard_apps import require_level
+        owner = _owner_account(schedule.get("created_by"))
+        require_level(dashboard_id, owner, "viewer")
 
         # Create export directory for this run
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")

@@ -219,6 +219,16 @@ def _seed_builtin_templates(conn: sqlite3.Connection):
 
 # ==================== PROVIDER & MODEL DISCOVERY ====================
 
+def check_llm_host(host: Optional[str], user: Dict[str, Any]) -> None:
+    """The studio itself connects to the host, so only an admin may name one it does not already look for models on."""
+    def norm(h: str) -> str:
+        return (h if h.startswith("http") else f"http://{h}").rstrip("/")
+    known = {norm(h) for h in [*OLLAMA_CANDIDATE_HOSTS, *LMSTUDIO_CANDIDATE_HOSTS] if h}
+    known |= {"https://api.openai.com", "https://generativelanguage.googleapis.com", "https://api.anthropic.com"}
+    if host and user.get("role") != "admin" and norm(str(host).strip()) not in known:
+        raise PermissionError("Only an administrator can use another model host.")
+
+
 async def detect_ollama() -> Tuple[Optional[str], List[Dict[str, Any]]]:
     """Probes candidate Ollama hosts and returns list of models."""
     async with httpx.AsyncClient(timeout=1.5) as client:
@@ -964,11 +974,13 @@ def clear_history(user_id: Optional[str] = None, is_admin: bool = True) -> bool:
 
 # ==================== LAKEHOUSE SCHEMA INJECTION ====================
 
-def get_schema_tables_summary() -> List[Dict[str, Any]]:
+def get_schema_tables_summary(user: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
     """
     Scans the local lakehouse delta tables and returns summary with
     column names and types for easy injection into prompt templates.
     """
+    from web.permissions import table_reader
+    can_read = table_reader(user)
     tables_summary = []
     if not os.path.exists(WAREHOUSE_DIR):
         return tables_summary
@@ -985,6 +997,8 @@ def get_schema_tables_summary() -> List[Dict[str, Any]]:
                 else:
                     schema_name = "dbo"
                     table_name = parts[0]
+                if not can_read(parts[1] if parts[0] == "catalogs" and len(parts) > 2 else "warehouse", schema_name, table_name):
+                    continue
 
                 try:
                     dt = DeltaTable(root)

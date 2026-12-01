@@ -424,7 +424,7 @@ def search_sql_warehouses(query: str) -> List[Dict[str, Any]]:
     return results
 
 
-def search_saved_queries(query: str) -> List[Dict[str, Any]]:
+def search_saved_queries(query: str, user: Dict[str, Any]) -> List[Dict[str, Any]]:
     results = []
     sq_file = SAVED_QUERIES_FILE
     if not os.path.exists(sq_file):
@@ -441,7 +441,10 @@ def search_saved_queries(query: str) -> List[Dict[str, Any]]:
             data = json.load(f)
             queries = data.get("queries", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
 
+        from web.saved_queries import access_level
         for q in queries:
+            if not access_level(q, user):
+                continue
             q_id = q.get("id", "")
             name = q.get("name", "Untitled Query")
             desc = q.get("description", "")
@@ -489,7 +492,7 @@ def search_saved_queries(query: str) -> List[Dict[str, Any]]:
     return results
 
 
-def search_query_history(query: str, limit: int = 5) -> List[Dict[str, Any]]:
+def search_query_history(query: str, limit: int = 5, only_user: Optional[str] = None) -> List[Dict[str, Any]]:
     results = []
     if not os.path.exists(HISTORY_DB_PATH):
         return results
@@ -500,17 +503,17 @@ def search_query_history(query: str, limit: int = 5) -> List[Dict[str, Any]]:
         conn.row_factory = sqlite3.Row
         
         if is_empty_q:
-            sql = "SELECT query_id, query_text, executed_at, duration_ms, status, client, warehouse_id FROM query_history ORDER BY executed_at DESC LIMIT ?"
-            params = [limit]
+            sql = "SELECT query_id, query_text, executed_at, duration_ms, status, client, warehouse_id FROM query_history WHERE (? IS NULL OR user = ?) ORDER BY executed_at DESC LIMIT ?"
+            params = [only_user, only_user, limit]
         else:
             sql = """
                 SELECT query_id, query_text, executed_at, duration_ms, status, client, warehouse_id 
                 FROM query_history 
-                WHERE query_text LIKE ? 
+                WHERE query_text LIKE ? AND (? IS NULL OR user = ?)
                 ORDER BY executed_at DESC 
                 LIMIT ?
             """
-            params = [f"%{query.strip()}%", limit]
+            params = [f"%{query.strip()}%", only_user, only_user, limit]
 
         rows = conn.execute(sql, params).fetchall()
         for r in rows:
@@ -744,15 +747,19 @@ def search_documentation(query: str) -> List[Dict[str, Any]]:
     return sorted(results, key=lambda x: x["score"], reverse=True)
 
 
-def universal_search(query: str = "", category: str = "ALL", limit: int = 25) -> Dict[str, Any]:
+def universal_search(query: str = "", category: str = "ALL", limit: int = 25, user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """
-    Executes a high-speed unified fuzzy search across all lakehouse assets.
+    Executes a high-speed unified fuzzy search across the lakehouse assets `user` may see (no user: an ordinary one without grants).
     """
+    from web.dashboard_apps import level_for
+    from web.permissions import filter_catalogs_for_user
+    from web.workspace import can_access_workspace_path
+    user = user or {"role": "user", "username": "", "id": ""}
     t0 = time.perf_counter()
     clean_q = query.strip()
     cat_upper = category.upper()
 
-    catalogs = get_cached_catalogs()
+    catalogs = filter_catalogs_for_user(get_cached_catalogs(), user)          # the cache holds everything
     all_results: List[Dict[str, Any]] = []
 
     # Category counters
@@ -783,13 +790,13 @@ def universal_search(query: str = "", category: str = "ALL", limit: int = 25) ->
 
     # 3. Search Notebooks
     if cat_upper in ("ALL", "NOTEBOOKS"):
-        nb_results = search_notebooks(clean_q)
+        nb_results = [r for r in search_notebooks(clean_q) if can_access_workspace_path(r["meta"]["path"], user)]
         counts["notebooks"] = len(nb_results)
         all_results.extend(nb_results)
 
     # 4. Search Dashboards
     if cat_upper in ("ALL", "DASHBOARDS"):
-        dash_results = search_dashboards(clean_q)
+        dash_results = [r for r in search_dashboards(clean_q) if level_for(r["meta"]["dashboard_id"], user) != "none"]
         counts["dashboards"] = len(dash_results)
         all_results.extend(dash_results)
 
@@ -807,9 +814,9 @@ def universal_search(query: str = "", category: str = "ALL", limit: int = 25) ->
 
     # 7. Search Queries (Saved Queries + Query History)
     if cat_upper in ("ALL", "QUERIES"):
-        sq_results = search_saved_queries(clean_q)
+        sq_results = search_saved_queries(clean_q, user)
         qry_limit = 10 if cat_upper == "QUERIES" else 5
-        qry_results = search_query_history(clean_q, limit=qry_limit)
+        qry_results = search_query_history(clean_q, limit=qry_limit, only_user=None if user.get("role") in ("admin", "power_user") else (user.get("username") or ""))
         combined_queries = sq_results + qry_results
         counts["queries"] = len(combined_queries)
         all_results.extend(combined_queries)

@@ -294,7 +294,7 @@ def _tags_in_use() -> bool:
         return True          # if governance state cannot be read, assume tags exist (mask/omit samples)
 
 
-def extract_schema_context(conn=None) -> Dict[str, Any]:
+def extract_schema_context(conn=None, can_read=None) -> Dict[str, Any]:
     """
     Extracts table schemas, column data types, and sample rows
     from the DuckDB warehouse and all attached catalogs to inject into LLM prompts.
@@ -319,8 +319,8 @@ def extract_schema_context(conn=None) -> Dict[str, Any]:
             col_names = row[3]
             col_types = row[4]
 
-            # Skip internal or temp tables
-            if tbl_name.startswith("__") or tbl_name.startswith("sqlite_"):
+            # Skip internal or temp tables, and (names, columns and sample rows alike) what the asking user may not read
+            if tbl_name.startswith("__") or tbl_name.startswith("sqlite_") or (can_read is not None and not can_read(cat_name, schema_name, tbl_name)):
                 continue
 
             full_ident = f"{cat_name}.{schema_name}.{tbl_name}" if cat_name != "warehouse" else tbl_name
@@ -744,7 +744,8 @@ def ask_genie(
         chat = create_chat(title=user_prompt[:35] + ("..." if len(user_prompt) > 35 else ""), user=user)
 
     # Extract schema context
-    schema_info = extract_schema_context()
+    from web.permissions import table_reader
+    schema_info = extract_schema_context(can_read=table_reader(principal))
     sys_prompt = GENIE_SYSTEM_PROMPT.format(schema_summary=schema_info["schema_summary"])
 
     # Determine provider and model

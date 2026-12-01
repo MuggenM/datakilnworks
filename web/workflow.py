@@ -214,6 +214,54 @@ def job_principal(job: Dict[str, Any]):
     return gateway.principal_for_username(owner)
 
 
+def _task_account(principal) -> Optional[Dict[str, Any]]:
+    """The account whose rights a task has (None = the system's own jobs). Resolved when the task runs: an owner without an active
+    studio account runs nothing, like an alert's owner."""
+    from web import auth
+    if principal is not None and principal.is_system:
+        return None
+    name = getattr(principal, "username", "")
+    user = auth.get_user_by_username(name) if name else None
+    if user is None and name == auth.LOCAL_ADMIN["username"] and not auth.governance_require_auth():
+        return dict(auth.LOCAL_ADMIN)
+    if not user or user.get("is_active", 1) != 1 or user.get("deleted_at") or user.get("role") not in ("admin", "power_user", "user"):
+        raise ValueError("The job's owner has no active studio account.")
+    return user
+
+
+def _check_sql(query: str, account: Optional[Dict[str, Any]]) -> None:
+    """The SQL editor's catalog rules (governance comes after it)."""
+    if account is None:
+        return
+    from fastapi import HTTPException
+    from web.permissions import enforce_sql_permissions
+    try:
+        enforce_sql_permissions(query, account, action="READ")
+    except HTTPException as exc:
+        raise ValueError(exc.detail)
+
+
+_TABLE_NAME = re.compile(r"[A-Za-z0-9_]+(\.[A-Za-z0-9_]+){0,2}")
+
+
+def _table_name(value: str) -> str:
+    """A target as it goes into SQL or a path: one to three plain names."""
+    if not _TABLE_NAME.fullmatch((value or "").strip()):
+        raise ValueError(f"Invalid table name: {value!r}")
+    return value.strip()
+
+
+def _check_notebook(path: str, account: Optional[Dict[str, Any]]) -> str:
+    """The notebook's real path: inside the workspace (links resolved) and one its owner may open."""
+    root = os.path.realpath(NOTEBOOKS_DIR)
+    real = os.path.realpath(path)
+    rel = os.path.relpath(real, root)
+    from web.workspace import can_access_workspace_path
+    if rel.split(os.sep)[0] == ".." or (account is not None and not can_access_workspace_path(rel, account)):
+        raise ValueError("Access denied: the job's owner cannot open this notebook.")
+    return real
+
+
 def execute_task(task: Dict[str, Any], conn, principal=None) -> Dict[str, Any]:
     task_type = task.get("type", "sql").lower()
     task_name = task.get("name", task.get("id"))
@@ -227,6 +275,7 @@ def execute_task(task: Dict[str, Any], conn, principal=None) -> Dict[str, Any]:
             if not query:
                 raise ValueError("SQL task missing query parameter")
             from web.governance import gateway
+            _check_sql(query, _task_account(principal))
             gateway.ensure_masks(conn)
             governed = gateway.govern_sql(query, principal, client="job", con=getattr(conn, "con", conn).cursor())
             if governed.blocked:
@@ -266,7 +315,18 @@ def execute_task(task: Dict[str, Any], conn, principal=None) -> Dict[str, Any]:
             target_table = params.get("target_table", "")
             if not target_table:
                 raise ValueError("Optimize task missing target_table parameter")
+            target_table = _table_name(target_table)
+            account = _task_account(principal)
+            if account is not None:
+                from web import table_access
+                names = ["warehouse", "dbo"][:3 - len(target_table.split("."))] + target_table.split(".")
+                if not table_access.can_access_table(account, names[0], names[1], names[2], "WRITE"):
+                    raise ValueError(f"Access denied: the job's owner cannot change '{target_table}'.")
+            from deltalake import DeltaTable
             table_path = resolve_table_path(target_table)
+            root = os.path.realpath(WAREHOUSE_DIR)
+            if os.path.realpath(table_path) != os.path.join(root, os.path.relpath(os.path.abspath(table_path), os.path.abspath(WAREHOUSE_DIR))):
+                raise ValueError("Access denied: links are not followed.")
             if not os.path.exists(table_path):
                 raise FileNotFoundError(f"Delta table at {table_path} does not exist.")
 
@@ -314,6 +374,7 @@ def execute_task(task: Dict[str, Any], conn, principal=None) -> Dict[str, Any]:
             if not nb_rel:
                 raise ValueError("Notebook task missing notebook_path parameter")
 
+            account = _task_account(principal)
             # Resolve notebook file path flexibly
             if os.path.isabs(nb_rel) and os.path.exists(nb_rel):
                 input_path = nb_rel
@@ -326,6 +387,7 @@ def execute_task(task: Dict[str, Any], conn, principal=None) -> Dict[str, Any]:
             else:
                 input_path = os.path.join(NOTEBOOKS_DIR, nb_rel)
 
+            input_path = _check_notebook(input_path, account)
             if not os.path.exists(input_path):
                 raise FileNotFoundError(f"Notebook file '{nb_rel}' not found in {NOTEBOOKS_DIR}")
 
@@ -379,27 +441,38 @@ def execute_task(task: Dict[str, Any], conn, principal=None) -> Dict[str, Any]:
 
         elif task_type == "ingest":
             source_file = params.get("source_file", "")
-            target_table = params.get("target_table", "dbo.ingest_output")
+            target_table = _table_name(params.get("target_table") or "dbo.ingest_output")
+            account = _task_account(principal)
             mode = params.get("mode", "overwrite").lower()
-            if not os.path.exists(source_file):
-                raise FileNotFoundError(f"Source file {source_file} not found")
-
+            # The path is quoted and the statement below gets the same checks as in the SQL editor: an owner can ingest the files
+            # they could query there (volumes, exports, tables they may read), nothing else of the server.
+            quoted = "'" + source_file.replace("'", "''") + "'"
             _, ext = os.path.splitext(source_file)
             if ext == ".csv":
-                scan_sql = f"read_csv_auto('{source_file}', header=True)"
+                scan_sql = f"read_csv_auto({quoted}, header=True)"
             elif ext == ".parquet":
-                scan_sql = f"read_parquet('{source_file}')"
+                scan_sql = f"read_parquet({quoted})"
             elif ext == ".json":
-                scan_sql = f"read_json_auto('{source_file}')"
+                scan_sql = f"read_json_auto({quoted})"
             else:
-                scan_sql = f"read_csv_auto('{source_file}')"
+                scan_sql = f"read_csv_auto({quoted})"
 
             if mode == "append":
                 sql = f"INSERT INTO {target_table} SELECT * FROM {scan_sql}"
             else:
                 sql = f"CREATE OR REPLACE TABLE {target_table} AS SELECT * FROM {scan_sql}"
 
-            conn.sql(sql)
+            from web.governance import gateway
+            _check_sql(sql, account)
+            gateway.ensure_masks(conn)
+            governed = gateway.govern_sql(sql, principal, client="job", con=getattr(conn, "con", conn).cursor())
+            if governed.blocked:
+                raise ValueError(f"Blocked by governance: {governed.blocked}")
+            if not os.path.exists(source_file):
+                raise FileNotFoundError(f"Source file {source_file} not found")
+            conn.sql(governed.sql)
+            if governed.exempt_reads:
+                gateway.propagate_tags(sql, principal, governed, con=getattr(conn, "con", conn).cursor())
             conn.refresh()
             duration_sec = round(time.perf_counter() - t0, 3)
             return {
@@ -419,9 +492,13 @@ def execute_task(task: Dict[str, Any], conn, principal=None) -> Dict[str, Any]:
         elif task_type == "dbt":
             from web.governance import gateway
             gateway.deny_if_subject(principal, "dbt tasks")
-            from web.dbt_service import run_dbt_cli
+            account = _task_account(principal)
+            if account is not None and account["role"] not in ("admin", "power_user"):
+                raise ValueError("dbt runs as the system, so only jobs of admins and power users can run it.")
+            from web.dbt_service import check_dbt_arguments, run_dbt_cli
             action = params.get("action", "run")
             select = params.get("select", None)
+            check_dbt_arguments(action, select, params.get("target", "dev"))
             full_refresh = bool(params.get("full_refresh", False))
             target = params.get("target", "dev")
 

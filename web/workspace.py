@@ -27,7 +27,25 @@ def get_safe_path(rel_path: str) -> str:
             raise ValueError("Path traversal attempt detected")
     except ValueError:
         raise ValueError("Invalid workspace path")
+    root = os.path.realpath(NOTEBOOKS_DIR)
+    if os.path.realpath(target) != os.path.normpath(os.path.join(root, os.path.relpath(target, os.path.abspath(NOTEBOOKS_DIR)))):
+        raise ValueError("Invalid workspace path: links are not followed")
     return target
+
+
+def clean_name(name: str) -> str:
+    """One file or folder name of a new, renamed or uploaded item: never a path, never hidden."""
+    from web.volumes import VolumePathError, clean_component
+    try:
+        return clean_component((name or "").strip())
+    except VolumePathError as exc:
+        raise ValueError(str(exc))
+
+
+def is_fixed_folder(rel_path: str) -> bool:
+    """The workspace itself, Users, Shared and each user's home: only an admin renames or deletes these."""
+    parts = posixpath.normpath("/" + (rel_path or "").strip().replace("\\", "/")).strip("/").split("/")
+    return len(parts) == 1 and parts[0] in ("", "Users", "Shared") or len(parts) == 2 and parts[0] == "Users"
 
 
 def init_user_workspace(username: str):
@@ -69,6 +87,8 @@ def can_access_workspace_path(rel_path: str, current_user: Optional[Dict[str, An
             target_user = parts[1].strip().lower()
             if target_user != username:
                 return False
+        elif write:
+            return False                # Users itself: one folder per account, made by the studio
     return True
 
 
@@ -387,34 +407,34 @@ def create_workspace_item(target_dir: str, name: str, item_type: str = "notebook
     parent_path = get_safe_path(target_dir)
     os.makedirs(parent_path, exist_ok=True)
 
-    clean_name = name.strip()
-    if not clean_name:
+    if not (name or "").strip():
         raise ValueError("Item name cannot be empty")
+    item_name = clean_name(name)
 
     itype = item_type.lower()
     if itype == "notebook":
-        if not clean_name.lower().endswith(".ipynb"):
-            clean_name += ".ipynb"
-        full_path = os.path.join(parent_path, clean_name)
+        if not item_name.lower().endswith(".ipynb"):
+            item_name += ".ipynb"
+        full_path = os.path.join(parent_path, item_name)
         if os.path.exists(full_path):
-            raise FileExistsError(f"Notebook already exists: {clean_name}")
-        create_blank_notebook(full_path, title=clean_name.replace(".ipynb", ""), template=notebook_template)
+            raise FileExistsError(f"Notebook already exists: {item_name}")
+        create_blank_notebook(full_path, title=item_name.replace(".ipynb", ""), template=notebook_template)
 
     elif itype in ("folder", "directory"):
-        full_path = os.path.join(parent_path, clean_name)
+        full_path = os.path.join(parent_path, item_name)
         if os.path.exists(full_path):
-            raise FileExistsError(f"Folder already exists: {clean_name}")
+            raise FileExistsError(f"Folder already exists: {item_name}")
         os.makedirs(full_path, exist_ok=True)
 
     elif itype == "sql":
-        if not clean_name.lower().endswith(".sql"):
-            clean_name += ".sql"
-        full_path = os.path.join(parent_path, clean_name)
+        if not item_name.lower().endswith(".sql"):
+            item_name += ".sql"
+        full_path = os.path.join(parent_path, item_name)
         if os.path.exists(full_path):
-            raise FileExistsError(f"SQL file already exists: {clean_name}")
+            raise FileExistsError(f"SQL file already exists: {item_name}")
         with open(full_path, "w", encoding="utf-8") as f:
             f.write(
-                f"-- {clean_name}\n"
+                f"-- {item_name}\n"
                 "-- Created in Databricks Local Studio\n\n"
                 "SELECT department, COUNT(*) as total_employees\n"
                 "FROM silver_employees\n"
@@ -423,14 +443,14 @@ def create_workspace_item(target_dir: str, name: str, item_type: str = "notebook
             )
 
     elif itype == "python":
-        if not clean_name.lower().endswith(".py"):
-            clean_name += ".py"
-        full_path = os.path.join(parent_path, clean_name)
+        if not item_name.lower().endswith(".py"):
+            item_name += ".py"
+        full_path = os.path.join(parent_path, item_name)
         if os.path.exists(full_path):
-            raise FileExistsError(f"Python file already exists: {clean_name}")
+            raise FileExistsError(f"Python file already exists: {item_name}")
         with open(full_path, "w", encoding="utf-8") as f:
             f.write(
-                f"# {clean_name}\n"
+                f"# {item_name}\n"
                 "# Created in Databricks Local Studio\n\n"
                 "import duckdb\n"
                 "import duckrun\n\n"
@@ -440,19 +460,19 @@ def create_workspace_item(target_dir: str, name: str, item_type: str = "notebook
             )
 
     else:
-        full_path = os.path.join(parent_path, clean_name)
+        full_path = os.path.join(parent_path, item_name)
         if os.path.exists(full_path):
-            raise FileExistsError(f"File already exists: {clean_name}")
+            raise FileExistsError(f"File already exists: {item_name}")
         with open(full_path, "w", encoding="utf-8") as f:
             f.write("")
 
     rel_path = os.path.relpath(full_path, NOTEBOOKS_DIR).replace("\\", "/")
     return {
         "success": True,
-        "name": clean_name,
+        "name": item_name,
         "rel_path": rel_path,
-        "type": get_file_type(clean_name, itype in ("folder", "directory")),
-        "message": f"Successfully created {itype} '{clean_name}'"
+        "type": get_file_type(item_name, itype in ("folder", "directory")),
+        "message": f"Successfully created {itype} '{item_name}'"
     }
 
 
@@ -463,9 +483,9 @@ def rename_workspace_item(old_rel_path: str, new_name: str) -> Dict[str, Any]:
         raise FileNotFoundError(f"Item not found: {old_rel_path}")
 
     parent_dir = os.path.dirname(old_full)
-    clean_new_name = new_name.strip()
-    if not clean_new_name:
+    if not (new_name or "").strip():
         raise ValueError("New name cannot be empty")
+    clean_new_name = clean_name(new_name)
 
     # If renaming notebook, preserve .ipynb extension if omitted
     if old_full.endswith(".ipynb") and not clean_new_name.lower().endswith(".ipynb"):

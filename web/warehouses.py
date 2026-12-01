@@ -552,6 +552,8 @@ def create_catalog(
 ) -> Dict[str, Any]:
     catalogs = load_catalogs()
     cid = cat_id.strip().lower().replace("-", "_").replace(" ", "_")
+    if not re.fullmatch(r"[a-z0-9_]+", cid):
+        raise ValueError("A catalog id may only contain letters, digits and underscores.")
     if any(c["id"] == cid for c in catalogs):
         raise ValueError(f"Catalog '{cid}' already exists.")
 
@@ -600,7 +602,9 @@ def create_catalog_schema(cat_id: str, schema_name: str) -> str:
     cat = get_catalog(cat_id)
     if not cat:
         raise ValueError(f"Catalog '{cat_id}' not found.")
-    s_clean = schema_name.strip().lower().replace(" ", "_")
+    s_clean = schema_name.strip().lower().replace(" ", "_").replace("-", "_")
+    if not re.fullmatch(r"[a-z0-9_]+", s_clean):
+        raise ValueError("A schema name may only contain letters, digits and underscores.")
     target_path = os.path.join(cat["path"], s_clean)
     os.makedirs(target_path, exist_ok=True)
     return target_path

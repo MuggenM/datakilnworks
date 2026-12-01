@@ -567,6 +567,35 @@ def get_global_lineage(
         }
 
 
+def visible_graph(graph: Dict[str, Any], can_read) -> Dict[str, Any]:
+    """A lineage answer without the tables its reader may not read (and every edge to them)."""
+    def seen(n: Dict[str, Any]) -> bool:
+        cat = n.get("catalog") or ""
+        if str(n.get("id", "")).startswith("table:"):
+            cat = cat or str(n["id"])[6:].split(".")[0]
+        return not cat or cat == "dbt_analytics" or can_read(cat, n.get("schema_name") or "", n.get("name") or "")
+    out = dict(graph)
+    for key in ("nodes", "impacted_nodes"):
+        if key in out:
+            out[key] = [n for n in out[key] if seen(n)]
+    hidden = {n["name"] for key in ("nodes", "impacted_nodes") for n in graph.get(key, []) if not seen(n)}
+    if "edges" in out:
+        ids = {n["id"] for n in out["nodes"]}
+        out["edges"] = [e for e in out["edges"] if e["source_id"] in ids and e["target_id"] in ids]
+        out["edges"] = [{**e, "query_text": None} if any(h in (e.get("query_text") or "") for h in hidden) else e for e in out["edges"]]
+    if "total_nodes" in out:
+        out["total_nodes"], out["total_edges"] = len(out["nodes"]), len(out["edges"])
+        out["layers"] = {}
+        for n in out["nodes"]:
+            out["layers"][n.get("layer", "UNKNOWN")] = out["layers"].get(n.get("layer", "UNKNOWN"), 0) + 1
+    if "downstream_impact" in out:
+        kept = {n["name"] for n in out["nodes"]}
+        out["downstream_impact"] = {k: [x for x in v if x in kept] for k, v in out["downstream_impact"].items()}
+    if "total_impacted_count" in out:
+        out["total_impacted_count"] = len(out["impacted_nodes"])
+    return out
+
+
 def get_table_lineage(schema_name: str, table_name: str, depth: int = 2) -> Dict[str, Any]:
     """
     Returns an upstream and downstream subgraph centered around a specific table.

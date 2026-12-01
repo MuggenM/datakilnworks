@@ -251,6 +251,8 @@ def mlflow_create_experiment(name: str, artifact_location: Optional[str] = None,
         exp_id = str(uuid.uuid4().hex[:8])
         if not artifact_location:
             artifact_location = os.path.join(ARTIFACTS_BASE_DIR, exp_id)
+        elif not in_artifact_store(artifact_location):
+            raise ValueError("Artifacts are kept in the studio's own artifact store; leave artifact_location empty.")
         os.makedirs(artifact_location, exist_ok=True)
 
         now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -717,54 +719,76 @@ def mlflow_log_dict(run_id: str, dictionary: Dict[str, Any], artifact_file: str)
                 pass
 
 
-def mlflow_get_artifact_path(run_id: str, artifact_path: Optional[str] = "") -> Optional[str]:
-    """Returns absolute on-disk path for a run artifact, verifying safety."""
+def owner_of(kind: str, object_id: str) -> Optional[str]:
+    """Username of the experiment's or run's owner; None when it does not exist."""
+    table, key = {"experiment": ("experiments", "experiment_id"), "run": ("runs", "run_id")}[kind]
     with get_exp_db() as conn:
-        r = conn.execute("""
-            SELECT r.experiment_id, e.artifact_location
-            FROM runs r
-            JOIN experiments e ON r.experiment_id = e.experiment_id
-            WHERE r.run_id = ?
-        """, (run_id,)).fetchone()
-        if not r:
-            return None
-        exp_id = r["experiment_id"]
-        custom_loc = r["artifact_location"]
+        row = conn.execute(f"SELECT user_id FROM {table} WHERE {key} = ?", (object_id,)).fetchone()
+    return None if row is None else (row["user_id"] or "")
 
-        candidate_roots = []
-        if custom_loc and os.path.isabs(custom_loc):
-            norm_custom = _normalize_fs_path(custom_loc)
-            if norm_custom:
-                candidate_roots.append(os.path.abspath(os.path.join(norm_custom, run_id, "artifacts")))
-                candidate_roots.append(os.path.abspath(norm_custom))
-            if norm_custom != custom_loc:
-                candidate_roots.append(os.path.abspath(os.path.join(custom_loc, run_id, "artifacts")))
-                candidate_roots.append(os.path.abspath(custom_loc))
 
-        norm_base = _normalize_fs_path(ARTIFACTS_BASE_DIR)
-        if norm_base:
-            candidate_roots.append(os.path.abspath(os.path.join(norm_base, exp_id, run_id)))
-        if norm_base != ARTIFACTS_BASE_DIR:
-            candidate_roots.append(os.path.abspath(os.path.join(ARTIFACTS_BASE_DIR, exp_id, run_id)))
+def _artifact_roots(run_id: str) -> List[str]:
+    """Folders a run's artifacts may be in. A stored location outside the artifact store is never read: anybody who may create an
+    experiment chose it, while the studio opens the file with its own rights."""
+    with get_exp_db() as conn:
+        r = conn.execute("SELECT r.experiment_id, e.artifact_location FROM runs r JOIN experiments e ON r.experiment_id = e.experiment_id "
+                         "WHERE r.run_id = ?", (run_id,)).fetchone()
+    if not r:
+        return []
+    roots, custom = [], _normalize_fs_path(r["artifact_location"])
+    if custom and os.path.isabs(custom):
+        roots += [os.path.join(custom, run_id, "artifacts"), custom]
+    roots.append(os.path.join(_normalize_fs_path(ARTIFACTS_BASE_DIR), r["experiment_id"], run_id))
+    return [os.path.abspath(p) for p in roots if in_artifact_store(p)]
 
-        clean_sub = artifact_path.lstrip("/\\") if artifact_path else ""
-        for root in candidate_roots:
-            target_path = os.path.abspath(os.path.join(root, clean_sub)) if clean_sub else root
-            norm_target = _normalize_fs_path(target_path)
-            if norm_target and os.path.exists(norm_target):
-                return norm_target
 
-        fallback = os.path.join(candidate_roots[0], clean_sub) if clean_sub else candidate_roots[0]
-        return _normalize_fs_path(fallback)
+def in_artifact_store(path: str) -> bool:
+    base = os.path.abspath(_normalize_fs_path(ARTIFACTS_BASE_DIR))
+    return os.path.abspath(path).startswith(base + os.sep)
+
+
+def open_artifact(run_id: str, artifact_path: str):
+    """The artifact as an opened regular file (web/volumes.OpenedFile; the caller closes it), or None. No link is followed on the way:
+    notebook kernels can write to the artifact folders, and the studio may read what they cannot."""
+    from web.volumes import VolumePathError, open_regular_file, open_warehouse_dir
+    rel = (artifact_path or "").replace("\\", "/").strip("/")
+    for root in _artifact_roots(run_id):
+        try:
+            fd = open_warehouse_dir(root)
+        except (OSError, VolumePathError):
+            continue
+        try:
+            return open_regular_file(fd, rel)
+        except (OSError, VolumePathError):
+            continue
+        finally:
+            os.close(fd)
+    return None
+
+
+def mlflow_get_artifact_path(run_id: str, artifact_path: Optional[str] = "") -> Optional[str]:
+    """Absolute path of an existing run artifact inside the artifact store, not reached through a link; None otherwise."""
+    rel = (artifact_path or "").replace("\\", "/").strip("/")
+    for root in _artifact_roots(run_id):
+        target = os.path.abspath(os.path.join(root, rel)) if rel else root
+        if (target == root or target.startswith(root + os.sep)) and os.path.exists(target) \
+                and os.path.realpath(target) == os.path.join(os.path.realpath(WAREHOUSE_DIR), os.path.relpath(target, os.path.abspath(WAREHOUSE_DIR))):
+            return target
+    return None
 
 
 def mlflow_get_artifact_content(run_id: str, artifact_path: str) -> Optional[Dict[str, Any]]:
     """Returns content preview of a run artifact if readable text or JSON."""
-    file_path = mlflow_get_artifact_path(run_id, artifact_path)
-    if not file_path or not os.path.isfile(file_path):
+    opened = open_artifact(run_id, artifact_path)
+    if opened is None:
         return None
-    file_size = os.path.getsize(file_path)
-    ext = os.path.splitext(file_path)[1].lstrip(".").lower()
+    with opened:
+        return _artifact_content(opened, artifact_path)
+
+
+def _artifact_content(opened, artifact_path: str) -> Dict[str, Any]:
+    file_path, file_size = opened.path, opened.stat.st_size
+    ext = os.path.splitext(opened.name)[1].lstrip(".").lower()
 
     # If larger than 2MB, indicate binary/large
     if file_size > 2 * 1024 * 1024:

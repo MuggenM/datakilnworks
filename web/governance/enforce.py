@@ -50,6 +50,12 @@ FILE_SCAN_FUNCS = {"delta_scan", "read_parquet", "parquet_scan", "read_csv", "re
 # Scans that expose a table's *columns* (rewritable by masking). The rest read raw bytes/metadata and are refused on masked tables.
 COLUMN_SCAN_FUNCS = {"delta_scan", "read_parquet", "parquet_scan", "read_csv", "read_csv_auto", "read_json", "read_json_auto",
                      "read_ndjson", "read_ndjson_auto"}
+# Table functions any non-admin may use: the ones above, engine metadata and pure generators. Everything else is refused, because
+# most other table functions open files or databases by name (sqlite_scan, glob, sniff_csv, parquet_schema, query, ...).
+SANDBOX_TABLE_FUNCS = ALLOWED_TABLE_FUNCS | {"json_each", "json_tree", "repeat", "repeat_row", "summary", "duckdb_functions", "duckdb_types",
+                                            "duckdb_settings", "duckdb_keywords", "duckdb_constraints", "duckdb_indexes", "duckdb_sequences",
+                                            "duckdb_extensions", "pragma_table_info", "pragma_version", "pragma_database_size", "generate_date_array",
+                                            "explode", "posexplode", "flatten"}
 _FILE_EXT = re.compile(r"\.(parquet|csv|tsv|json|jsonl|ndjson|txt|gz|zst)(\?.*)?$", re.IGNORECASE)
 _EXPLAIN = re.compile(r"^\s*(EXPLAIN(?:\s+ANALYZE)?)\s+(.*)$", re.IGNORECASE | re.DOTALL)
 
@@ -115,6 +121,10 @@ def _warehouse_dir() -> str:
     return os.path.realpath(os.getenv("WAREHOUSE_DIR", "/workspace/warehouse"))
 
 
+def _secret_dirs() -> List[str]:
+    return [os.path.realpath(d) for d in (os.getenv("DKW_SECRETS_DIR", ""), os.getenv("DKW_COMPUTE_SECRETS_DIR", "")) if d.strip()]
+
+
 def _extra_allowed_paths() -> List[str]:
     raw = os.getenv("GOVERNANCE_ALLOWED_PATHS", "")
     return [os.path.realpath(p) for p in raw.split(os.pathsep) if p.strip()]
@@ -177,8 +187,12 @@ def resolve_path(path: str, home_catalog: str) -> PathInfo:
                 return PathInfo("table", ("portal", tags.norm(rel[0]), tags.norm(rel[1])))
             return PathInfo("metadata")
     real = os.path.abspath(prefix)
+    allowed = ["/tmp/uploads"] + _extra_allowed_paths()
+    if not any(real_target == a or real_target.startswith(a + os.sep) for a in [root] + allowed):
+        return PathInfo("outside")                           # a link (kernels can create them) that leaves the warehouse
+    if any(real_target == d or real_target.startswith(d + os.sep) for d in _secret_dirs()):
+        return PathInfo("metadata")
     if real != root and not real.startswith(root + os.sep):
-        allowed = ["/tmp/uploads"] + _extra_allowed_paths()
         if any(real == a or real.startswith(a + os.sep) for a in allowed):
             return PathInfo("volume")
         return PathInfo("outside")
@@ -550,6 +564,53 @@ def _check_portal_read(ident: Tuple[str, str, str], principal: Principal) -> Non
     raise _Block("The supplier portal's copies can only be read by the audience they were released to.")
 
 
+def _check_scan_access(ident: Tuple[str, str, str], ctx: "_Ctx") -> None:
+    """Scanning a table's files is reading that table: the same catalog, schema and table rights as naming it."""
+    if ident[0] == "portal":
+        return _check_portal_read(ident, ctx.principal)
+    if not ctx.sandbox or ctx.trusted:
+        return
+    from web import table_access
+    if not table_access.can_access_table(_user_of(ctx.principal), _catalog_id(ident[0], ctx), ident[1], ident[2], "READ"):
+        raise _Block(f"Access denied: you cannot read '{_label(ident)}'.")
+
+
+def _catalog_id(name: str, ctx: "_Ctx") -> str:
+    """A path below the warehouse belongs to the default catalog, whatever name WAREHOUSE_DIR is attached as."""
+    return "warehouse" if name == ctx.home_catalog else name
+
+
+def _user_of(principal: Principal) -> Dict[str, Any]:
+    if principal.role == "external" and not principal.user_id and len(principal.groups) == 1:
+        from web.portal_build import audience_user           # a portal build runs as the audience: a group, not an account
+        return audience_user(next(iter(principal.groups)))
+    return {"id": principal.user_id, "username": principal.username, "role": principal.role}
+
+
+def _check_volume_path(path: str, ctx: "_Ctx", action: str) -> None:
+    """A path below $WAREHOUSE_DIR/volumes/<catalog>/ needs that catalog's rights; a wildcard may not stand for the catalog."""
+    if not ctx.sandbox or ctx.trusted:
+        return
+    from web.permissions import can_user_access_catalog
+    root = os.path.join(_warehouse_dir(), "volumes")
+    for cand in {os.path.abspath(_local_prefix(path)), os.path.realpath(_local_prefix(path))}:
+        if cand != root and not cand.startswith(root + os.sep):
+            continue
+        parts = os.path.relpath(cand, root).split(os.sep)
+        if parts[0] == "." or (len(parts) == 1 and _GLOB.search(path)):
+            raise _Block(f"Name the catalog of the volume instead of using a wildcard for it: '{path}'.")
+        if not can_user_access_catalog(_user_of(ctx.principal), parts[0], action=action):
+            raise _Block(f"Access denied: you cannot {'change' if action == 'WRITE' else 'read'} files of catalog '{parts[0]}'.")
+
+
+def _local_prefix(path: str) -> str:
+    p = path.strip()
+    if p.lower().startswith("file://"):
+        p = "/" + p[7:].lstrip("/")
+    prefix = _GLOB.split(p)[0]
+    return prefix if os.path.isabs(prefix) else os.path.join(os.getcwd(), prefix)
+
+
 def _rewrite_function_ref(tbl: exp.Table, ctx: _Ctx, depth: int, stack) -> Set[Tuple[str, str, str]]:
     """Table functions and file scans: sandbox the path, then map it back to a table so masks/row filters still apply."""
     literal_name = _looks_like_path(tbl)
@@ -558,6 +619,8 @@ def _rewrite_function_ref(tbl: exp.Table, ctx: _Ctx, depth: int, stack) -> Set[T
     if literal_name is None and not isinstance(tbl.this, exp.Identifier) and fn_name not in FILE_SCAN_FUNCS:
         if governed and not ctx.trusted and fn_name not in ALLOWED_TABLE_FUNCS:
             raise _Block(f"The table function '{fn_name}' is not available while governance policies apply to you.")
+        if ctx.sandbox and not ctx.trusted and fn_name not in SANDBOX_TABLE_FUNCS:
+            raise _Block(f"The table function '{fn_name}' is not available for your role.")
         return set()
 
     ctx.uses_file_scan = True
@@ -578,11 +641,12 @@ def _rewrite_function_ref(tbl: exp.Table, ctx: _Ctx, depth: int, stack) -> Set[T
             raise _Block("Access to platform metadata files is not allowed.")
         if info.kind in ("outside", "remote-unknown", "warehouse-other") and (ctx.sandbox or governed) and not ctx.trusted:
             raise _Block(f"Reading '{path}' is not allowed: only warehouse tables, volumes and exports can be scanned.")
+        if info.kind == "volume":
+            _check_volume_path(path, ctx, "READ")
         if info.kind == "table" and info.identity:
             idents.add(info.identity)
     for ident in idents:
-        if ident[0] == "portal":
-            _check_portal_read(ident, ctx.principal)
+        _check_scan_access(ident, ctx)
     if not idents:
         return set()
     if len(idents) > 1 and governed and not ctx.trusted:
@@ -671,19 +735,45 @@ def _gate_sandbox(stmt: exp.Expression, ctx: _Ctx) -> None:
         target = stmt.this.sql(dialect="duckdb").lower() if stmt.this is not None else ""
         if "gov_" in target or target.startswith("memory."):
             raise _Block("The governance mask functions cannot be redefined or dropped.")
-    if isinstance(stmt, exp.Command) and _COMMAND_RISKY.search(stmt.sql(dialect="duckdb")):
-        raise _Block("This statement can read files or run SQL from strings and is not available for your role.")
+    if type(stmt).__name__ in _FORBIDDEN_ROOTS:
+        raise _Block(f"{type(stmt).__name__.upper()} is not available for your role.")
+    if isinstance(stmt, exp.Command):
+        text = stmt.sql(dialect="duckdb")
+        if _COMMAND_FORBIDDEN.match(text) or _UNVERIFIED_RISKY.search(text):
+            raise _Block("This statement can read files or run SQL from strings and is not available for your role.")
+    for fn in stmt.find_all(exp.Func):                        # a file function is only checked as a table: nowhere else
+        if not isinstance(fn.parent, exp.Table) and (_func_name(fn) in FILE_SCAN_FUNCS):
+            raise _Block(f"'{_func_name(fn)}' can only be used as a table.")
     if isinstance(stmt, exp.Copy):
+        writes = _copy_writes(stmt)
         for lit in stmt.args.get("files") or []:
-            if isinstance(lit, exp.Literal) and lit.is_string:
-                info = resolve_path(lit.this, ctx.home_catalog)
-                allowed = ("table", "volume", "exports") if _copy_writes(stmt) is False else ("table", "volume", "exports")
-                if info.kind not in allowed:
-                    raise _Block(f"COPY may only use warehouse tables, volumes and exports, not '{lit.this}'.")
+            if not (isinstance(lit, exp.Literal) and lit.is_string):
+                raise _Block("COPY needs a literal file path.")
+            info = resolve_path(lit.this, ctx.home_catalog)
+            if info.kind not in (("volume", "exports") if writes else ("table", "volume", "exports")):
+                raise _Block(f"COPY may only {'write to' if writes else 'read'} "
+                             f"{'volumes and exports' if writes else 'warehouse tables, volumes and exports'}, not '{lit.this}'.")
+            if info.kind == "volume":
+                _check_volume_path(lit.this, ctx, "WRITE" if writes else "READ")
+            elif info.kind == "table":
+                _check_scan_access(info.identity, ctx)
 
 
-_COMMAND_RISKY = re.compile(r"\b(query|query_table|read_text|read_blob|glob|read_csv\w*|read_parquet|read_json\w*|delta_scan)\s*\(|\.metadata",
-                            re.IGNORECASE)
+def _func_name(fn: exp.Expression) -> str:
+    if isinstance(fn, exp.Anonymous):
+        return fn.name.lower()
+    return {"ReadParquet": "read_parquet", "ReadCSV": "read_csv"}.get(type(fn).__name__, "")
+
+
+# Statements that open databases, load code, keep credentials or run text later: never for a non-admin.
+_FORBIDDEN_ROOTS = {"Attach", "Detach", "Install", "Export", "Execute", "Prepare", "LoadData"}
+_COMMAND_FORBIDDEN = re.compile(r"\s*(ATTACH|DETACH|(FORCE\s+)?INSTALL|LOAD|EXPORT|IMPORT|PREPARE|EXECUTE|CALL|COPY|"
+                                r"(CREATE|DROP|ALTER)\s+.*\bSECRET|UPDATE\s+EXTENSIONS)\b", re.IGNORECASE | re.DOTALL)
+# SQL that could not be analysed: refused when it contains anything that can reach a file (any call that scans, a path, a file name).
+_UNVERIFIED_RISKY = re.compile(r"\b(query|query_table|glob|getenv|sniff_\w+|read_\w+|parquet_\w+|iceberg_\w+|\w+_scan|\w+_attach|\w+_query)\s*\(|\.metadata|"
+                               r"\b(attach|copy|install|load|export|import|prepare|execute|secret)\b|"
+                               r"'[^']*[/\\][^']*'|\"[^\"]*/[^\"]*\"|"
+                               r"\.(parquet|csv|tsv|json|jsonl|ndjson|txt|gz|zst|db|duckdb|sqlite)['\"]", re.IGNORECASE)
 
 
 def _gate_statement(stmt: exp.Expression, ctx: _Ctx) -> None:
@@ -911,7 +1001,8 @@ def rewrite_for_principal(sql: str, principal: Principal, con, *, default_catalo
         logger.exception("Governance rewrite failed")
         if subject or row_subject:
             result.blocked = f"The query could not be verified for governance ({type(exc).__name__}); it was not run."
-            return result
+        elif sandbox and not trusted and _UNVERIFIED_RISKY.search(sql):
+            result.blocked = _UNVERIFIED_MESSAGE
         return result
 
     result.tables = sorted(ctx.tables)
@@ -934,7 +1025,12 @@ def _on_parse_failure(sql: str, body: str, principal: Principal, subject: bool, 
     elif (subject or row_subject) and _text_mentions_sensitive(lowered):
         result.blocked = ("The query uses syntax that cannot be verified for governance and mentions tagged data; "
                           "it was not run. Rephrase it using standard SQL.")
+    elif sandbox and _UNVERIFIED_RISKY.search(body):
+        result.blocked = _UNVERIFIED_MESSAGE
     return result
+
+
+_UNVERIFIED_MESSAGE = ("The query could not be checked and may reach files; it was not run. Rephrase it using standard SQL.")
 
 
 def _text_mentions_sensitive(lowered_sql: str) -> bool:

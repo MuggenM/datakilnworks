@@ -76,6 +76,22 @@ def invalidate_autocomplete_cache():
     _AUTOCOMPLETE_CACHE["cached_at"] = 0.0
 
 
+def autocomplete_for(user: Dict[str, Any], conn=None) -> Dict[str, Any]:
+    """The autocomplete metadata limited to what `user` may read (the cache behind it holds every catalog)."""
+    from web.permissions import table_reader
+    can_read = table_reader(user)
+    data = get_autocomplete_metadata(conn)
+    tables = [t for t in data["tables"] if can_read(t["catalog"], t["schema"], t["name"])]
+    names = {t["canonical_name"] for t in tables}
+    catalogs = []
+    for cat in data["catalogs"]:
+        schemas = [{"name": s["name"], "tables": kept} for s in cat["schemas"]
+                   if (kept := [t for t in s["tables"] if f"{cat['id']}.{s['name']}.{t}" in names]) or can_read(cat["id"])]
+        if schemas or can_read(cat["id"]):
+            catalogs.append({**cat, "schemas": schemas})
+    return {**data, "catalogs": catalogs, "tables": tables, "columns": [c for c in data["columns"] if c["canonical_table_name"] in names]}
+
+
 def get_autocomplete_metadata(conn=None) -> Dict[str, Any]:
     """
     Returns complete Unity Catalog metadata structured for Monaco's completion provider:
@@ -328,7 +344,8 @@ def generate_copilot_sql(
     selection: Optional[str] = None,
     provider: Optional[str] = None,
     model: Optional[str] = None,
-    conn=None
+    conn=None,
+    user: Optional[Dict[str, Any]] = None
 ) -> Dict[str, Any]:
     """
     Synthesizes DuckDB SQL from a natural language request using the best available LLM
@@ -339,7 +356,8 @@ def generate_copilot_sql(
         call_ollama, call_lmstudio, call_openai, call_gemini, call_anthropic
     )
 
-    schema_info = extract_schema_context(conn)
+    from web.permissions import table_reader
+    schema_info = extract_schema_context(conn, can_read=table_reader(user))
     providers_info = get_available_providers()
 
     selected_provider = provider or providers_info.get("default_provider", "heuristic")

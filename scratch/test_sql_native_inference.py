@@ -17,6 +17,7 @@ import tempfile
 # A throwaway warehouse: every module reads WAREHOUSE_DIR at import, and the default is the live one in the studio container.
 _TMP = tempfile.mkdtemp(prefix="sni_test_")
 os.environ["WAREHOUSE_DIR"] = _TMP
+os.environ["MODEL_PICKLE_LOADING"] = "on"          # off by default: loading a pickle runs its code
 
 import duckdb
 import numpy as np

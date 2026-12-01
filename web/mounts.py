@@ -214,7 +214,8 @@ def create_or_update_mount(mount_data: Dict[str, Any]) -> Dict[str, Any]:
         "config": {k: v for k, v in dict(mount_data.get("config", {})).items() if k not in ("secrets_enc", "_secrets_enc_unreadable")},
         "status": mount_data.get("status", "ACTIVE"),
         "created_at": mount_data.get("created_at") or datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "last_synced_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        "last_synced_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "owner": mounts[existing_idx].get("owner") if existing_idx >= 0 else mount_data.get("owner")
     }
 
     if existing_idx >= 0:
@@ -266,6 +267,7 @@ def duplicate_mount(mount_id: str, new_name: Optional[str] = None, new_catalog_n
 
     new_record = {
         "id": f"mount_{uuid.uuid4().hex[:8]}",
+        "owner": source.get("owner"),
         "name": new_name,
         "type": source.get("type", "postgres"),
         "catalog_name": new_catalog_name,
@@ -316,6 +318,26 @@ def get_s3_storage_options(config: Dict[str, Any]) -> Dict[str, str]:
         "AWS_S3_ALLOW_UNSAFE_RENAME": "true",
         "AWS_ALLOW_HTTP": "true"
     }
+
+
+def check_mount_request(user: Dict[str, Any], mount_data: Dict[str, Any]) -> None:
+    """Raises PermissionError. Stored credentials (of the mount being changed, tested or copied) are only used for its owner or an
+    admin, because the request names the server they are sent to. A database file must be an ordinary one inside the warehouse, and a
+    non-admin's settings may not contain a quote: they are put into an ATTACH statement."""
+    admin = user.get("role") == "admin"
+    for ref in {mount_data.get("id"), mount_data.get("clone_from")} - {None, ""}:
+        existing = next((m for m in load_mounts() if m["id"] == ref), None)
+        if existing and not admin and (not existing.get("owner") or existing["owner"] != user.get("username")):
+            raise PermissionError("Only an administrator or the mount's owner can use or change this mount.")
+    config = mount_data.get("config") or {}
+    if not admin and any("'" in str(v) for v in config.values()):
+        raise PermissionError("The settings of a mount may not contain a quote.")
+    path = str(config.get("path") or "").strip()
+    if (mount_data.get("type") or "").lower().strip() == "sqlite" or (path and not mount_data.get("type")):
+        from web.governance.enforce import resolve_path
+        kind = resolve_path(path, "warehouse").kind if path else "outside"
+        if kind == "metadata" or (kind in ("outside", "remote-unknown") and not admin):
+            raise PermissionError("This database file cannot be mounted.")
 
 
 def test_mount_connection(mount_data: Dict[str, Any]) -> Dict[str, Any]:

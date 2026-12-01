@@ -21,7 +21,7 @@ from fastapi import FastAPI, Request, Response, Depends, HTTPException, UploadFi
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from web.auth import (
     get_current_user, resolve_principal, require_role, create_access_token, verify_password, hash_password,
@@ -39,7 +39,7 @@ from web.permissions import (
     can_user_access_catalog, can_user_manage_catalog, can_user_delete_catalog,
     delete_all_catalog_permissions, filter_catalogs_for_user,
     list_catalog_permissions, grant_catalog_permission, revoke_catalog_permission,
-    enforce_sql_permissions, get_catalog_owner
+    enforce_sql_permissions, default_catalog_for, get_catalog_owner
 )
 from web.audit import log_query, get_query_history, get_query_by_id, clear_query_history, save_query_profile
 from web.profiler import execute_profiled_query, parse_profile_json
@@ -574,6 +574,11 @@ def scan_delta_tables() -> List[Dict[str, Any]]:
             })
     return tables
 
+def _page_brand() -> Dict[str, Any]:
+    from web.brand_customization import page_brand
+    return page_brand()
+
+
 def _csp_nonce(request: Request) -> str:
     return getattr(request.state, "csp_nonce", "") or ""
 
@@ -583,7 +588,7 @@ async def index(request: Request):
     resp = templates.TemplateResponse(
         request=request,
         name="index.html",
-        context={"warehouse_dir": WAREHOUSE_DIR, "csp_nonce": _csp_nonce(request)}
+        context={"warehouse_dir": WAREHOUSE_DIR, "csp_nonce": _csp_nonce(request), "brand": _page_brand()}
     )
     resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate, max-age=0"
     resp.headers["Pragma"] = "no-cache"
@@ -2321,7 +2326,9 @@ async def revoke_catalog_permission_endpoint(
     return {"success": ok}
 
 @app.post("/api/catalogs/{cat_id}/schemas")
-async def create_catalog_schema_endpoint(cat_id: str, payload: Dict[str, Any]):
+async def create_catalog_schema_endpoint(cat_id: str, payload: Dict[str, Any], request: Request):
+    if not can_user_access_catalog(await resolve_principal(request), cat_id, action="WRITE") or (get_catalog(cat_id) or {}).get("read_only"):
+        raise HTTPException(status_code=403, detail=f"Access denied: you cannot change catalog '{cat_id}'.")
     schema_name = payload.get("schema_name")
     if not schema_name:
         raise HTTPException(status_code=400, detail="Schema name is required")
@@ -2394,11 +2401,18 @@ async def mount_onelake_catalog_endpoint(payload: OneLakeMountRequest, request: 
         logger.exception("Failed to mount OneLake catalog")
         raise HTTPException(status_code=500, detail=f"Failed to mount OneLake catalog: {str(e)}")
 
+async def _require_onelake(request: Request, catalog_id: str) -> None:
+    """A OneLake catalog the caller may not read answers like one that does not exist."""
+    if not can_user_access_catalog(await resolve_principal(request), catalog_id, action="READ"):
+        raise HTTPException(status_code=404, detail=f"OneLake catalog '{catalog_id}' not found")
+
+
 @app.get("/api/catalogs/onelake")
-async def list_onelake_catalogs_endpoint():
-    """List all mounted OneLake catalogs."""
+async def list_onelake_catalogs_endpoint(request: Request):
+    """List the mounted OneLake catalogs the caller may read."""
+    user = await resolve_principal(request)
     try:
-        catalogs = onelake.list_onelake_catalogs()
+        catalogs = [c for c in onelake.list_onelake_catalogs() if can_user_access_catalog(user, c["catalog_id"], action="READ")]
 
         # Add table lists
         result = []
@@ -2420,8 +2434,9 @@ async def list_onelake_catalogs_endpoint():
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.get("/api/catalogs/onelake/{catalog_id}")
-async def get_onelake_catalog_endpoint(catalog_id: str):
+async def get_onelake_catalog_endpoint(request: Request, catalog_id: str):
     """Get details of a specific OneLake catalog."""
+    await _require_onelake(request, catalog_id)
     catalog = onelake.get_onelake_catalog(catalog_id)
 
     if not catalog:
@@ -2446,8 +2461,9 @@ async def get_onelake_catalog_endpoint(catalog_id: str):
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.get("/api/catalogs/onelake/{catalog_id}/tables")
-async def list_onelake_tables_endpoint(catalog_id: str, force_refresh: bool = False):
+async def list_onelake_tables_endpoint(request: Request, catalog_id: str, force_refresh: bool = False):
     """List tables in OneLake catalog."""
+    await _require_onelake(request, catalog_id)
     catalog = onelake.get_onelake_catalog(catalog_id)
 
     if not catalog:
@@ -2475,8 +2491,9 @@ async def list_onelake_tables_endpoint(catalog_id: str, force_refresh: bool = Fa
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.get("/api/catalogs/onelake/{catalog_id}/tables/{table_name}")
-async def get_onelake_table_metadata_endpoint(catalog_id: str, table_name: str):
+async def get_onelake_table_metadata_endpoint(request: Request, catalog_id: str, table_name: str):
     """Get metadata for a specific OneLake table."""
+    await _require_onelake(request, catalog_id)
     catalog = onelake.get_onelake_catalog(catalog_id)
 
     if not catalog:
@@ -2556,7 +2573,7 @@ async def unmount_onelake_catalog_endpoint(catalog_id: str, request: Request):
     }
 
 @app.post("/api/catalogs/onelake/{catalog_id}/test")
-async def test_onelake_connection_endpoint(catalog_id: str):
+async def test_onelake_connection_endpoint(catalog_id: str, current_user: Dict[str, Any] = Depends(require_role(["admin"]))):
     """Test OneLake catalog connection."""
     catalog = onelake.get_onelake_catalog(catalog_id)
 
@@ -2615,8 +2632,14 @@ async def list_sql_warehouses():
         "container_control": {"available": control_ok, "configured": container_control.configured(), "mode": container_control.suspend_mode()}
     }
 
+def _check_endpoint_change(user: Dict[str, Any], current: Optional[str], new: Optional[str]) -> None:
+    """Queries of everybody, and the compute token, are sent to a warehouse's endpoint: only an admin chooses it."""
+    if (new or "").strip() != (current or "").strip() and user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Only an administrator can set or change the compute endpoint of a warehouse.")
+
+
 @app.post("/api/sql-warehouses")
-async def create_sql_warehouse_endpoint(payload: Dict[str, Any]):
+async def create_sql_warehouse_endpoint(payload: Dict[str, Any], current_user: Dict[str, Any] = Depends(require_role(["admin", "power_user"]))):
     name = payload.get("name")
     if not name or not name.strip():
         raise HTTPException(status_code=400, detail="Warehouse name is required")
@@ -2627,7 +2650,8 @@ async def create_sql_warehouse_endpoint(payload: Dict[str, Any]):
     is_def = payload.get("is_default", False)
     endpoint = payload.get("endpoint")
     ray_workers = payload.get("ray_workers", 1)
-    
+    _check_endpoint_change(current_user, "", endpoint)
+
     wh = create_sql_warehouse(
         name=name,
         cluster_size=cs,
@@ -2651,7 +2675,9 @@ async def get_sql_warehouse_endpoint(wh_id: str):
     return wh
 
 @app.put("/api/sql-warehouses/{wh_id}")
-async def update_sql_warehouse_endpoint(wh_id: str, payload: Dict[str, Any]):
+async def update_sql_warehouse_endpoint(wh_id: str, payload: Dict[str, Any], current_user: Dict[str, Any] = Depends(require_role(["admin", "power_user"]))):
+    if "endpoint" in payload:
+        _check_endpoint_change(current_user, (get_sql_warehouse(wh_id) or {}).get("endpoint"), payload["endpoint"])
     try:
         wh = update_sql_warehouse(wh_id, payload)
     except ValueError as exc:
@@ -2689,7 +2715,7 @@ async def stop_sql_warehouse_endpoint(wh_id: str, current_user: Dict[str, Any] =
     return {"success": True, "warehouse": wh, "container": res.get("container", False)}
 
 @app.delete("/api/sql-warehouses/{wh_id}")
-async def delete_sql_warehouse_endpoint(wh_id: str):
+async def delete_sql_warehouse_endpoint(wh_id: str, current_user: Dict[str, Any] = Depends(require_role(["admin", "power_user"]))):
     if RAY_INSTALLED:
         try:
             ray_manager.scale_warehouse(wh_id, 0)
@@ -2708,7 +2734,7 @@ async def get_ray_cluster_status():
     return ray_manager.get_status()
 
 @app.post("/api/compute/ray/start")
-async def start_ray_cluster_endpoint(payload: Optional[Dict[str, Any]] = None):
+async def start_ray_cluster_endpoint(payload: Optional[Dict[str, Any]] = None, current_user: Dict[str, Any] = Depends(require_role(["admin", "power_user"]))):
     """Initializes or connects to Ray cluster."""
     num_cpus = payload.get("num_cpus") if payload else None
     success = ray_manager.initialize_ray(num_cpus=num_cpus)
@@ -2716,7 +2742,7 @@ async def start_ray_cluster_endpoint(payload: Optional[Dict[str, Any]] = None):
     return {"success": success, "status": status}
 
 @app.post("/api/compute/ray/stop")
-async def stop_ray_cluster_endpoint():
+async def stop_ray_cluster_endpoint(current_user: Dict[str, Any] = Depends(require_role(["admin", "power_user"]))):
     """Stops all warehouse worker actors and shuts down the Ray cluster."""
     if not RAY_INSTALLED:
         return {"success": False, "error": "Ray library not installed"}
@@ -2731,7 +2757,7 @@ async def stop_ray_cluster_endpoint():
         return {"success": False, "error": str(e)}
 
 @app.post("/api/compute/warehouses/{wh_id}/scale")
-async def scale_warehouse_endpoint(wh_id: str, payload: Dict[str, Any]):
+async def scale_warehouse_endpoint(wh_id: str, payload: Dict[str, Any], current_user: Dict[str, Any] = Depends(require_role(["admin", "power_user"]))):
     """Dynamically scales the Ray DuckDBWorkerActor pool for a warehouse on the fly."""
     target_workers = payload.get("target_workers")
     if target_workers is None:
@@ -2760,11 +2786,11 @@ async def scale_warehouse_endpoint(wh_id: str, payload: Dict[str, Any]):
     return res
 
 @app.post("/api/compute/warehouses/{wh_id}/distributed-query")
-async def execute_distributed_delta_query(wh_id: str, payload: Dict[str, Any], request: Request):
-    """Executes a distributed Map-Reduce query across Delta Lake Parquet partitions using Ray tasks."""
-    scan_user = await resolve_principal(request)
+async def execute_distributed_delta_query(wh_id: str, payload: Dict[str, Any], current_user: Dict[str, Any] = Depends(require_role(["admin"]))):
+    """Executes a distributed Map-Reduce query across Delta Lake Parquet partitions using Ray tasks. Admins only: it reads a table's
+    files with free SQL fragments, past the catalog rules and governance."""
     try:
-        gov_gateway.deny_if_subject(scan_user, "Distributed Delta scans")
+        gov_gateway.deny_if_subject(current_user, "Distributed Delta scans")
     except GovernanceBlocked as exc:
         raise HTTPException(status_code=403, detail=str(exc))
     table_path = payload.get("table_path")
@@ -2776,10 +2802,9 @@ async def execute_distributed_delta_query(wh_id: str, payload: Dict[str, Any], r
 
     if not os.path.isabs(table_path):
         table_path = os.path.join(WAREHOUSE_DIR, table_path)
-    if scan_user.get("role") != "admin":
-        from web.governance.enforce import resolve_path
-        if resolve_path(table_path, "warehouse").kind != "table":
-            raise HTTPException(status_code=403, detail="Only warehouse tables can be scanned.")
+    from web.governance.enforce import resolve_path
+    if resolve_path(table_path, "warehouse").kind != "table":
+        raise HTTPException(status_code=403, detail="Only warehouse tables can be scanned.")
 
     res = ray_manager.execute_distributed_delta_scan(
         warehouse_id=wh_id,
@@ -2971,6 +2996,56 @@ async def _execute_grant_statement(payload, query: str, stmt: Dict[str, Any], us
             "warehouse_id": wh_id, "executed_by": "Studio (access management)"}
 
 
+def _purge_dropped_table(catalog: str, schema: str, table: str, path: str, actor: str) -> None:
+    """What is left of a dropped table: its folder, its grants (a new table of the same name must not inherit access) and its tags."""
+    ref = f"{catalog}.{schema}.{table}"
+    try:
+        if os.path.exists(path):
+            shutil.rmtree(path)
+            logger.info(f"Purged dropped table directory: {path}")
+    except Exception as e:
+        logger.warning(f"Error removing dropped table directory {path}: {e}")
+    try:
+        from web import groups as _groups
+        _groups.delete_grants_prefix(("table",), ref.lower())
+    except Exception as e_grants:
+        logger.warning(f"Could not remove table grants of {ref}: {e_grants}")
+    try:
+        from web.governance import tags as gov_tags
+        removed = gov_tags.drop_object(catalog, schema, table, actor=actor)
+        if removed:
+            logger.info(f"Removed {removed} governance tag(s) of dropped table {ref}")
+    except Exception as e_tags:
+        logger.warning(f"Could not clean governance tags of {ref}: {e_tags}")
+
+
+def _purge_tables_dropped_by(sql: str, default_catalog: str, user: Dict[str, Any]) -> None:
+    """After a SQL DROP TABLE: duckrun only marks the Delta table as deleted. A folder is removed only when it carries that mark, and
+    only through a plain path (no links)."""
+    import sqlglot
+    from sqlglot import exp
+    from deltalake import DeltaTable
+    from web.permissions import get_all_catalog_ids
+    try:
+        stmts = [x for x in sqlglot.parse(sql, read="duckdb") if isinstance(x, exp.Drop) and (x.args.get("kind") or "").upper() == "TABLE"]
+        for t in (t for stmt in stmts for t in stmt.find_all(exp.Table)):
+            cat, schema = t.catalog.lower(), t.db
+            if not cat and schema.lower() in get_all_catalog_ids():
+                cat, schema = schema.lower(), ""
+            cat, schema = cat or default_catalog, schema or "dbo"
+            _check_table_names(schema, t.name)
+            root = WAREHOUSE_DIR if cat == "warehouse" else (get_catalog(cat) or {}).get("path")
+            if not root or not can_user_access_catalog(user, cat, action="WRITE"):
+                continue
+            path = os.path.join(root, schema, t.name)
+            if not os.path.isdir(os.path.join(path, "_delta_log")) or not _plain_local_path(root, path):
+                continue
+            if any(f.name == "__duckrun_deleted__" for f in DeltaTable(path).schema().fields):
+                _purge_dropped_table(cat, schema, t.name, path, user.get("username", "system"))
+    except Exception as exc:
+        logger.warning(f"Could not clean up after DROP TABLE: {exc}")
+
+
 @app.delete("/api/table/{schema_name}/{table_name}")
 async def drop_table_api(schema_name: str, table_name: str, request: Request, catalog: Optional[str] = "warehouse"):
     schema_clean = sanitize_identifier(schema_name)
@@ -2997,26 +3072,7 @@ async def drop_table_api(schema_name: str, table_name: str, request: Request, ca
     except Exception as e:
         logger.warning(f"Error executing DROP TABLE {table_ref}: {e}")
 
-    try:
-        if os.path.exists(dt_path):
-            shutil.rmtree(dt_path)
-            logger.info(f"Purged dropped table directory: {dt_path}")
-    except Exception as e:
-        logger.warning(f"Error removing dropped table directory {dt_path}: {e}")
-
-    try:
-        from web import groups as _groups
-        _groups.delete_grants_prefix(("table",), f"{target_catalog}.{schema_clean}.{table_clean}".lower())   # a new table of the same name must not inherit access
-    except Exception as e_grants:
-        logger.warning(f"Could not remove table grants of {table_ref}: {e_grants}")
-
-    try:
-        from web.governance import tags as gov_tags
-        removed = gov_tags.drop_object(target_catalog, schema_clean, table_clean, actor=drop_user.get("username", "system"))
-        if removed:
-            logger.info(f"Removed {removed} governance tag(s) of dropped table {table_ref}")
-    except Exception as e_tags:
-        logger.warning(f"Could not clean governance tags of {table_ref}: {e_tags}")
+    _purge_dropped_table(target_catalog, schema_clean, table_clean, dt_path, drop_user.get("username", "system"))
 
     return {
         "success": True,
@@ -3407,9 +3463,10 @@ async def execute_sql(payload: QueryRequest, request: Request):
     if grant_stmt:                       # GRANT / REVOKE / SHOW GRANTS: access management, not data (see web/sql_grants.py)
         return await _execute_grant_statement(payload, query, grant_stmt, current_user)
 
-    # Enforce zero-trust catalog permissions
+    # Enforce zero-trust catalog permissions. The chosen catalog is where a compute node resolves unqualified names.
+    payload.catalog = default_catalog_for(current_user, payload.catalog)
     try:
-        enforce_sql_permissions(query, current_user, action="READ")
+        enforce_sql_permissions(query, current_user, action="READ", default_catalog=payload.catalog)
     except HTTPException as e_perm:
         return {
             "success": False,
@@ -3438,6 +3495,10 @@ async def execute_sql(payload: QueryRequest, request: Request):
                 "warehouse_id": wh["id"] if wh else "wh_starter"}
     run_sql = gov.sql
     masked_info = gov_gateway.masked_columns_payload(gov)
+    from web import sql_kind
+    problem = sql_kind.batch_problem(run_sql)
+    if problem:
+        return {"success": False, "error": problem, "elapsed_ms": 0, "warehouse_id": wh["id"] if wh else "wh_starter"}
 
     execution_id = payload.execution_id or f"exec_{int(time.time()*1000)}_{uuid.uuid4().hex[:8]}"
     active_entry = {
@@ -3504,7 +3565,7 @@ async def execute_sql(payload: QueryRequest, request: Request):
                     logger.warning(f"Remote compute node dispatch failed for {wh.get('endpoint')}: {e_rem}")
 
             # 2. Attempt Ray Actor Pool Dispatch (if Ray is active or warehouse has ray_workers configured)
-            if wh and RAY_INSTALLED and (wh.get("id") in ray_manager.actor_pools or wh.get("ray_workers", 0) > 0):
+            if wh and RAY_INSTALLED and not sql_kind.needs_duckrun(run_sql) and (wh.get("id") in ray_manager.actor_pools or wh.get("ray_workers", 0) > 0):
                 try:
                     ray_res = ray_manager.execute_query(wh["id"], run_sql)
                     if ray_res and ray_res.get("success"):
@@ -3526,14 +3587,15 @@ async def execute_sql(payload: QueryRequest, request: Request):
                     logger.warning(f"Ray actor pool dispatch failed for {wh.get('id')}: {e_ray}")
 
             # 3. Local In-Process DuckDB Execution (with dedicated cursor isolation & interrupt support)
-            is_delta_special = (
-                any(k in run_sql.lower() for k in ["describe detail", "describe history", "restore table", "vacuum"])
-                or any(run_sql.strip().lower().startswith(p) for p in ["insert ", "update ", "delete ", "merge "])
-            )
+            is_delta_special = sql_kind.needs_duckrun(run_sql)
             if not is_delta_special:
                 cur = conn.con.cursor()
                 active_entry["cursor"] = cur
                 try:
+                    try:                              # where unqualified and two-part names resolve, as on a compute node
+                        cur.sql(f'USE "{payload.catalog or "warehouse"}"')
+                    except Exception:
+                        pass
                     res = cur.sql(run_sql)
                     if res is not None and hasattr(res, "df"):
                         df = res.df()
@@ -3572,6 +3634,13 @@ async def execute_sql(payload: QueryRequest, request: Request):
 
         res_kind, res_data = await asyncio.to_thread(_execute_sync)
         elapsed_ms = round((time.perf_counter() - start_time) * 1000, 2)
+
+        if sql_kind.table_ddl(run_sql) and (res_kind in ("select", "mutation") or res_data.get("success")):
+            try:
+                conn.refresh()                        # the table may have been made (or dropped) by a compute node
+            except Exception:
+                pass
+            await asyncio.to_thread(_purge_tables_dropped_by, run_sql, payload.catalog or "warehouse", current_user)
 
         # An exempt user who materialises raw tagged columns into a new table must not create an untagged raw copy.
         if gov.exempt_reads and (res_kind in ("select", "mutation") or (res_kind == "remote" and res_data.get("success"))):
@@ -3829,8 +3898,11 @@ async def cancel_query(execution_id: str, request: Request):
 async def get_active_queries(request: Request):
     """Lists currently executing SQL queries across the instance."""
     now = time.time()
+    user = await resolve_principal(request)
     results = []
     for eid, info in list(ACTIVE_QUERIES.items()):
+        if not _sees_all_history(user) and info.get("user") != user.get("username"):
+            continue                                             # the same rule as the query history
         results.append({
             "execution_id": eid,
             "query": info.get("query", "")[:120],
@@ -3945,8 +4017,9 @@ async def profile_sql(payload: QueryRequest, request: Request):
     current_user = await resolve_principal(request)
 
     # Enforce zero-trust catalog permissions
+    payload.catalog = default_catalog_for(current_user, payload.catalog)
     try:
-        enforce_sql_permissions(query, current_user, action="READ")
+        enforce_sql_permissions(query, current_user, action="READ", default_catalog=payload.catalog)
     except HTTPException as e_perm:
         return {
             "success": False,
@@ -4033,13 +4106,15 @@ class CopilotGenerateRequest(BaseModel):
     model: Optional[str] = None
 
 @app.get("/api/sql/autocomplete-metadata")
-async def get_autocomplete_metadata_api():
-    from web.copilot import get_autocomplete_metadata
+async def get_autocomplete_metadata_api(request: Request):
+    from web.copilot import autocomplete_for
+    user = await resolve_principal(request)
     conn = get_duckrun_conn()
-    return get_autocomplete_metadata(conn)
+    return autocomplete_for(user, conn)
 
 @app.post("/api/sql/copilot/generate")
-async def generate_copilot_sql_api(payload: CopilotGenerateRequest):
+async def generate_copilot_sql_api(payload: CopilotGenerateRequest, request: Request):
+    user = await resolve_principal(request)
     prompt = payload.prompt.strip()
     if not prompt:
         return {"success": False, "error": "Prompt cannot be empty"}
@@ -4054,6 +4129,7 @@ async def generate_copilot_sql_api(payload: CopilotGenerateRequest):
         provider=payload.provider,
         model=payload.model,
         conn=None,
+        user=user,
     )
 
 @app.get("/api/sql/copilot/providers")
@@ -4870,6 +4946,50 @@ async def list_dashboards(request: Request):
         ]
     }
 
+def _dashboard_level(dashboard_id: str, user: Dict[str, Any], level: str, quiet: bool = False):
+    """The dashboard, if it exists and the user has `level` on it; otherwise 404 / 403 (quiet: None)."""
+    from web import dashboard_apps as da
+    found = next((d for d in load_dashboards_store() if d["id"] == dashboard_id), None)
+    try:
+        if not found:
+            raise HTTPException(status_code=404, detail="Dashboard not found")
+        da.require_level(dashboard_id, user, level)
+        return found
+    except HTTPException:
+        if quiet:
+            return None
+        raise
+
+
+def _widget_dashboard(widget_id: str, user: Dict[str, Any], level: str, quiet: bool = False):
+    """The same for the dashboard a widget is on."""
+    found = next((d["id"] for d in load_dashboards_store() if any(w.get("id") == widget_id for w in d.get("widgets", []))), "")
+    return _dashboard_level(found, user, level, quiet)
+
+
+def _own_schedule(schedule_id: str, user: Dict[str, Any]) -> Dict[str, Any]:
+    """A scheduled export runs with its creator's rights, so only they and admins see or change it."""
+    from web.scheduled_exports import get_schedule as _get
+    found = _get(schedule_id)
+    if not found or (user.get("role") != "admin" and found.get("created_by") != user.get("username")):
+        raise HTTPException(status_code=404, detail="Schedule not found")
+    return found
+
+
+@app.get("/api/dashboards/shares")
+async def list_shares(dashboard_id: Optional[str] = None, current_user: dict = Depends(get_current_user)):
+    """List all dashboard shares."""
+    from web.dashboards import list_dashboard_shares
+    shares = [x for x in list_dashboard_shares(dashboard_id) if _dashboard_level(x["dashboard_id"], current_user, "editor", quiet=True)]
+    return {"success": True, "shares": shares}
+
+@app.get("/api/dashboards/templates")
+async def list_dashboard_templates(current_user: dict = Depends(get_current_user)):
+    """List all available dashboard templates."""
+    from web.dashboard_templates import get_all_templates
+    templates = get_all_templates()
+    return {"success": True, "templates": templates}
+
 @app.get("/api/dashboards/{dashboard_id}")
 async def get_dashboard(dashboard_id: str, request: Request, params: Optional[str] = None, preview_audience: Optional[str] = None):
     from web import dashboard_apps as da, portal_apps
@@ -5164,7 +5284,7 @@ async def export_widget(dashboard_id: str, widget_id: str, request: Request, for
         raise HTTPException(status_code=400, detail=f"Unsupported format: {format}. Use csv, parquet, json or xlsx")
 
 @app.post("/api/dashboards/cache/clear")
-async def clear_dashboard_cache(current_user: dict = Depends(get_current_user)):
+async def clear_dashboard_cache(current_user: dict = Depends(require_role(["admin", "power_user"]))):
     """Clear all cached dashboard query results."""
     from web.dashboards import clear_query_cache, QUERY_CACHE
     cache_size = len(QUERY_CACHE)
@@ -5184,13 +5304,8 @@ async def get_cache_stats(current_user: dict = Depends(get_current_user)):
 @app.post("/api/dashboards/{dashboard_id}/share")
 async def create_share_link(dashboard_id: str, expires_in_days: int = 30, current_user: dict = Depends(get_current_user)):
     """Create a shareable link for a dashboard."""
-    from web.dashboards import create_dashboard_share, load_dashboards_store
-
-    # Verify dashboard exists
-    dashboards = load_dashboards_store()
-    dashboard = next((d for d in dashboards if d["id"] == dashboard_id), None)
-    if not dashboard:
-        raise HTTPException(status_code=404, detail="Dashboard not found")
+    from web.dashboards import create_dashboard_share
+    _dashboard_level(dashboard_id, current_user, "editor")
 
     share_token = create_dashboard_share(dashboard_id, current_user["username"], expires_in_days)
 
@@ -5201,17 +5316,13 @@ async def create_share_link(dashboard_id: str, expires_in_days: int = 30, curren
         "expires_in_days": expires_in_days
     }
 
-@app.get("/api/dashboards/shares")
-async def list_shares(dashboard_id: Optional[str] = None, current_user: dict = Depends(get_current_user)):
-    """List all dashboard shares."""
-    from web.dashboards import list_dashboard_shares
-    shares = list_dashboard_shares(dashboard_id)
-    return {"success": True, "shares": shares}
-
 @app.delete("/api/dashboards/share/{share_token}")
 async def revoke_share(share_token: str, current_user: dict = Depends(get_current_user)):
     """Revoke a dashboard share."""
-    from web.dashboards import revoke_dashboard_share
+    from web.dashboards import list_dashboard_shares, revoke_dashboard_share
+    share = next((x for x in list_dashboard_shares() if x["token"] == share_token), None)
+    if not share or (share.get("created_by") != current_user["username"] and not _dashboard_level(share["dashboard_id"], current_user, "editor", quiet=True)):
+        raise HTTPException(status_code=404, detail="Share token not found")
     success = revoke_dashboard_share(share_token)
     if not success:
         raise HTTPException(status_code=404, detail="Share token not found")
@@ -5228,14 +5339,7 @@ async def view_shared_dashboard(share_token: str, request: Request):
 
     # Return the main index page with share token in URL
     # The frontend will detect the share token and load the dashboard. Rendered (not read raw), so the scripts carry the CSP nonce.
-    return templates.TemplateResponse(request=request, name="index.html", context={"warehouse_dir": WAREHOUSE_DIR, "csp_nonce": _csp_nonce(request)})
-
-@app.get("/api/dashboards/templates")
-async def list_dashboard_templates(current_user: dict = Depends(get_current_user)):
-    """List all available dashboard templates."""
-    from web.dashboard_templates import get_all_templates
-    templates = get_all_templates()
-    return {"success": True, "templates": templates}
+    return templates.TemplateResponse(request=request, name="index.html", context={"warehouse_dir": WAREHOUSE_DIR, "csp_nonce": _csp_nonce(request), "brand": _page_brand()})
 
 @app.get("/api/dashboards/templates/{template_id}")
 async def get_dashboard_template(template_id: str, current_user: dict = Depends(get_current_user)):
@@ -5264,6 +5368,8 @@ async def create_dashboard_from_template(
     dashboards = load_dashboards_store()
     dashboards.append(dashboard)
     save_dashboards_store(dashboards)
+    from web.dashboard_permissions import initialize_dashboard_permissions
+    initialize_dashboard_permissions(dashboard["id"], current_user["username"])
 
     return {
         "success": True,
@@ -5278,13 +5384,8 @@ async def create_dashboard_version(
     current_user: dict = Depends(get_current_user)
 ):
     """Create a version snapshot of a dashboard."""
-    from web.dashboards import load_dashboards_store
     from web.dashboard_versions import create_version
-
-    dashboards = load_dashboards_store()
-    dashboard = next((d for d in dashboards if d["id"] == dashboard_id), None)
-    if not dashboard:
-        raise HTTPException(status_code=404, detail="Dashboard not found")
+    dashboard = _dashboard_level(dashboard_id, current_user, "editor")
 
     version_id = create_version(dashboard_id, dashboard, current_user["username"], comment)
     return {"success": True, "version_id": version_id}
@@ -5293,6 +5394,7 @@ async def create_dashboard_version(
 async def list_dashboard_versions(dashboard_id: str, current_user: dict = Depends(get_current_user)):
     """List all versions of a dashboard."""
     from web.dashboard_versions import list_versions
+    _dashboard_level(dashboard_id, current_user, "viewer")
     versions = list_versions(dashboard_id)
     return {"success": True, "versions": versions}
 
@@ -5306,9 +5408,18 @@ async def restore_dashboard_version(
     from web.dashboard_versions import restore_version
     from web.dashboards import load_dashboards_store, save_dashboards_store
 
+    current = _dashboard_level(dashboard_id, current_user, "editor")
     dashboard_config = restore_version(dashboard_id, version_id)
     if not dashboard_config:
         raise HTTPException(status_code=404, detail="Version not found")
+    # Releases to supplier audiences are decided on their own, never brought back (or undone) by an old version; a released app's
+    # restored content is checked like any other save.
+    from web import dashboard_apps as da
+    dashboard_config = {k: v for k, v in dashboard_config.items() if k != "portal"}
+    dashboard_config["id"] = dashboard_id
+    if "portal" in current:
+        dashboard_config["portal"] = current["portal"]
+    da._portal_rule(dashboard_config)
 
     dashboards = load_dashboards_store()
     for i, d in enumerate(dashboards):
@@ -5360,6 +5471,7 @@ async def create_folder(name: str, parent_id: str = "folder_root", icon: str = "
 async def move_dashboard(dashboard_id: str, folder_id: str, current_user: dict = Depends(get_current_user)):
     """Move dashboard to a folder."""
     from web.dashboard_folders import move_dashboard_to_folder
+    _dashboard_level(dashboard_id, current_user, "editor")
     success = move_dashboard_to_folder(dashboard_id, folder_id)
     if not success:
         raise HTTPException(status_code=404, detail="Folder not found")
@@ -5369,6 +5481,7 @@ async def move_dashboard(dashboard_id: str, folder_id: str, current_user: dict =
 async def list_widget_comments(widget_id: str, current_user: dict = Depends(get_current_user)):
     """List comments on a widget."""
     from web.widget_comments import list_comments
+    _widget_dashboard(widget_id, current_user, "viewer")
     comments = list_comments(widget_id)
     return {"success": True, "comments": comments}
 
@@ -5376,13 +5489,17 @@ async def list_widget_comments(widget_id: str, current_user: dict = Depends(get_
 async def add_widget_comment(widget_id: str, text: str, current_user: dict = Depends(get_current_user)):
     """Add a comment to a widget."""
     from web.widget_comments import add_comment
+    _widget_dashboard(widget_id, current_user, "viewer")
     comment_id = add_comment(widget_id, text, current_user["username"])
     return {"success": True, "comment_id": comment_id}
 
 @app.put("/api/widgets/{widget_id}/comments/{comment_id}")
 async def update_widget_comment(widget_id: str, comment_id: str, text: str, current_user: dict = Depends(get_current_user)):
     """Update a comment."""
-    from web.widget_comments import update_comment
+    from web.widget_comments import may_change, update_comment
+    _widget_dashboard(widget_id, current_user, "viewer")
+    if not may_change(widget_id, comment_id, current_user["username"]):
+        raise HTTPException(status_code=404, detail="Comment not found")
     success = update_comment(widget_id, comment_id, text, current_user["username"])
     if not success:
         raise HTTPException(status_code=404, detail="Comment not found")
@@ -5391,7 +5508,10 @@ async def update_widget_comment(widget_id: str, comment_id: str, text: str, curr
 @app.delete("/api/widgets/{widget_id}/comments/{comment_id}")
 async def delete_widget_comment(widget_id: str, comment_id: str, current_user: dict = Depends(get_current_user)):
     """Delete a comment."""
-    from web.widget_comments import delete_comment
+    from web.widget_comments import delete_comment, may_change
+    _widget_dashboard(widget_id, current_user, "viewer")
+    if not may_change(widget_id, comment_id, current_user["username"]) and not _widget_dashboard(widget_id, current_user, "editor", quiet=True):
+        raise HTTPException(status_code=404, detail="Comment not found")
     success = delete_comment(widget_id, comment_id)
     if not success:
         raise HTTPException(status_code=404, detail="Comment not found")
@@ -5549,13 +5669,14 @@ async def get_permissions_summary(current_user: dict = Depends(require_role("adm
 async def list_schedules(dashboard_id: Optional[str] = None, current_user: dict = Depends(get_current_user)):
     """List all scheduled exports."""
     from web.scheduled_exports import list_schedules as list_schedules_func
-    schedules = list_schedules_func(dashboard_id)
+    schedules = [x for x in list_schedules_func(dashboard_id) if current_user["role"] == "admin" or x.get("created_by") == current_user["username"]]
     return {"success": True, "schedules": schedules}
 
 @app.get("/api/schedules/{schedule_id}")
 async def get_schedule(schedule_id: str, current_user: dict = Depends(get_current_user)):
     """Get a specific scheduled export."""
     from web.scheduled_exports import get_schedule as get_schedule_func
+    _own_schedule(schedule_id, current_user)
     schedule = get_schedule_func(schedule_id)
     if not schedule:
         raise HTTPException(status_code=404, detail="Schedule not found")
@@ -5582,6 +5703,7 @@ async def create_schedule(
 ):
     """Create a new scheduled export."""
     from web.scheduled_exports import create_schedule as create_schedule_func
+    _dashboard_level(dashboard_id, current_user, "viewer")
     schedule_id = create_schedule_func(
         dashboard_id=dashboard_id,
         name=name,
@@ -5623,6 +5745,7 @@ async def update_schedule(
 ):
     """Update a scheduled export."""
     from web.scheduled_exports import update_schedule as update_schedule_func
+    _own_schedule(schedule_id, current_user)
     success = update_schedule_func(
         schedule_id=schedule_id,
         name=name,
@@ -5648,6 +5771,7 @@ async def update_schedule(
 async def delete_schedule(schedule_id: str, current_user: dict = Depends(get_current_user)):
     """Delete a scheduled export."""
     from web.scheduled_exports import delete_schedule as delete_schedule_func
+    _own_schedule(schedule_id, current_user)
     success = delete_schedule_func(schedule_id)
     if not success:
         raise HTTPException(status_code=404, detail="Schedule not found")
@@ -5657,6 +5781,7 @@ async def delete_schedule(schedule_id: str, current_user: dict = Depends(get_cur
 async def trigger_schedule(schedule_id: str, current_user: dict = Depends(get_current_user)):
     """Manually trigger a scheduled export."""
     from web.scheduled_exports import trigger_schedule_now
+    _own_schedule(schedule_id, current_user)
     success = trigger_schedule_now(schedule_id)
     if not success:
         raise HTTPException(status_code=404, detail="Schedule not found")
@@ -5666,6 +5791,7 @@ async def trigger_schedule(schedule_id: str, current_user: dict = Depends(get_cu
 async def get_schedule_history(schedule_id: str, limit: int = 10, current_user: dict = Depends(get_current_user)):
     """Get export history for a schedule."""
     from web.scheduled_exports import get_export_history
+    _own_schedule(schedule_id, current_user)
     history = get_export_history(schedule_id, limit)
     return {"success": True, "history": history}
 
@@ -5678,28 +5804,21 @@ async def get_email_config(current_user: dict = Depends(require_role("admin"))):
     config = get_email_config()
     return {"success": True, "config": config}
 
+class EmailConfigPayload(BaseModel):
+    smtp_server: Optional[str] = None
+    smtp_port: Optional[int] = Field(default=None, ge=1, le=65535)
+    use_tls: Optional[bool] = None
+    sender_email: Optional[str] = None
+    sender_password: Optional[str] = None
+    sender_name: Optional[str] = None
+    enabled: Optional[bool] = None
+
+
 @app.post("/api/email/config")
-async def update_email_config(
-    smtp_server: Optional[str] = None,
-    smtp_port: Optional[int] = None,
-    use_tls: Optional[bool] = None,
-    sender_email: Optional[str] = None,
-    sender_password: Optional[str] = None,
-    sender_name: Optional[str] = None,
-    enabled: Optional[bool] = None,
-    current_user: dict = Depends(require_role("admin"))
-):
-    """Update email configuration (admin only)."""
+async def update_email_config(payload: EmailConfigPayload, current_user: dict = Depends(require_role("admin"))):
+    """Update email configuration (admin only). An empty or masked password keeps the stored one."""
     from web.email_reports import update_email_config
-    success = update_email_config(
-        smtp_server=smtp_server,
-        smtp_port=smtp_port,
-        use_tls=use_tls,
-        sender_email=sender_email,
-        sender_password=sender_password,
-        sender_name=sender_name,
-        enabled=enabled
-    )
+    success = update_email_config(**payload.dict())
     return {"success": success, "message": "Email configuration updated"}
 
 @app.post("/api/email/test")
@@ -5716,7 +5835,7 @@ async def send_email_report(
     body: str,
     cc: Optional[List[str]] = None,
     bcc: Optional[List[str]] = None,
-    current_user: dict = Depends(get_current_user)
+    current_user: dict = Depends(require_role(["admin", "power_user"]))
 ):
     """Send an email."""
     from web.email_reports import send_email
@@ -5737,10 +5856,11 @@ async def email_dashboard_report(
     attachment_format: str = "csv",
     custom_message: Optional[str] = None,
     cc: Optional[List[str]] = None,
-    current_user: dict = Depends(get_current_user)
+    current_user: dict = Depends(require_role(["admin", "power_user"]))
 ):
     """Email a dashboard report."""
     from web.email_reports import send_dashboard_report
+    _dashboard_level(dashboard_id, current_user, "viewer")
     from web.dashboards import load_dashboards_store
 
     # Get dashboard name
@@ -5766,7 +5886,7 @@ async def email_dashboard_report(
     return result
 
 @app.get("/api/email/history")
-async def get_email_history(limit: int = 50, current_user: dict = Depends(get_current_user)):
+async def get_email_history(limit: int = 50, current_user: dict = Depends(require_role(["admin", "power_user"]))):
     """Get email send history."""
     from web.email_reports import get_email_history
     history = get_email_history(limit)
@@ -5891,7 +6011,7 @@ async def test_slack_webhook_endpoint(webhook_id: str, current_user: dict = Depe
 
 
 @app.post("/api/slack/notify")
-async def send_slack_notification(request: Request, current_user: dict = Depends(get_current_user)):
+async def send_slack_notification(request: Request, current_user: dict = Depends(require_role(["admin", "power_user"]))):
     """Send a notification to Slack."""
     from web.slack_integration import send_notification
     data = await request.json()
@@ -5909,7 +6029,7 @@ async def send_slack_notification(request: Request, current_user: dict = Depends
 
 
 @app.post("/api/slack/alert")
-async def send_slack_alert(request: Request, current_user: dict = Depends(get_current_user)):
+async def send_slack_alert(request: Request, current_user: dict = Depends(require_role(["admin", "power_user"]))):
     """Send an alert to Slack."""
     from web.slack_integration import send_alert
     data = await request.json()
@@ -6058,7 +6178,7 @@ async def test_webhook_endpoint(webhook_id: str, current_user: dict = Depends(re
 
 
 @app.post("/api/webhooks/{webhook_id}/send")
-async def send_webhook_notification(webhook_id: str, request: Request, current_user: dict = Depends(get_current_user)):
+async def send_webhook_notification(webhook_id: str, request: Request, current_user: dict = Depends(require_role(["admin", "power_user"]))):
     """Send a webhook notification."""
     from web.webhook_alerts import send_webhook
     data = await request.json()
@@ -6076,7 +6196,7 @@ async def send_webhook_notification(webhook_id: str, request: Request, current_u
 
 
 @app.get("/api/webhooks/history")
-async def get_webhook_history(limit: int = 100, current_user: dict = Depends(get_current_user)):
+async def get_webhook_history(limit: int = 100, current_user: dict = Depends(require_role(["admin", "power_user"]))):
     """Get webhook execution history."""
     from web.webhook_alerts import load_history
     history = load_history(limit)
@@ -6112,10 +6232,7 @@ async def update_brand_config(request: Request, current_user: dict = Depends(req
     # Update allowed fields
     allowed_fields = [
         "company_name", "app_title", "footer_text", "show_footer",
-        "login_message", "enable_custom_theme", "custom_css",
-        "primary_color", "secondary_color", "accent_color",
-        "success_color", "warning_color", "error_color",
-        "sidebar_bg", "panel_bg", "border_color"
+        "login_message"
     ]
 
     for field in allowed_fields:
@@ -6302,6 +6419,7 @@ async def get_dashboard_embed_code(
 async def get_widget_watermark(widget_id: str, current_user: dict = Depends(get_current_user)):
     """Get watermark data for a widget."""
     from web.incremental_refresh import get_watermark
+    _widget_dashboard(widget_id, current_user, "viewer")
     watermark = get_watermark(widget_id)
     return {"success": True, "watermark": watermark}
 
@@ -6309,6 +6427,7 @@ async def get_widget_watermark(widget_id: str, current_user: dict = Depends(get_
 async def clear_widget_watermark(widget_id: str, current_user: dict = Depends(get_current_user)):
     """Clear watermark for a widget (force full refresh)."""
     from web.incremental_refresh import clear_watermark
+    _widget_dashboard(widget_id, current_user, "editor")
     success = clear_watermark(widget_id)
     return {"success": success, "message": "Watermark cleared" if success else "Watermark not found"}
 
@@ -7174,9 +7293,12 @@ async def get_dbt_model_endpoint(model_name: str):
     return detail
 
 @app.post("/api/dbt/run")
-async def run_dbt_endpoint(payload: DbtRunRequest, request: Request):
-    from web.dbt_service import run_dbt_cli
-    current_user = await resolve_principal(request)
+async def run_dbt_endpoint(payload: DbtRunRequest, current_user: Dict[str, Any] = Depends(require_role(["admin", "power_user"]))):
+    from web.dbt_service import check_dbt_arguments, run_dbt_cli
+    try:
+        check_dbt_arguments(payload.action, payload.select, payload.target)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     try:
         # dbt executes model SQL as the system and materialises raw results into an ungoverned database
         gov_gateway.deny_if_subject(current_user, "Running dbt")
@@ -7213,18 +7335,18 @@ async def get_dbt_run_endpoint(run_id: str, request: Request):
     return matched
 
 @app.get("/api/dbt/preview/{model_name}")
-async def preview_dbt_model_endpoint(model_name: str, request: Request, limit: int = 50):
+async def preview_dbt_model_endpoint(model_name: str, limit: int = 50, current_user: Dict[str, Any] = Depends(require_role(["admin", "power_user"]))):
     try:
-        gov_gateway.deny_if_subject(await resolve_principal(request), "dbt model preview")
+        gov_gateway.deny_if_subject(current_user, "dbt model preview")
     except GovernanceBlocked as exc:
         raise HTTPException(status_code=403, detail=str(exc))
     from web.dbt_service import preview_dbt_model_data
     return preview_dbt_model_data(model_name, limit=limit)
 
 @app.get("/api/dbt/cte-preview/{model_name}/{cte_name}")
-async def preview_dbt_cte_endpoint(model_name: str, cte_name: str, request: Request, limit: int = 50):
+async def preview_dbt_cte_endpoint(model_name: str, cte_name: str, limit: int = 50, current_user: Dict[str, Any] = Depends(require_role(["admin", "power_user"]))):
     try:
-        gov_gateway.deny_if_subject(await resolve_principal(request), "dbt CTE preview")
+        gov_gateway.deny_if_subject(current_user, "dbt CTE preview")
     except GovernanceBlocked as exc:
         raise HTTPException(status_code=403, detail=str(exc))
     from web.dbt_service import preview_cte_step
@@ -7245,7 +7367,7 @@ class DbtDeleteTestRequest(BaseModel):
     test_name: Optional[str] = None
 
 @app.post("/api/dbt/tests")
-async def add_dbt_test_endpoint(payload: DbtAddTestRequest):
+async def add_dbt_test_endpoint(payload: DbtAddTestRequest, current_user: Dict[str, Any] = Depends(require_role(["admin", "power_user"]))):
     from web.dbt_service import add_dbt_test
     try:
         res = add_dbt_test(
@@ -7262,7 +7384,7 @@ async def add_dbt_test_endpoint(payload: DbtAddTestRequest):
         raise HTTPException(status_code=400, detail=str(e))
 
 @app.delete("/api/dbt/tests")
-async def delete_dbt_test_endpoint(payload: DbtDeleteTestRequest):
+async def delete_dbt_test_endpoint(payload: DbtDeleteTestRequest, current_user: Dict[str, Any] = Depends(require_role(["admin", "power_user"]))):
     from web.dbt_service import delete_dbt_test
     try:
         res = delete_dbt_test(
@@ -7309,7 +7431,7 @@ async def list_available_delta_tables_endpoint():
     return {"tables": list_available_delta_tables()}
 
 @app.post("/api/dbt/sources")
-async def add_dbt_source_endpoint(payload: DbtSourceAddRequest):
+async def add_dbt_source_endpoint(payload: DbtSourceAddRequest, current_user: Dict[str, Any] = Depends(require_role(["admin", "power_user"]))):
     from web.dbt_service import add_dbt_source
     try:
         res = add_dbt_source(
@@ -7324,7 +7446,7 @@ async def add_dbt_source_endpoint(payload: DbtSourceAddRequest):
         raise HTTPException(status_code=400, detail=str(e))
 
 @app.put("/api/dbt/sources")
-async def update_dbt_source_endpoint(payload: DbtSourceUpdateRequest):
+async def update_dbt_source_endpoint(payload: DbtSourceUpdateRequest, current_user: Dict[str, Any] = Depends(require_role(["admin", "power_user"]))):
     from web.dbt_service import update_dbt_source
     try:
         res = update_dbt_source(
@@ -7339,7 +7461,7 @@ async def update_dbt_source_endpoint(payload: DbtSourceUpdateRequest):
         raise HTTPException(status_code=400, detail=str(e))
 
 @app.delete("/api/dbt/sources")
-async def delete_dbt_source_endpoint(payload: DbtSourceDeleteRequest):
+async def delete_dbt_source_endpoint(payload: DbtSourceDeleteRequest, current_user: Dict[str, Any] = Depends(require_role(["admin", "power_user"]))):
     from web.dbt_service import delete_dbt_source
     try:
         res = delete_dbt_source(
@@ -7352,16 +7474,16 @@ async def delete_dbt_source_endpoint(payload: DbtSourceDeleteRequest):
         raise HTTPException(status_code=400, detail=str(e))
 
 @app.get("/api/dbt/sources/{source_name}/{table_name}/preview")
-async def preview_dbt_source_endpoint(source_name: str, table_name: str, request: Request, limit: int = 50):
+async def preview_dbt_source_endpoint(source_name: str, table_name: str, limit: int = 50, current_user: Dict[str, Any] = Depends(require_role(["admin", "power_user"]))):
     try:
-        gov_gateway.deny_if_subject(await resolve_principal(request), "dbt source preview")
+        gov_gateway.deny_if_subject(current_user, "dbt source preview")
     except GovernanceBlocked as exc:
         raise HTTPException(status_code=403, detail=str(exc))
     from web.dbt_service import preview_dbt_source
     return preview_dbt_source(source_name=source_name, table_name=table_name, limit=limit)
 
 @app.post("/api/dbt/models")
-async def create_dbt_model_endpoint(payload: DbtModelCreateRequest):
+async def create_dbt_model_endpoint(payload: DbtModelCreateRequest, current_user: Dict[str, Any] = Depends(require_role(["admin", "power_user"]))):
     from web.dbt_service import create_dbt_model
     try:
         res = create_dbt_model(
@@ -7377,7 +7499,7 @@ async def create_dbt_model_endpoint(payload: DbtModelCreateRequest):
         raise HTTPException(status_code=400, detail=str(e))
 
 @app.put("/api/dbt/models/{model_name}")
-async def update_dbt_model_code_endpoint(model_name: str, payload: DbtModelUpdateRequest):
+async def update_dbt_model_code_endpoint(model_name: str, payload: DbtModelUpdateRequest, current_user: Dict[str, Any] = Depends(require_role(["admin", "power_user"]))):
     from web.dbt_service import update_dbt_model_code
     try:
         res = update_dbt_model_code(
@@ -7391,7 +7513,7 @@ async def update_dbt_model_code_endpoint(model_name: str, payload: DbtModelUpdat
         raise HTTPException(status_code=400, detail=str(e))
 
 @app.delete("/api/dbt/models/{model_name}")
-async def delete_dbt_model_endpoint(model_name: str):
+async def delete_dbt_model_endpoint(model_name: str, current_user: Dict[str, Any] = Depends(require_role(["admin", "power_user"]))):
     from web.dbt_service import delete_dbt_model
     try:
         res = delete_dbt_model(model_name=model_name)
@@ -7413,9 +7535,11 @@ class CreateChatPayload(BaseModel):
     title: Optional[str] = "New Exploration"
 
 @app.get("/api/genie/config")
-async def genie_config_endpoint():
+async def genie_config_endpoint(request: Request):
+    from web.permissions import table_reader
+    can_read = table_reader(await resolve_principal(request))
     config = await asyncio.to_thread(get_available_providers)   # probes Ollama / LM Studio over HTTP: off the event loop
-    schema_info = await asyncio.to_thread(extract_schema_context)  # its own read-only connection, never the shared one
+    schema_info = await asyncio.to_thread(extract_schema_context, None, can_read)  # its own read-only connection, never the shared one
     config["tables"] = [
         {
             "name": t["table_name"],
@@ -7500,6 +7624,7 @@ async def quick_ask_genie_endpoint(payload: GenieAskPayload, request: Request):
 
 @app.get("/api/search")
 async def search_endpoint(
+    request: Request,
     q: str = "",
     category: str = "ALL",
     limit: int = 25
@@ -7509,8 +7634,9 @@ async def search_endpoint(
     notebooks, queries, dashboards, workflows, and SQL warehouses.
     """
     from web.search import universal_search
+    user = await resolve_principal(request)
     try:
-        return universal_search(query=q, category=category, limit=min(max(limit, 1), 100))
+        return universal_search(query=q, category=category, limit=min(max(limit, 1), 100), user=user)
     except Exception as e:
         logger.error(f"Search failed: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -7579,12 +7705,18 @@ class WorkspaceRenamePayload(BaseModel):
     old_rel_path: str
     new_name: str
 
+def _may_move_item(path: str, user: Dict[str, Any]) -> bool:
+    """Whether the user may rename or delete the item: their own or a shared one, never a fixed folder (admins may)."""
+    from web.workspace import can_access_workspace_path, is_fixed_folder
+    return can_access_workspace_path(path, user, write=True) and (user.get("role") == "admin" or not is_fixed_folder(path))
+
+
 @app.put("/api/workspace/item/rename")
 async def rename_workspace_item_endpoint(payload: WorkspaceRenamePayload, request: Request):
     from web.workspace import rename_workspace_item, can_access_workspace_path
     from web.auth import get_current_user
     current_user = await resolve_principal(request)
-    if not can_access_workspace_path(payload.old_rel_path, current_user, write=True):
+    if not _may_move_item(payload.old_rel_path, current_user):
         raise HTTPException(status_code=403, detail="Access denied: Cannot rename another user's private workspace items.")
     try:
         return rename_workspace_item(payload.old_rel_path, payload.new_name)
@@ -7597,7 +7729,7 @@ async def delete_workspace_item_endpoint(path: str, request: Request):
     from web.workspace import delete_workspace_item, can_access_workspace_path
     from web.auth import get_current_user
     current_user = await resolve_principal(request)
-    if not can_access_workspace_path(path, current_user, write=True):
+    if not _may_move_item(path, current_user):
         raise HTTPException(status_code=403, detail="Access denied: Cannot delete another user's private workspace items.")
     try:
         return delete_workspace_item(path)
@@ -7606,16 +7738,21 @@ async def delete_workspace_item_endpoint(path: str, request: Request):
         raise HTTPException(status_code=400, detail=str(e))
 
 @app.post("/api/workspace/upload")
-async def upload_workspace_file_endpoint(file: UploadFile = File(...), target_dir: str = Form("")):
-    from web.workspace import get_safe_path, NOTEBOOKS_DIR
+async def upload_workspace_file_endpoint(request: Request, file: UploadFile = File(...), target_dir: str = Form("")):
+    from web.workspace import can_access_workspace_path, clean_name, get_safe_path, NOTEBOOKS_DIR
+    current_user = await resolve_principal(request)
     try:
-        dir_full = get_safe_path(target_dir)
-        os.makedirs(dir_full, exist_ok=True)
-        dest_file = os.path.join(dir_full, file.filename)
+        name = clean_name(file.filename)
+        if not can_access_workspace_path(f"{target_dir}/{name}", current_user, write=True) or not can_access_workspace_path(target_dir, current_user, write=True):
+            raise HTTPException(status_code=403, detail="Access denied: Cannot upload to another user's private workspace.")
+        os.makedirs(get_safe_path(target_dir), exist_ok=True)
+        dest_file = get_safe_path(f"{target_dir}/{name}")
         with open(dest_file, "wb") as f:
             shutil.copyfileobj(file.file, f)
         rel = os.path.relpath(dest_file, NOTEBOOKS_DIR).replace("\\", "/")
-        return {"success": True, "rel_path": rel, "filename": file.filename}
+        return {"success": True, "rel_path": rel, "filename": name}
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Failed to upload file to workspace: {e}")
         raise HTTPException(status_code=400, detail=str(e))
@@ -7869,6 +8006,7 @@ class AlertCreatePayload(BaseModel):
     threshold_value: Optional[Union[str, float, int]] = "0"
     schedule_interval: Optional[str] = "5m"
     notify_on_state_change_only: Optional[bool] = True
+    notifications: Optional[List[Dict[str, Any]]] = None
     is_enabled: Optional[bool] = True
     is_muted: Optional[bool] = False
     is_shared: Optional[bool] = True
@@ -7884,6 +8022,7 @@ class AlertUpdatePayload(BaseModel):
     threshold_value: Optional[Union[str, float, int]] = None
     schedule_interval: Optional[str] = None
     notify_on_state_change_only: Optional[bool] = None
+    notifications: Optional[List[Dict[str, Any]]] = None
     is_enabled: Optional[bool] = None
     is_muted: Optional[bool] = None
     is_shared: Optional[bool] = None
@@ -7946,6 +8085,8 @@ async def create_alert_endpoint(payload: AlertCreatePayload, request: Request):
     user = await resolve_principal(request)
     try:
         alert = create_alert(payload.dict(), user)
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
     except Exception as e:
         logger.error(f"Failed to create alert: {e}")
         raise HTTPException(status_code=400, detail=str(e))
@@ -7969,6 +8110,8 @@ async def update_alert_endpoint(alert_id: str, payload: AlertUpdatePayload, requ
     _alert_for(alert_id, user, manage=True)
     try:
         alert = update_alert(alert_id, payload.dict(exclude_unset=True), user)
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
     except AlertError as e:
         raise HTTPException(status_code=400, detail=str(e))
     if not alert:
@@ -8095,10 +8238,22 @@ async def mlflow_get_experiment_by_name_api(request: Request, experiment_name: O
         raise HTTPException(status_code=404, detail="Experiment not found")
     return {"experiment": exp}
 
+async def _require_ml_owner(request: Request, kind: str, object_id: Any) -> None:
+    """Everybody may look at experiments and runs; only their owner or an admin changes them."""
+    from web.experiments import owner_of
+    user = await resolve_principal(request)
+    owner = owner_of(kind, str(object_id or ""))
+    if owner is None:
+        raise HTTPException(status_code=404, detail=f"{kind.capitalize()} not found")
+    if user.get("role") != "admin" and owner != user.get("username"):
+        raise HTTPException(status_code=403, detail=f"Only the owner of this {kind} or an administrator can change it.")
+
+
 @app.post("/api/2.0/mlflow/experiments/delete")
 async def mlflow_delete_experiment_api(request: Request):
     from web.experiments import mlflow_delete_experiment
     body = await request.json()
+    await _require_ml_owner(request, "experiment", body.get("experiment_id"))
     mlflow_delete_experiment(body.get("experiment_id", ""))
     return {}
 
@@ -8106,6 +8261,7 @@ async def mlflow_delete_experiment_api(request: Request):
 async def mlflow_update_experiment_api(request: Request):
     from web.experiments import mlflow_update_experiment
     body = await request.json()
+    await _require_ml_owner(request, "experiment", body.get("experiment_id"))
     try:
         mlflow_update_experiment(body.get("experiment_id", ""), body.get("new_name", ""))
         return {}
@@ -8116,6 +8272,7 @@ async def mlflow_update_experiment_api(request: Request):
 async def mlflow_restore_experiment_api(request: Request):
     from web.experiments import mlflow_restore_experiment
     body = await request.json()
+    await _require_ml_owner(request, "experiment", body.get("experiment_id"))
     try:
         mlflow_restore_experiment(body.get("experiment_id", ""))
         return {}
@@ -8126,6 +8283,7 @@ async def mlflow_restore_experiment_api(request: Request):
 async def mlflow_set_experiment_tag_api(request: Request):
     from web.experiments import mlflow_set_experiment_tag
     body = await request.json()
+    await _require_ml_owner(request, "experiment", body.get("experiment_id"))
     try:
         mlflow_set_experiment_tag(body.get("experiment_id", ""), body.get("key", ""), body.get("value", ""))
         return {}
@@ -8163,6 +8321,7 @@ async def mlflow_get_run_api(run_id: str):
 async def mlflow_update_run_api(request: Request):
     from web.experiments import mlflow_update_run
     body = await request.json()
+    await _require_ml_owner(request, "run", body.get("run_id"))
     try:
         run_data = mlflow_update_run(
             run_id=body.get("run_id"),
@@ -8177,6 +8336,7 @@ async def mlflow_update_run_api(request: Request):
 async def mlflow_delete_run_api(request: Request):
     from web.experiments import mlflow_delete_run
     body = await request.json()
+    await _require_ml_owner(request, "run", body.get("run_id"))
     mlflow_delete_run(body.get("run_id", ""))
     return {}
 
@@ -8184,6 +8344,7 @@ async def mlflow_delete_run_api(request: Request):
 async def mlflow_restore_run_api(request: Request):
     from web.experiments import mlflow_restore_run
     body = await request.json()
+    await _require_ml_owner(request, "run", body.get("run_id"))
     try:
         mlflow_restore_run(body.get("run_id", ""))
         return {}
@@ -8222,6 +8383,7 @@ async def mlflow_search_runs_api(request: Request):
 async def mlflow_log_param_api(request: Request):
     from web.experiments import mlflow_log_param
     body = await request.json()
+    await _require_ml_owner(request, "run", body.get("run_id"))
     try:
         mlflow_log_param(body["run_id"], body["key"], body["value"])
         return {}
@@ -8232,6 +8394,7 @@ async def mlflow_log_param_api(request: Request):
 async def mlflow_log_metric_api(request: Request):
     from web.experiments import mlflow_log_metric
     body = await request.json()
+    await _require_ml_owner(request, "run", body.get("run_id"))
     try:
         mlflow_log_metric(body["run_id"], body["key"], body["value"], body.get("timestamp"), body.get("step", 0))
         return {}
@@ -8242,6 +8405,7 @@ async def mlflow_log_metric_api(request: Request):
 async def mlflow_log_batch_api(request: Request):
     from web.experiments import mlflow_log_batch
     body = await request.json()
+    await _require_ml_owner(request, "run", body.get("run_id"))
     try:
         mlflow_log_batch(body["run_id"], body.get("metrics"), body.get("params"), body.get("tags"))
         return {}
@@ -8252,6 +8416,7 @@ async def mlflow_log_batch_api(request: Request):
 async def mlflow_set_tag_api(request: Request):
     from web.experiments import mlflow_set_tag
     body = await request.json()
+    await _require_ml_owner(request, "run", body.get("run_id"))
     try:
         mlflow_set_tag(body["run_id"], body["key"], body["value"])
         return {}
@@ -8262,6 +8427,7 @@ async def mlflow_set_tag_api(request: Request):
 async def mlflow_delete_tag_api(request: Request):
     from web.experiments import mlflow_delete_tag
     body = await request.json()
+    await _require_ml_owner(request, "run", body.get("run_id"))
     try:
         mlflow_delete_tag(body.get("run_id", ""), body.get("key", ""))
         return {}
@@ -8272,6 +8438,7 @@ async def mlflow_delete_tag_api(request: Request):
 async def mlflow_log_inputs_api(request: Request):
     from web.experiments import mlflow_log_inputs
     body = await request.json()
+    await _require_ml_owner(request, "run", body.get("run_id"))
     try:
         mlflow_log_inputs(body.get("run_id", ""), body.get("datasets", []))
         return {}
@@ -8285,14 +8452,19 @@ async def mlflow_get_metric_history_api(run_id: str, metric_key: str):
     return {"metrics": history}
 
 @app.post("/api/2.0/mlflow/artifacts/log")
-async def mlflow_log_artifact_api(request: Request):
-    from web.experiments import mlflow_log_artifact
-    body = await request.json()
-    try:
-        res = mlflow_log_artifact(body["run_id"], body["local_file"], body.get("artifact_path"))
-        return res
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+async def mlflow_log_artifact_api():
+    """A path in a request names a file of the SERVER, so it is never copied. Notebook code logs artifacts in its own process."""
+    raise HTTPException(status_code=400, detail="Files cannot be logged by path over the API. Use mlflow.log_artifact in a notebook.")
+
+def _artifact_response(run_id: str, path: str):
+    from starlette.background import BackgroundTask
+    from fastapi.responses import FileResponse
+    from web.experiments import open_artifact
+    opened = open_artifact(run_id, path)
+    if opened is None:
+        raise HTTPException(status_code=404, detail="Artifact not found")
+    return FileResponse(opened.path, filename=opened.name, stat_result=opened.stat, background=BackgroundTask(opened.close))
+
 
 @app.get("/api/2.0/mlflow/artifacts/list")
 async def mlflow_list_artifacts_api(run_id: str, path: Optional[str] = None):
@@ -8303,12 +8475,7 @@ async def mlflow_list_artifacts_api(run_id: str, path: Optional[str] = None):
 @app.get("/api/2.0/mlflow/artifacts/get")
 @app.get("/api/2.0/mlflow/artifacts/download")
 async def mlflow_get_artifact_file_api(run_id: str, path: str):
-    from fastapi.responses import FileResponse
-    from web.experiments import mlflow_get_artifact_path
-    fpath = mlflow_get_artifact_path(run_id, path)
-    if not fpath or not os.path.isfile(fpath):
-        raise HTTPException(status_code=404, detail=f"Artifact '{path}' for run '{run_id}' not found")
-    return FileResponse(fpath, filename=os.path.basename(fpath))
+    return _artifact_response(run_id, path)
 
 @app.get("/api/experiments/runs/{run_id}/artifacts/content")
 async def get_studio_artifact_content(run_id: str, artifact_path: str):
@@ -8320,12 +8487,7 @@ async def get_studio_artifact_content(run_id: str, artifact_path: str):
 
 @app.get("/api/experiments/runs/{run_id}/artifacts/file")
 async def download_studio_artifact_file(run_id: str, artifact_path: str):
-    from fastapi.responses import FileResponse
-    from web.experiments import mlflow_get_artifact_path
-    fpath = mlflow_get_artifact_path(run_id, artifact_path)
-    if not fpath or not os.path.isfile(fpath):
-        raise HTTPException(status_code=404, detail="Artifact file not found")
-    return FileResponse(fpath, filename=os.path.basename(fpath))
+    return _artifact_response(run_id, artifact_path)
 
 # -------------------------------------------------------------------------
 # MLflow 2.14+ GenAI & LLM Tracing Endpoints
@@ -8402,7 +8564,7 @@ async def mlflow_get_trace_api(request_id: Optional[str] = None, request: Reques
 @app.post("/api/2.0/mlflow/traces/delete")
 @app.delete("/api/2.0/mlflow/traces/{request_id}")
 @app.delete("/api/experiments/traces/{request_id}")
-async def mlflow_delete_trace_api(request_id: Optional[str] = None, request: Request = None):
+async def mlflow_delete_trace_api(request_id: Optional[str] = None, request: Request = None, current_user: Dict[str, Any] = Depends(require_role(["admin", "power_user"]))):
     from web.experiments import mlflow_delete_trace
     rid = request_id
     if not rid and request:
@@ -8476,7 +8638,8 @@ async def get_studio_experiment(experiment_id: str):
     return {"experiment": exp, "runs": runs}
 
 @app.delete("/api/experiments/{experiment_id}")
-async def delete_studio_experiment(experiment_id: str):
+async def delete_studio_experiment(experiment_id: str, request: Request):
+    await _require_ml_owner(request, "experiment", experiment_id)
     from web.experiments import mlflow_delete_experiment
     mlflow_delete_experiment(experiment_id)
     return {"status": "SUCCESS"}
@@ -8496,7 +8659,8 @@ async def get_studio_run(run_id: str):
     return r
 
 @app.delete("/api/experiments/runs/{run_id}")
-async def delete_studio_run(run_id: str):
+async def delete_studio_run(run_id: str, request: Request):
+    await _require_ml_owner(request, "run", run_id)
     from web.experiments import mlflow_delete_run
     mlflow_delete_run(run_id)
     return {"status": "SUCCESS"}
@@ -8508,7 +8672,7 @@ async def get_studio_run_metric_history(run_id: str, metric_key: str):
     return {"run_id": run_id, "metric_key": metric_key, "history": history}
 
 @app.post("/api/experiments/seed_demo")
-async def seed_demo_experiments_endpoint():
+async def seed_demo_experiments_endpoint(current_user: Dict[str, Any] = Depends(require_role(["admin", "power_user"]))):
     from web.experiments import seed_demo_experiments
     return seed_demo_experiments()
 
@@ -8557,7 +8721,11 @@ async def api_playground_models():
 
 @app.post("/api/playground/run")
 async def api_playground_run(req: PlaygroundSingleRunRequest, request: Request):
-    from web.playground import run_and_record_single
+    from web.playground import check_llm_host, run_and_record_single
+    try:
+        check_llm_host(req.host, await resolve_principal(request))
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
     raw = req.raw_prompt if req.raw_prompt is not None else req.prompt
     config = {
         "model": req.model,
@@ -8580,7 +8748,12 @@ async def api_playground_run(req: PlaygroundSingleRunRequest, request: Request):
 
 @app.post("/api/playground/compare")
 async def api_playground_compare(req: PlaygroundCompareRunRequest, request: Request):
-    from web.playground import run_comparison_prompts
+    from web.playground import check_llm_host, run_comparison_prompts
+    try:
+        for cfg in (req.config_a, req.config_b):
+            check_llm_host(cfg.get("host"), await resolve_principal(request))
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
     raw = req.raw_prompt if req.raw_prompt is not None else req.prompt
     current_user = await resolve_principal(request)
     username = current_user.get("username", "admin")
@@ -8647,9 +8820,9 @@ async def api_playground_clear_history(request: Request):
     return {"status": "SUCCESS"}
 
 @app.get("/api/playground/schema-tables")
-async def api_playground_schema_tables():
+async def api_playground_schema_tables(request: Request):
     from web.playground import get_schema_tables_summary
-    return get_schema_tables_summary()
+    return get_schema_tables_summary(await resolve_principal(request))
 
 
 # ==============================================================================
@@ -8763,14 +8936,11 @@ async def get_global_lineage_endpoint(
     schema: Optional[str] = None,
     search: Optional[str] = None
 ):
-    from web.lineage import get_global_lineage
-    allowed_catalogs = None
-    current_user = await resolve_principal(request)
-    if current_user.get("role") == "user":
-        perms = current_user.get("catalog_permissions") or []
-        allowed_catalogs = [p["catalog_id"] for p in perms] + ["warehouse", "dbt_analytics"]
+    from web.lineage import get_global_lineage, visible_graph
+    from web.permissions import table_reader
+    can_read = table_reader(await resolve_principal(request))
     try:
-        return get_global_lineage(layer=layer, schema=schema, search=search, allowed_catalogs=allowed_catalogs)
+        return visible_graph(get_global_lineage(layer=layer, schema=schema, search=search), can_read)
     except Exception as e:
         logger.error(f"Error getting global lineage: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -8780,32 +8950,44 @@ async def get_global_lineage_endpoint(
 async def get_table_lineage_endpoint(
     schema_name: str,
     table_name: str,
+    request: Request,
     depth: int = 2
 ):
-    from web.lineage import get_table_lineage
+    from web.lineage import get_table_lineage, visible_graph
+    from web.permissions import table_reader
+    can_read = table_reader(await resolve_principal(request))
     try:
-        return get_table_lineage(schema_name, table_name, depth=depth)
+        return visible_graph(get_table_lineage(schema_name, table_name, depth=min(max(depth, 1), 10)), can_read)
     except Exception as e:
         logger.error(f"Error getting table lineage: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 
 @app.get("/api/lineage/node/{node_id:path}/impact")
-async def get_node_impact_endpoint(node_id: str):
-    from web.lineage import get_node_impact_analysis
+async def get_node_impact_endpoint(node_id: str, request: Request):
+    from web.lineage import get_node_impact_analysis, visible_graph
+    from web.permissions import table_reader
+    can_read = table_reader(await resolve_principal(request))
     try:
-        return get_node_impact_analysis(node_id)
+        res = get_node_impact_analysis(node_id)
+        if res.get("source_node") and not visible_graph({"nodes": [res["source_node"]]}, can_read)["nodes"]:
+            raise HTTPException(status_code=404, detail="Node not found")
+        return visible_graph(res, can_read)
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error analyzing node impact: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 
 @app.post("/api/lineage/refresh")
-async def refresh_lineage_endpoint():
-    from web.lineage import scan_and_sync_all_assets, get_global_lineage
+async def refresh_lineage_endpoint(request: Request):
+    from web.lineage import scan_and_sync_all_assets, get_global_lineage, visible_graph
+    from web.permissions import table_reader
+    can_read = table_reader(await resolve_principal(request))
     try:
         scan_and_sync_all_assets()
-        return {"status": "SUCCESS", "graph": get_global_lineage()}
+        return {"status": "SUCCESS", "graph": visible_graph(get_global_lineage(), can_read)}
     except Exception as e:
         logger.error(f"Error refreshing lineage: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -8816,15 +8998,20 @@ async def refresh_lineage_endpoint():
 # ==============================================================================
 
 @app.get("/api/mounts")
-async def list_mounts_endpoint():
+async def list_mounts_endpoint(request: Request):
     from web.mounts import load_mounts, mask_mount_record
+    user = await resolve_principal(request)
+    details = user.get("role") in ("admin", "power_user")
     try:
         raw_mounts = load_mounts()
-        mounts_out = [mask_mount_record(m) for m in raw_mounts]
+        mounts_out = [mask_mount_record(m) if details else {**mask_mount_record(m), "config": {}} for m in raw_mounts
+                      if details or can_user_access_catalog(user, m.get("catalog_name") or "", action="READ")]
         # Include OneLake catalogs if mounted
         try:
             from web import onelake
             for cat in onelake.list_onelake_catalogs():
+                if not can_user_access_catalog(user, cat["catalog_id"], action="READ"):
+                    continue
                 mounts_out.append({
                     "id": f"onelake_{cat['catalog_id']}",
                     "name": f"OneLake: {cat['lakehouse']}",
@@ -8860,7 +9047,11 @@ async def create_or_update_mount_endpoint(payload: Dict[str, Any], request: Requ
             detail=f"Access denied: role '{current_user.get('role')}' cannot mount storage. Requires admin or power_user."
         )
 
-    from web.mounts import create_or_update_mount, mask_mount_record
+    from web.mounts import check_mount_request, create_or_update_mount, mask_mount_record
+    try:
+        await asyncio.to_thread(check_mount_request, current_user, payload)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
     try:
         payload_copy = dict(payload)
         payload_copy["owner"] = current_user.get("username", "admin")
@@ -8896,7 +9087,11 @@ async def duplicate_mount_endpoint(mount_id: str, request: Request):
             detail=f"Access denied: role '{current_user.get('role')}' cannot duplicate mounts. Requires admin or power_user."
         )
 
-    from web.mounts import duplicate_mount, mask_mount_record
+    from web.mounts import check_mount_request, duplicate_mount, mask_mount_record
+    try:
+        await asyncio.to_thread(check_mount_request, current_user, {"clone_from": mount_id, "type": "copy"})
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
     res = await asyncio.to_thread(duplicate_mount, mount_id)
     if not res:
         raise HTTPException(status_code=404, detail="Source mount not found")
@@ -8921,6 +9116,8 @@ async def delete_mount_endpoint(mount_id: str, request: Request):
     current_user = await resolve_principal(request)
 
     if mount_id.startswith("onelake_"):
+        if current_user.get("role") != "admin":
+            raise HTTPException(status_code=403, detail="Only administrators can unmount external catalogs")
         cat_id = mount_id.replace("onelake_", "")
         try:
             from web import onelake
@@ -8966,8 +9163,12 @@ async def delete_mount_endpoint(mount_id: str, request: Request):
 
 
 @app.post("/api/mounts/test")
-async def test_mount_endpoint(payload: Dict[str, Any]):
-    from web.mounts import test_mount_connection, sanitize_connection_error
+async def test_mount_endpoint(payload: Dict[str, Any], current_user: Dict[str, Any] = Depends(require_role(["admin", "power_user"]))):
+    from web.mounts import check_mount_request, test_mount_connection, sanitize_connection_error
+    try:
+        await asyncio.to_thread(check_mount_request, current_user, payload)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
     try:
         res = await asyncio.wait_for(
             asyncio.to_thread(test_mount_connection, payload),
@@ -9052,7 +9253,7 @@ async def get_registered_model_endpoint(name: str):
 
 @app.post("/api/2.0/mlflow/registered-models")
 @app.post("/api/2.0/mlflow/registered-models/create")
-async def create_registered_model_endpoint(payload: Dict[str, Any]):
+async def create_registered_model_endpoint(payload: Dict[str, Any], current_user: Dict[str, Any] = Depends(require_role(["admin", "power_user"]))):
     from web.serving import create_registered_model
     name = payload.get("name")
     if not name:
@@ -9072,7 +9273,7 @@ async def create_registered_model_endpoint(payload: Dict[str, Any]):
 
 
 @app.delete("/api/2.0/mlflow/registered-models/{name}")
-async def delete_registered_model_endpoint(name: str):
+async def delete_registered_model_endpoint(name: str, current_user: Dict[str, Any] = Depends(require_role(["admin", "power_user"]))):
     from web.serving import delete_registered_model
     try:
         ok = delete_registered_model(name)
@@ -9088,7 +9289,7 @@ async def delete_registered_model_endpoint(name: str):
 
 @app.post("/api/2.0/mlflow/model-versions")
 @app.post("/api/2.0/mlflow/model-versions/create")
-async def create_model_version_endpoint(payload: Dict[str, Any]):
+async def create_model_version_endpoint(payload: Dict[str, Any], current_user: Dict[str, Any] = Depends(require_role(["admin", "power_user"]))):
     from web.serving import create_model_version
     name = payload.get("name")
     if not name:
@@ -9126,7 +9327,7 @@ async def get_model_version_endpoint(name: str, version: int):
 
 
 @app.post("/api/2.0/mlflow/model-versions/transition-stage")
-async def transition_stage_endpoint(payload: Dict[str, Any]):
+async def transition_stage_endpoint(payload: Dict[str, Any], current_user: Dict[str, Any] = Depends(require_role(["admin", "power_user"]))):
     from web.serving import transition_model_version_stage
     name = payload.get("name")
     version = payload.get("version")
@@ -9147,7 +9348,7 @@ async def transition_stage_endpoint(payload: Dict[str, Any]):
 
 
 @app.delete("/api/2.0/mlflow/model-versions/{name}/{version}")
-async def delete_model_version_endpoint(name: str, version: int):
+async def delete_model_version_endpoint(name: str, version: int, current_user: Dict[str, Any] = Depends(require_role(["admin", "power_user"]))):
     from web.serving import delete_model_version
     try:
         ok = delete_model_version(name, int(version))
@@ -9172,7 +9373,7 @@ async def list_serving_endpoints_api():
 
 
 @app.post("/api/models/{name}/serving")
-async def configure_model_serving_endpoint(name: str, payload: Dict[str, Any]):
+async def configure_model_serving_endpoint(name: str, payload: Dict[str, Any], current_user: Dict[str, Any] = Depends(require_role(["admin", "power_user"]))):
     from web.serving import create_or_update_serving_endpoint
     try:
         stage = payload.get("stage", "Production")
@@ -9216,7 +9417,7 @@ async def get_model_aliases_endpoint(name: str):
 
 
 @app.post("/api/models/{name}/aliases")
-async def set_model_alias_endpoint(name: str, payload: Dict[str, Any]):
+async def set_model_alias_endpoint(name: str, payload: Dict[str, Any], current_user: Dict[str, Any] = Depends(require_role(["admin", "power_user"]))):
     from web.serving import set_model_alias
     alias = payload.get("alias")
     version = payload.get("version")
@@ -9231,7 +9432,7 @@ async def set_model_alias_endpoint(name: str, payload: Dict[str, Any]):
 
 
 @app.delete("/api/models/{name}/aliases/{alias}")
-async def delete_model_alias_endpoint(name: str, alias: str):
+async def delete_model_alias_endpoint(name: str, alias: str, current_user: Dict[str, Any] = Depends(require_role(["admin", "power_user"]))):
     from web.serving import delete_model_alias
     try:
         ok = delete_model_alias(name, str(alias).strip().lstrip("@"))
@@ -9243,7 +9444,7 @@ async def delete_model_alias_endpoint(name: str, alias: str):
 
 @app.post("/api/2.0/mlflow/registered-models/alias")
 @app.post("/api/2.0/mlflow/registered-models/set-alias")
-async def mlflow_set_model_alias(payload: Dict[str, Any]):
+async def mlflow_set_model_alias(payload: Dict[str, Any], current_user: Dict[str, Any] = Depends(require_role(["admin", "power_user"]))):
     from web.serving import set_model_alias
     name = payload.get("name")
     alias = payload.get("alias")
@@ -9260,7 +9461,7 @@ async def mlflow_set_model_alias(payload: Dict[str, Any]):
 
 @app.delete("/api/2.0/mlflow/registered-models/alias")
 @app.post("/api/2.0/mlflow/registered-models/delete-alias")
-async def mlflow_delete_model_alias(payload: Optional[Dict[str, Any]] = None, name: Optional[str] = None, alias: Optional[str] = None):
+async def mlflow_delete_model_alias(payload: Optional[Dict[str, Any]] = None, name: Optional[str] = None, alias: Optional[str] = None, current_user: Dict[str, Any] = Depends(require_role(["admin", "power_user"]))):
     from web.serving import delete_model_alias
     if payload:
         name = payload.get("name", name)
