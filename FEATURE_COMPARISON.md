@@ -109,7 +109,7 @@ This was the least accurate part of the earlier version: it gave DKW 9 out of 9.
 
 | Topic | Databricks | Snowflake | Data Kiln Works |
 |---|---|---|---|
-| Ask an LLM in SQL | ✅ `ai_query` † | ✅ † | ❌ `ai_query` exists but **never calls an LLM**. Without a registered model of that name it returns `AI[name]: ` and your own text |
+| Ask an LLM in SQL | ✅ `ai_query` † | ✅ † | ❌ `ai_query` only uses registered models. Any other name gives an error |
 | Classify text | ✅ † | ✅ † | ❌ `ai_classify` takes a model name and features. Text with labels gives an error |
 | Summarise, translate, sentiment | ✅ † | ✅ † | ❌ The functions do not exist |
 | Vector search | ✅ † | ✅ † | ❌ `vector_search` does not exist |
@@ -201,7 +201,7 @@ hours your team spends on running DKW.
 **Data Kiln Works claims that were wrong or too strong**
 - **Did not exist:** `ai_summarize`, `ai_translate`, `ai_analyze_sentiment`, `vector_search`, presigned links for volumes, column lineage in
   the lineage view, Genie's confidence score, stopping model serving when idle, and live dbt output.
-- **Did something else:** `ai_query` never calls an LLM, `ai_classify` does not classify text and `ai_explain` does not explain a model.
+- **Did something else:** `ai_query` never calls an LLM (it returned your own text as if it were an answer; now an error), `ai_classify` does not classify text and `ai_explain` does not explain a model.
   Predictions could come from a fixed formula without saying so (fixed later on 1 December 2026).
 - **Too strong:** high availability (one pod), `VERSION AS OF` (not in queries), PNG and SVG export (no button), nine custom colours (removed),
   the result cache (dashboards only), "100% PySpark syntax", and certifications that were "inherited" from the host.

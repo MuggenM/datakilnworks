@@ -56,7 +56,10 @@ for f in FUNCS:
     check(f"{f}() fails the query and says why", not ok and "no model file" in res.lower(), res)
     ok, res = sql(f"{f}('my_churn', {STRUCT})")
     check(f"{f}() has no formula for a churn model either", not ok, res)
-for f in FUNCS[:-1]:
+for args in ("'llama3.2:3b', 'What is 2+2?'", "'What is 2+2?', ''", "'', 'x'"):
+    ok, res = sql(f"ai_query({args})")
+    check(f"ai_query({args}) gives no answer of its own, and says it has no LLM", not ok and "not found" in res and "LLM" in res, res)
+for f in FUNCS:
     ok, res = sql(f"{f}('nosuch_model', {STRUCT})")
     check(f"{f}() fails for an unknown model", not ok and "not found" in res, res)
 check("an unknown model stays 404", score("nosuch_model", REC).status_code == 404)

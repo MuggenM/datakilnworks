@@ -31404,7 +31404,7 @@
           try {
             const res = await fetch('/api/experiments/seed_demo', { method: 'POST' });
             if (res.ok) {
-              this.showToast('Seeded demo experiments with model training runs!', 'success');
+              this.showToast((await res.json()).message || 'Added the demo experiments. Their figures are invented.', 'success');
               await this.fetchExperiments();
               await this.fetchExperimentsSummary();
               if (this.experiments.length > 0) {

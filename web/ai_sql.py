@@ -107,13 +107,12 @@ def ai_explain_scalar(model_name: str, features_input: Any) -> str:
 
 
 def ai_query_scalar(model_or_prompt: str, input_val: Any) -> str:
-    """ai_query(model, features): a registered model's result, or an error. Any other name returns its input with a label: there is
-    no LLM behind this function."""
+    """ai_query(model, features): a registered model's result, or an error: there is no LLM behind this function."""
     target = str(model_or_prompt).strip()
     from web.serving import resolve_model_and_version
     if resolve_model_and_version(target)[0]:
         return _pick(_score(target, input_val), ["risk_tier", "alert_level", "score", "prediction"], "prediction")
-    return f"AI[{target}]: {str(input_val).strip()[:100]}"
+    raise ValueError(f"Model '{target[:100]}' not found. ai_query() only uses registered models; it does not call an LLM.")
 
 
 def register_duckdb_ai_functions(duckdb_py_conn):

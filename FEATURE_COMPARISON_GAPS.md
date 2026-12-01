@@ -133,8 +133,8 @@ Ordered by how much they would change the honest picture. None needs a new engin
     checking whether the features existed. The comparison has now been rewritten without a score.)*
 11. ~~**Make predictions honest.**~~ *(Done on 1 December 2026: the model's own prediction or an error, no filled-in inputs or invented
     probabilities, and clearly labelled sample models. Test: `scratch/test_honest_predictions.py`.)* Still open: a safe way to run models.
-12. **Make the SQL AI functions real**, through the models that are already set up for Genie, with limits on cost, time and access, or
-    remove `ai_query`'s fallback answer.
+12. **Make the SQL AI functions real**, through the models that are already set up for Genie, with limits on cost, time and access. With a
+    cloud model, table data would leave the server. *(Done on 1 December 2026: `ai_query` gives an error instead of a made-up answer.)*
 13. **Close the smaller gaps:** volume download with the same access rules, time travel in a query, a chart image button and live dbt output.
 
 ---

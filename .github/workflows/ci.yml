@@ -166,8 +166,12 @@ jobs:
           python-version: "3.11"
       - name: Playwright and Chromium (pinned in ci/requirements-ui.txt; this installs the Chromium build that Playwright release drives)
         run: |
-          pip install -r ci/requirements-ui.txt
-          python -m playwright install --with-deps chromium
+          # only the downloads are retried (they failed in four jobs at once, run 46672442995), never a test
+          for attempt in 1 2 3; do
+            if pip install -r ci/requirements-ui.txt && python -m playwright install --with-deps chromium; then exit 0; fi
+            echo "install attempt $attempt failed"; sleep $((attempt * 20))
+          done
+          echo "::error::Playwright or Chromium could not be installed in three attempts"; exit 1
       - name: Versions (image, Playwright, Chromium)
         run: ci/print_versions.sh --browser
       - name: Start the backend services it names (ci/services; "publish" = ports on 127.0.0.1 for the browser)
