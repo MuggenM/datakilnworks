@@ -265,15 +265,17 @@ def test_background_work(client):
     check("running a job (even triggered by an admin) executes it as the owner", r.status_code == 200 and r.json().get("status") == "SUCCESS", r.text[:900])
     raw = read_delta("copy_bob")
     check("the table the masked owner's job created holds only masked values", raw and not leaks(raw), raw)
-    check("another non-admin cannot modify or delete it", client.delete("/api/jobs/job_bob_copy", cookies=LEAD).status_code == 403
-          and client.post("/api/jobs", json={**job, "name": "hijack"}, cookies=LEAD).status_code == 403)
+    check("another non-admin cannot modify or delete it", client.delete("/api/jobs/job_bob_copy", cookies=LEAD).status_code == 404
+          and client.post("/api/jobs", json={**job, "name": "hijack"}, cookies=LEAD).status_code == 404)
 
     admin_job = {**job, "id": "job_admin_copy", "name": "admin copy", "tasks": [{"id": "t1", "name": "copy", "type": "sql", "depends_on": [],
                  "parameters": {"query": "CREATE OR REPLACE TABLE warehouse.hr.copy_admin AS SELECT * FROM warehouse.hr.delta_emp"}}]}
     client.post("/api/jobs", json=admin_job, cookies=ADMIN)
-    client.post("/api/jobs/job_admin_copy/run", cookies=BOB)
+    check("a masked user cannot start an admin's job", client.post("/api/jobs/job_admin_copy/run", cookies=BOB).status_code == 404
+          and not os.path.exists(os.path.join(TMP_WAREHOUSE, "hr", "copy_admin")))
+    client.post("/api/jobs/job_admin_copy/run", cookies=ADMIN)
     raw = read_delta("copy_admin")
-    check("an admin-owned job keeps raw data even when a masked user triggers it", "ada@example.com" in str(raw), raw)
+    check("an admin-owned job keeps raw data", "ada@example.com" in str(raw), raw)
 
     from web import workflow
     legacy = {"id": "job_legacy", "name": "legacy", "enabled": False, "schedule_cron": "", "tasks": [

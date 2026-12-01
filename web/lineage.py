@@ -567,8 +567,27 @@ def get_global_lineage(
         }
 
 
-def visible_graph(graph: Dict[str, Any], can_read) -> Dict[str, Any]:
-    """A lineage answer without the tables its reader may not read (and every edge to them)."""
+def visible_graph(graph: Dict[str, Any], can_read, user: Dict[str, Any]) -> Dict[str, Any]:
+    """A lineage answer without the tables its reader may not read and the jobs that are not theirs (and every edge to them). A table
+    edge found in somebody else's job stays, without the job and its SQL."""
+    from web.workflow import load_jobs, may_access
+    admin = user.get("role") == "admin"
+    jobs = {j["id"] for j in load_jobs() if may_access(j, user)}
+
+    def foreign(e: Dict[str, Any]) -> bool:          # made from a job's SQL (pipelines and streams also use job_id, on their own edge types)
+        return bool(e.get("job_id")) and not admin and e.get("edge_type") not in ("AUTOLOADED_TO", "STREAMED_TO") and e["job_id"] not in jobs
+
+    def job_seen(n: Dict[str, Any]) -> bool:
+        return admin or not str(n.get("id", "")).startswith("job:") or str(n["id"])[4:] in jobs
+
+    if "edges" in graph:
+        files = {e["source_id"] for e in graph["edges"] if foreign(e) and str(e["source_id"]).startswith("file:")}
+        edges = [e for e in graph["edges"] if not (foreign(e) and e["source_id"] in files)]
+        files -= {e["source_id"] for e in edges}     # a file only somebody else's job names
+        graph = {**graph, "edges": [{**e, "query_text": None, "job_id": None} if foreign(e) else e for e in edges],
+                 "nodes": [n for n in graph["nodes"] if n["id"] not in files]}
+    graph = {**graph, **{key: [n for n in graph[key] if job_seen(n)] for key in ("nodes", "impacted_nodes") if key in graph}}
+
     def seen(n: Dict[str, Any]) -> bool:
         cat = n.get("catalog") or ""
         if str(n.get("id", "")).startswith("table:"):
