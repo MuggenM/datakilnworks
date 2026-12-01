@@ -2616,7 +2616,10 @@ def _without_address(user: Dict[str, Any], item: Dict[str, Any]) -> Dict[str, An
     """Everybody chooses a warehouse; where it runs is only for who manages them."""
     if user.get("role") in ("admin", "power_user"):
         return item
-    return {k: v for k, v in item.items() if k not in ("endpoint", "host_endpoint", "container", "warm_tables", "last_resume_error")}
+    out = {k: v for k, v in item.items() if k not in ("endpoint", "host_endpoint", "warm_tables", "last_resume_error")}
+    if isinstance(out.get("container"), dict):                # the warehouse page shows its state; the service is its network name
+        out["container"] = {k: v for k, v in out["container"].items() if k != "service"}
+    return out
 
 
 @app.get("/api/sql-warehouses")

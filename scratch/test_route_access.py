@@ -265,6 +265,14 @@ for label, get in {"warehouses": lambda c: c.get("/api/sql-warehouses"), "one wa
     check(f"{label}: a user gets no address", get(ALICE).status_code == 200 and "127.0.0.1" not in get(ALICE).text and "compute-node" not in json.dumps([x.get("endpoint") for x in
           (get(ALICE).json().get("warehouses") or get(ALICE).json().get("nodes") or [get(ALICE).json()])]), get(ALICE).text)
     check(f"{label}: an admin and a power user still do", all("endpoint" in get(c).text and "http" in get(c).text for c in (ADMIN, PAULA)))
+from web import container_control, warehouse_lifecycle
+with mock.patch.object(container_control, "available", lambda: True), mock.patch.object(warehouse_lifecycle, "describe", lambda w: {
+        "controllable": True, "service": "compute-node-01", "container_state": "running", "suspend_mode": "stop"}):
+    for who, c in (("a user", ALICE), ("an admin", ADMIN)):
+        got = [w.get("container") for w in c.get("/api/sql-warehouses").json()["warehouses"]]
+        want = {"controllable": True, "container_state": "running", "suspend_mode": "stop", **({"service": "compute-node-01"} if c is ADMIN else {})}
+        check(f"{who}: the warehouse page gets what it shows about a container{'' if c is ADMIN else ', without its network name'}", got and all(x == want for x in got), got)
+check("also without a controller", all(isinstance(w.get("container"), dict) for w in ALICE.get("/api/sql-warehouses").json()["warehouses"]))
 check("a user still gets the warehouses to choose from", {w["id"] for w in ALICE.get("/api/sql-warehouses").json()["warehouses"]} == {w["id"] for w in warehouses.load_sql_warehouses()})
 for url in ("/api/dbt/models", "/api/dbt/models/x", "/api/dbt/available-delta-tables"):
     check(f"dbt is for admins and power users: {url}", ALICE.get(url).status_code == 403 and all(c.get(url).status_code in (200, 404) for c in (ADMIN, PAULA)), ALICE.get(url).status_code)
