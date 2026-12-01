@@ -1,5 +1,6 @@
 import os
 import json
+import re
 import uuid
 import datetime
 import subprocess
@@ -308,6 +309,17 @@ def _project_sha():
         return git_sync.head_sha()
     except Exception:
         return None
+
+
+DBT_ACTIONS = ("run", "build", "test", "compile", "seed", "snapshot", "parse", "deps", "list", "ls", "docs generate", "source freshness")
+
+
+def check_dbt_arguments(action: str, select: Optional[str], target: Optional[str]) -> None:
+    """What a request or a job may pass to the dbt command line: a known command, and values that cannot be read as options."""
+    if action not in DBT_ACTIONS:
+        raise ValueError(f"Invalid dbt command: not allowed: {action!r}")
+    if any(word.startswith("-") for word in (select or "").split()) or not re.fullmatch(r"[A-Za-z0-9_]*", target or ""):
+        raise ValueError("Invalid dbt selection or target.")
 
 
 def run_dbt_cli(action: str = "run", select: Optional[str] = None, full_refresh: bool = False, target: str = "dev", user: str = "admin") -> Dict[str, Any]:
@@ -837,6 +849,8 @@ def preview_dbt_source(source_name: str, table_name: str, limit: int = 50) -> Di
     """Previews records from a Delta source table using DuckDB delta_scan."""
     import duckdb
     con = None
+    if not re.fullmatch(r"[A-Za-z0-9_]+", table_name or ""):
+        return {"source_name": source_name, "table_name": table_name, "columns": [], "rows": [], "row_count": 0, "error": "Invalid table name."}
     try:
         dbo_dir = os.path.join(os.getenv("WAREHOUSE_DIR", "/workspace/warehouse"), "dbo")
         table_path = os.path.join(dbo_dir, table_name)

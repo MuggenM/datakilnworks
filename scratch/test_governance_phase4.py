@@ -280,8 +280,7 @@ def test_background_work(client):
         {"id": "t1", "name": "copy", "type": "sql", "depends_on": [], "parameters": {"query": "CREATE OR REPLACE TABLE warehouse.hr.copy_legacy AS SELECT * FROM warehouse.hr.delta_emp"}}]}
     workflow.create_or_update_job(legacy)
     workflow.run_pipeline("job_legacy", trigger="MANUAL")
-    raw = read_delta("copy_legacy")
-    check("a legacy job with no recorded owner runs with least privilege", not leaks(raw), raw)
+    check("a legacy job with no recorded owner runs nothing (until an admin saves it)", not os.path.exists(os.path.join(TMP_WAREHOUSE, "hr", "copy_legacy")))
     nb = {"id": "job_nb", "name": "nb", "created_by": "analyst_bob", "enabled": False, "schedule_cron": "", "tasks": [
         {"id": "t1", "name": "nb", "type": "notebook", "depends_on": [], "parameters": {"notebook_path": "x.ipynb"}}]}
     workflow.create_or_update_job(nb)
@@ -306,6 +305,7 @@ def test_background_work(client):
     dash = client.post("/api/dashboards", json={"name": "Exports"}, cookies=ADMIN).json()["id"]
     client.post(f"/api/dashboards/{dash}/widgets", json={"title": "Emp", "type": "table", "query": "SELECT email, ssn FROM warehouse.hr.delta_emp"}, cookies=ADMIN)
     try:
+        client.post(f"/api/dashboards/{dash}/permissions/grant", json={"user": "analyst_bob", "level": "viewer"}, cookies=ADMIN)
         sid = se.create_schedule(dash, "bob export", "daily", format="csv", created_by="analyst_bob")
         se.execute_scheduled_export(sid)
         print("      schedule state:", {k: se.SCHEDULED_EXPORTS[sid].get(k) for k in ("last_run_status", "last_run_files", "last_export_dir")}, "EXPORTS_DIR", se.EXPORTS_DIR)

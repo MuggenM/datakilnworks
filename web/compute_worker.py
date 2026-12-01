@@ -229,10 +229,8 @@ def execute_query(req: ComputeExecuteRequest):
     try:
         conn = get_worker_conn()
 
-        is_delta_special = (
-            any(k in query.lower() for k in ["describe detail", "describe history", "restore table", "vacuum"])
-            or any(query.strip().lower().startswith(p) for p in ["insert ", "update ", "delete ", "merge "])
-        )
+        from web.sql_kind import needs_duckrun
+        is_delta_special = needs_duckrun(query)
 
         if not is_delta_special:
             cur = conn.con.cursor()

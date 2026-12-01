@@ -105,6 +105,22 @@
    "services": "ldap"
   },
   {
+   "name": "sql_ddl",
+   "extras": ""
+  },
+  {
+   "name": "route_access",
+   "extras": ""
+  },
+  {
+   "name": "file_route_access",
+   "extras": ""
+  },
+  {
+   "name": "sql_file_access",
+   "extras": ""
+  },
+  {
    "name": "history_restore_access",
    "extras": ""
   },

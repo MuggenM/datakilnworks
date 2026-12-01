@@ -866,6 +866,8 @@ def _find_model_artifact_path(version_info: Dict[str, Any], model_name: str) -> 
         if os.path.exists(sp):
             candidate_paths.append(sp)
 
+    root = os.path.realpath(os.path.join(WAREHOUSE_DIR, "mlflow"))
+    candidate_paths = [p for p in candidate_paths if os.path.realpath(p).startswith(root + os.sep)]
     for p in candidate_paths:
         if os.path.isfile(p):
             return os.path.abspath(p)
@@ -879,8 +881,13 @@ def _find_model_artifact_path(version_info: Dict[str, Any], model_name: str) -> 
 
 
 def _load_model_artifact(artifact_path: str, model_name: str, version: int) -> Optional[Any]:
-    """Loads and caches trained model object using joblib."""
+    """Loads and caches trained model object using joblib. Loading a pickle RUNS whatever code it holds, with the studio's rights, and
+    everyone with a notebook can write to the artifact folders: off unless the operator sets MODEL_PICKLE_LOADING=on (only where all
+    notebook users are trusted with the studio itself)."""
     global _LOADED_MODEL_CACHE
+    if os.getenv("MODEL_PICKLE_LOADING", "off").strip().lower() not in ("on", "true", "1", "yes"):
+        logger.warning("A trained model file was not loaded: MODEL_PICKLE_LOADING is off (see the manual).")
+        return None
     try:
         mtime = os.path.getmtime(artifact_path)
         cache_key = f"{model_name}:{version}:{artifact_path}"

@@ -77,6 +77,11 @@ def get_comment(widget_id: str, comment_id: str) -> Optional[Dict[str, Any]]:
     return next((c for c in comments if c["comment_id"] == comment_id), None)
 
 
+def may_change(widget_id: str, comment_id: str, username: str) -> bool:
+    c = get_comment(widget_id, comment_id)
+    return bool(c and username and c.get("created_by") == username)
+
+
 def update_comment(widget_id: str, comment_id: str, text: str, edited_by: str) -> bool:
     """Update a comment."""
     load_comments()
