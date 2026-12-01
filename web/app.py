@@ -2599,9 +2599,11 @@ async def test_onelake_connection_endpoint(catalog_id: str, current_user: Dict[s
 # ==================== SQL WAREHOUSES (COMPUTE) APIS ====================
 
 @app.get("/api/cluster/nodes")
-async def list_cluster_nodes():
+async def list_cluster_nodes(request: Request):
     # blocking HTTP probes (up to 1 s per node and endpoint): never on the event loop, or every other request waits for them
     nodes = await asyncio.to_thread(get_compute_nodes_status)
+    user = await resolve_principal(request)
+    nodes = [_without_address(user, n) for n in nodes]
     online_cnt = sum(1 for n in nodes if n.get("status") == "ONLINE")
     return {
         "success": True,
@@ -2610,8 +2612,19 @@ async def list_cluster_nodes():
         "online_nodes": online_cnt
     }
 
+def _without_address(user: Dict[str, Any], item: Dict[str, Any]) -> Dict[str, Any]:
+    """Everybody chooses a warehouse; where it runs is only for who manages them."""
+    if user.get("role") in ("admin", "power_user"):
+        return item
+    out = {k: v for k, v in item.items() if k not in ("endpoint", "host_endpoint", "warm_tables", "last_resume_error")}
+    if isinstance(out.get("container"), dict):                # the warehouse page shows its state; the service is its network name
+        out["container"] = {k: v for k, v in out["container"].items() if k != "service"}
+    return out
+
+
 @app.get("/api/sql-warehouses")
-async def list_sql_warehouses():
+async def list_sql_warehouses(request: Request):
+    user = await resolve_principal(request)
     from web import container_control, warehouse_lifecycle
     warehouses = load_sql_warehouses()
     ray_status = ray_manager.get_status() if RAY_INSTALLED else {"available": False}
@@ -2626,7 +2639,7 @@ async def list_sql_warehouses():
             w["ray_status"] = "IDLE" if w.get("state") == "RUNNING" else "STOPPED"
         w["container"] = await asyncio.to_thread(warehouse_lifecycle.describe, w) if control_ok else {"controllable": False}
     return {
-        "warehouses": warehouses,
+        "warehouses": [_without_address(user, w) for w in warehouses],
         "cluster_sizes": CLUSTER_SIZES,
         "ray_telemetry": ray_status,
         "container_control": {"available": control_ok, "configured": container_control.configured(), "mode": container_control.suspend_mode()}
@@ -2666,13 +2679,13 @@ async def create_sql_warehouse_endpoint(payload: Dict[str, Any], current_user: D
     return wh
 
 @app.get("/api/sql-warehouses/{wh_id}")
-async def get_sql_warehouse_endpoint(wh_id: str):
+async def get_sql_warehouse_endpoint(wh_id: str, request: Request):
     wh = get_sql_warehouse(wh_id)
     if not wh:
         raise HTTPException(status_code=404, detail="Warehouse not found")
     active_pool = ray_manager.actor_pools.get(wh_id, []) if RAY_INSTALLED else []
     wh["active_ray_workers"] = len(active_pool)
-    return wh
+    return _without_address(await resolve_principal(request), wh)
 
 @app.put("/api/sql-warehouses/{wh_id}")
 async def update_sql_warehouse_endpoint(wh_id: str, payload: Dict[str, Any], current_user: Dict[str, Any] = Depends(require_role(["admin", "power_user"]))):
@@ -3651,7 +3664,7 @@ async def execute_sql(payload: QueryRequest, request: Request):
 
         try:
             from web.lineage import record_query_lineage
-            record_query_lineage(query, client="SQL_EDITOR", user=current_user.get("username"))
+            record_query_lineage(query, client="SQL_EDITOR", user=current_user.get("username"), catalog=payload.catalog)
         except Exception:
             pass
 
@@ -4045,7 +4058,7 @@ async def profile_sql(payload: QueryRequest, request: Request):
         if res["success"]:
             try:
                 from web.lineage import record_query_lineage
-                record_query_lineage(query, client="SQL_EDITOR", user=current_user.get("username"))
+                record_query_lineage(query, client="SQL_EDITOR", user=current_user.get("username"), catalog=payload.catalog)
             except Exception:
                 pass
 
@@ -6750,7 +6763,7 @@ async def qualify_sql_endpoint(payload: QualifySqlPayload, current_user: Dict[st
     if len(payload.sql) > 200_000:
         raise HTTPException(status_code=413, detail="The SQL is too large.")
     try:
-        return await asyncio.to_thread(sql_qualify.qualify, payload.sql, payload.catalog)
+        return await asyncio.to_thread(lambda: sql_qualify.qualify(payload.sql, payload.catalog, sql_qualify.tables_for(current_user)))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -7009,10 +7022,13 @@ async def get_dbt_status_endpoint(request: Request):
     current_user = await resolve_principal(request)
     username = current_user.get("username", "admin")
     is_admin = current_user.get("role") == "admin"
-    return get_dbt_status(user=username, is_admin=is_admin)
+    status = get_dbt_status(user=username, is_admin=is_admin)
+    if current_user.get("role") not in ("admin", "power_user"):       # models are theirs to see (like changes and runs)
+        status = {k: v for k, v in status.items() if k not in ("project_dir", "total_models", "total_sources", "total_tests")}
+    return status
 
 @app.get("/api/dbt/models")
-async def list_dbt_models_endpoint():
+async def list_dbt_models_endpoint(current_user: Dict[str, Any] = Depends(require_role(["admin", "power_user"]))):
     from web.dbt_service import list_dbt_models
     from web import dbt_governance
     data = list_dbt_models()
@@ -7275,7 +7291,7 @@ async def close_dbt_model_endpoint(model_name: str, current_user: Dict[str, Any]
         raise HTTPException(status_code=400, detail=str(exc))
 
 @app.get("/api/dbt/models/{model_name}")
-async def get_dbt_model_endpoint(model_name: str):
+async def get_dbt_model_endpoint(model_name: str, current_user: Dict[str, Any] = Depends(require_role(["admin", "power_user"]))):
     from web.dbt_service import get_dbt_model_detail
     detail = get_dbt_model_detail(model_name)
     if not detail:
@@ -7416,7 +7432,7 @@ class DbtModelUpdateRequest(BaseModel):
     description: Optional[str] = None
 
 @app.get("/api/dbt/available-delta-tables")
-async def list_available_delta_tables_endpoint():
+async def list_available_delta_tables_endpoint(current_user: Dict[str, Any] = Depends(require_role(["admin", "power_user"]))):
     from web.dbt_service import list_available_delta_tables
     return {"tables": list_available_delta_tables()}
 
@@ -8483,13 +8499,31 @@ async def download_studio_artifact_file(run_id: str, artifact_path: str):
 # MLflow 2.14+ GenAI & LLM Tracing Endpoints
 # -------------------------------------------------------------------------
 
+def _trace_for(user: Dict[str, Any], request_id: Optional[str]) -> Dict[str, Any]:
+    """A trace holds prompts and answers: it follows the rule of the query history. Somebody else's answers like an unknown one."""
+    from web.experiments import mlflow_get_trace
+    if not request_id:
+        raise HTTPException(status_code=400, detail="request_id is required")
+    trace = mlflow_get_trace(str(request_id))
+    if not trace or not (_sees_all_history(user) or (user.get("username") and trace.get("user_id") == user.get("username"))):
+        raise HTTPException(status_code=404, detail="Trace not found")
+    return trace
+
+
 @app.post("/api/2.0/mlflow/traces/log")
 @app.post("/api/2.0/mlflow/traces")
 async def mlflow_log_trace_api(request: Request):
-    from web.experiments import mlflow_log_trace
+    from web.experiments import TraceConflict, mlflow_log_trace
+    user = await resolve_principal(request)
+    if not user.get("username"):
+        raise HTTPException(status_code=401, detail="Sign in to log a trace.")
     body = await request.json()
+    if str(body.get("experiment_id", "0")) != "0":                 # the default experiment is everybody's
+        await _require_ml_owner(request, "experiment", body.get("experiment_id"))
     try:
-        return mlflow_log_trace(body)
+        return mlflow_log_trace(body, owner=user["username"])
+    except TraceConflict as e:
+        raise HTTPException(status_code=409, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -8508,6 +8542,7 @@ async def mlflow_search_traces_api(
     offset: int = 0
 ):
     from web.experiments import mlflow_search_traces
+    user = await resolve_principal(request)
     exp_ids = None
     if request.method == "POST":
         try:
@@ -8535,21 +8570,17 @@ async def mlflow_search_traces_api(
         max_duration=max_duration,
         search_term=search_term,
         limit=limit,
-        offset=offset
+        offset=offset,
+        only_user=None if _sees_all_history(user) else (user.get("username") or "")
     )
 
 @app.get("/api/2.0/mlflow/traces/get")
 @app.get("/api/2.0/mlflow/traces/{request_id}")
 @app.get("/api/experiments/traces/{request_id}")
-async def mlflow_get_trace_api(request_id: Optional[str] = None, request: Request = None):
-    from web.experiments import mlflow_get_trace
-    rid = request_id or (request.query_params.get("request_id") if request else None)
-    if not rid:
-        raise HTTPException(status_code=400, detail="request_id is required")
-    trace = mlflow_get_trace(rid)
-    if not trace:
-        raise HTTPException(status_code=404, detail="Trace not found")
-    return trace
+async def mlflow_get_trace_api(request: Request, request_id: Optional[str] = None):
+    if request.url.path.endswith("/traces/get"):              # the {request_id} route matches this path too
+        request_id = request.query_params.get("request_id")
+    return _trace_for(await resolve_principal(request), request_id)
 
 @app.post("/api/2.0/mlflow/traces/delete")
 @app.delete("/api/2.0/mlflow/traces/{request_id}")
@@ -8575,22 +8606,28 @@ async def mlflow_log_assessment_api(request: Request, request_id: Optional[str] 
     from web.experiments import mlflow_log_assessment
     body = await request.json()
     tid = request_id or body.get("trace_id") or body.get("request_id")
-    if not tid:
-        raise HTTPException(status_code=400, detail="trace_id is required")
+    user = await resolve_principal(request)
+    tid = _trace_for(user, tid)["request_id"]
+    # a rating is by the session's account; a judge (a model) may be named, next to the account that sent its rating
+    source_type, source_id = str(body.get("source_type") or "HUMAN").strip().upper(), user.get("username") or ""
+    judge = str(body.get("source_id") or "").strip()
+    if source_type != "HUMAN" and judge:
+        source_id = f"{judge} ({source_id})"
     res = mlflow_log_assessment(
         trace_id=tid,
         name=body.get("name", "user_feedback"),
         value=body.get("value", "1"),
         rationale=body.get("rationale", ""),
-        source_type=body.get("source_type", "HUMAN"),
-        source_id=body.get("source_id", "admin")
+        source_type=source_type,
+        source_id=source_id
     )
     return res
 
 @app.get("/api/2.0/mlflow/traces/{request_id}/assessments")
 @app.get("/api/experiments/traces/{request_id}/assessments")
-async def mlflow_get_assessments_api(request_id: str):
+async def mlflow_get_assessments_api(request_id: str, request: Request):
     from web.experiments import mlflow_get_assessments
+    _trace_for(await resolve_principal(request), request_id)
     return {"assessments": mlflow_get_assessments(request_id)}
 
 # -------------------------------------------------------------------------
@@ -8883,7 +8920,7 @@ async def restore_table_endpoint(
     user = await resolve_principal(request)
     path, _ = _versioned_table(user, schema_name, table_name, payload.catalog, "WRITE")
     try:
-        res = restore_table_to_version(path, payload.target_version, user=user["username"])
+        res = restore_table_to_version(path, payload.target_version, user=user["username"], catalog=payload.catalog or "warehouse")
         try:
             from web.lineage import record_query_lineage
             record_query_lineage(f"RESTORE TABLE {schema_name}.{table_name} TO VERSION AS OF {payload.target_version};")
@@ -9665,13 +9702,22 @@ def _pipeline_access(user: Dict[str, Any], pipe: Dict[str, Any]) -> Optional[str
     return {"MANAGE": "manage", "RUN": "run"}.get(granted or "")
 
 
+def _visible_pipeline(user: Dict[str, Any], pipeline_id: str) -> Dict[str, Any]:
+    """Only who may run or manage a pipeline sees it; for everyone else it does not exist."""
+    from web.autoloader import get_pipeline
+    pipe = get_pipeline(pipeline_id)
+    if not pipe or not _pipeline_access(user, pipe):
+        raise HTTPException(status_code=404, detail="Pipeline not found")
+    return pipe
+
+
 @app.get("/api/autoloader/pipelines")
 async def get_autoloader_pipelines(request: Request):
     from web.autoloader import list_pipelines
     current_user = await resolve_principal(request)
     try:
         pipes = [{**p, "my_access": _pipeline_access(current_user, p)} for p in list_pipelines()]
-        return {"pipelines": pipes}
+        return {"pipelines": [p for p in pipes if p["my_access"]]}
     except Exception as e:
         logger.error(f"Error listing autoloader pipelines: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -10069,12 +10115,8 @@ async def create_autoloader_pipeline_endpoint(payload: Dict[str, Any], request: 
 
 
 @app.get("/api/autoloader/pipelines/{pipeline_id}")
-async def get_autoloader_pipeline_endpoint(pipeline_id: str):
-    from web.autoloader import get_pipeline
-    pipe = get_pipeline(pipeline_id)
-    if not pipe:
-        raise HTTPException(status_code=404, detail="Pipeline not found")
-    return pipe
+async def get_autoloader_pipeline_endpoint(pipeline_id: str, request: Request):
+    return _visible_pipeline(await resolve_principal(request), pipeline_id)
 
 
 @app.put("/api/autoloader/pipelines/{pipeline_id}")
@@ -10154,17 +10196,20 @@ async def reset_autoloader_pipeline_checkpoints(pipeline_id: str, request: Reque
 
 
 @app.get("/api/autoloader/pipelines/{pipeline_id}/history")
-async def get_autoloader_pipeline_history(pipeline_id: str, limit: int = 50):
+async def get_autoloader_pipeline_history(pipeline_id: str, request: Request, limit: int = 50):
     from web.autoloader import get_pipeline_history
+    _visible_pipeline(await resolve_principal(request), pipeline_id)
     hist = get_pipeline_history(pipeline_id, limit=limit)
     return {"history": hist}
 
 
 @app.get("/api/autoloader/stats")
-async def get_autoloader_stats_endpoint():
-    from web.autoloader import get_autoloader_stats
-    stats = get_autoloader_stats()
-    return stats
+async def get_autoloader_stats_endpoint(request: Request):
+    from web.autoloader import get_autoloader_stats, list_pipelines
+    user = await resolve_principal(request)
+    if user.get("role") in ("admin", "power_user"):
+        return get_autoloader_stats()
+    return get_autoloader_stats([p["id"] for p in list_pipelines() if _pipeline_access(user, p)])
 
 
 

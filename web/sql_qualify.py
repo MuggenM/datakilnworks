@@ -35,6 +35,14 @@ def _tables_by_catalog() -> Dict[str, List[Tuple[str, str]]]:
     return out
 
 
+def tables_for(user: Optional[Dict[str, Any]]) -> Dict[str, List[Tuple[str, str]]]:
+    """Only the tables the user may read: a completed or ambiguous name would tell that the others exist."""
+    from web.permissions import table_reader
+    can_read = table_reader(user)
+    known = {cat: [(s, t) for s, t in tabs if can_read(cat, s, t)] for cat, tabs in _tables_by_catalog().items()}
+    return {cat: tabs for cat, tabs in known.items() if tabs}
+
+
 def _span(node: exp.Expression) -> Optional[Tuple[int, int]]:
     m = getattr(node, "meta", None) or {}
     return (m["start"], m["end"]) if "start" in m and "end" in m else None

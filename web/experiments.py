@@ -169,6 +169,8 @@ def init_experiments_db():
                     FOREIGN KEY (experiment_id) REFERENCES experiments(experiment_id) ON DELETE CASCADE
                 );
             """)
+            if "user_id" not in {r["name"] for r in conn.execute("PRAGMA table_info(traces)").fetchall()}:
+                conn.execute("ALTER TABLE traces ADD COLUMN user_id TEXT NOT NULL DEFAULT ''")      # '' = from before: admins and power users
             conn.execute("CREATE INDEX IF NOT EXISTS idx_traces_exp ON traces(experiment_id, timestamp_ms DESC);")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_traces_status ON traces(status);")
 
@@ -1932,10 +1934,16 @@ def mlflow_log_span(
     }
 
 
-def mlflow_log_trace(trace_data: Dict[str, Any]) -> Dict[str, Any]:
+class TraceConflict(ValueError):
+    """The trace or span id belongs to somebody else's trace."""
+
+
+def mlflow_log_trace(trace_data: Dict[str, Any], owner: Optional[str] = None) -> Dict[str, Any]:
     """
     Ingests or updates a complete trace with all its spans in a single atomic transaction.
     Accepts Databricks MLflow OpenTelemetry trace schema.
+    `owner` is the account it is logged for, never a name in the data: that account can only update its own traces. None = the studio
+    itself (in-process). A span stays in its trace, and a trace's ratings stay when it is updated.
     """
     init_experiments_db()
     rid = trace_data.get("request_id") or f"tr_{uuid.uuid4().hex[:12]}"
@@ -1966,15 +1974,29 @@ def mlflow_log_trace(trace_data: Dict[str, Any]) -> Dict[str, Any]:
     tot_tokens = p_tokens + c_tokens if (p_tokens + c_tokens) > 0 else int(trace_data.get("total_tokens", 0))
 
     with get_exp_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")                       # the checks and the write are one step
+        found = conn.execute("SELECT user_id FROM traces WHERE request_id = ?", (rid,)).fetchone()
+        if found and owner is not None and found["user_id"] != owner:
+            raise TraceConflict(f"The trace id '{rid}' is already in use.")
+        for sp in spans:
+            other = conn.execute("SELECT 1 FROM spans WHERE span_id = ? AND request_id != ?", (sp.get("span_id") or "", rid)).fetchone()
+            if other:
+                raise TraceConflict(f"The span id '{sp.get('span_id')}' is already in use in another trace.")
         conn.execute("""
-            INSERT OR REPLACE INTO traces (
+            INSERT INTO traces (
                 request_id, experiment_id, name, timestamp_ms, execution_time_ms, status,
-                request, response, tags, total_tokens, prompt_tokens, completion_tokens, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                request, response, tags, total_tokens, prompt_tokens, completion_tokens, created_at, user_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(request_id) DO UPDATE SET
+                experiment_id = excluded.experiment_id, name = excluded.name, timestamp_ms = excluded.timestamp_ms,
+                execution_time_ms = excluded.execution_time_ms, status = excluded.status, request = excluded.request,
+                response = excluded.response, tags = excluded.tags, total_tokens = excluded.total_tokens,
+                prompt_tokens = excluded.prompt_tokens, completion_tokens = excluded.completion_tokens, created_at = excluded.created_at;
         """, (
             rid, exp_id, name, ts_ms, exec_ms, status,
-            req_str, resp_str, tags_str, tot_tokens, p_tokens, c_tokens, now_str
+            req_str, resp_str, tags_str, tot_tokens, p_tokens, c_tokens, now_str, owner or ""
         ))
+        conn.execute("DELETE FROM spans WHERE request_id = ?", (rid,))
 
         for sp in spans:
             sid = sp.get("span_id") or f"sp_{uuid.uuid4().hex[:10]}"
@@ -2076,12 +2098,17 @@ def mlflow_search_traces(
     max_duration: Optional[float] = None,
     search_term: Optional[str] = None,
     limit: int = 50,
-    offset: int = 0
+    offset: int = 0,
+    only_user: Optional[str] = None
 ) -> Dict[str, Any]:
-    """Searches traces with multi-criteria filtering and pagination."""
+    """Searches traces with multi-criteria filtering and pagination. `only_user` limits it (the count too) to that account's traces."""
     init_experiments_db()
     conditions = []
     params = []
+
+    if only_user is not None:
+        conditions.append("(user_id = ? AND user_id != '')")
+        params.append(only_user)
 
     if experiment_ids:
         placeholders = ",".join("?" for _ in experiment_ids)

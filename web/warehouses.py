@@ -423,6 +423,19 @@ def resolve_sql_warehouse(warehouse_id: Optional[str] = None) -> Optional[Dict[s
     return wh or next((w for w in warehouses if w.get("is_default")), warehouses[0] if warehouses else None)
 
 
+def apply_warehouse_limits(conn, warehouse_id: Optional[str]) -> None:
+    """Only the threads and memory of a warehouse (the default one's if it is gone), for background work in the studio: it neither
+    starts the warehouse nor counts as using it, or a frequent check would keep it running."""
+    known = load_sql_warehouses()
+    wh = next((w for w in known if w["id"] == warehouse_id), None) or next((w for w in known if w.get("is_default")), None)
+    if wh:
+        try:
+            conn.sql(f"SET threads = {int(wh.get('threads', 4))};")
+            conn.sql(f"SET max_memory = '{wh.get('max_memory', '4GB')}';")
+        except Exception as e:
+            logger.warning(f"Could not apply the limits of warehouse {wh['id']}: {e}")
+
+
 def apply_warehouse_compute(conn, warehouse_id: Optional[str] = None) -> Dict[str, Any]:
     """Applies threads and max_memory from the active/requested SQL Warehouse onto the DuckDB connection."""
     warehouses = load_sql_warehouses()

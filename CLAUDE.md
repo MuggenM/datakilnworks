@@ -286,7 +286,8 @@ docker compose exec datakilnworks-studio python scratch/test_sql_native_inferenc
   longer see = ERROR until the alert is saved again (an older alert on a saved query too). The saved-query rule is
   `saved_queries.access_level`. **Notifications** (`clean_notifications`, `_send_notifications`; column `notifications`): only an admin or
   power user sets them and the owner's role is checked again at each send; on a state change (a first OK is none), or at every
-  triggered check; they carry name, states and condition, never a value or error; viewers never see the targets. A target column
+  triggered check; they carry name, states and condition, never a value or error; viewers never see the targets. A check
+  gets only its warehouse's threads and memory (`apply_warehouse_limits`: it never starts the warehouse or counts as use). A target column
   missing from a result with several columns is an ERROR. Tests: `scratch/test_settings_and_alert_notifications.py` (also e-mail
   settings and branding), `scratch/test_alert_access.py`, `scratch/verify_alert_access_ui.py`
   (throwaway studio `alui` on 8129).
@@ -306,7 +307,9 @@ docker compose exec datakilnworks-studio python scratch/test_sql_native_inferenc
   rule, one of these. **SQL for non-admins** (`enforce._gate_sandbox`, with or without policies): no ATTACH / DETACH / INSTALL / LOAD /
   EXPORT / PREPARE / secrets; table functions are default deny (`SANDBOX_TABLE_FUNCS` + `FILE_SCAN_FUNCS`); a scan of a table's files
   needs the rights of that table (`_check_scan_access`; a portal build's audience via `audience_user`), a `volumes/<catalog>/` path
-  that catalog's; links out of the warehouse and the secrets dirs are refused; COPY TO only writes volumes and exports; SQL that cannot
+  that catalog's; links out of the warehouse and the secrets dirs are refused; `enforce.resolve_path` names a table only
+  from folders that are written out (never from the part of a name before a wildcard), refuses a wildcard that could reach a link or has
+  a backslash, and a link to another table; COPY TO only writes volumes and exports; SQL that cannot
   be analysed is refused when it could reach a file (`_UNVERIFIED_RISKY`). **Writes** (`permissions._enforce_write`, inside
   `enforce_sql_permissions`): WRITE on the target's catalog or MODIFY on the table, READ on the sources; the chosen catalog goes
   through `default_catalog_for` (a compute node does `USE` on it). **Jobs** (`workflow._task_account`): the owner's account is resolved
@@ -324,7 +327,9 @@ docker compose exec datakilnworks-studio python scratch/test_sql_native_inferenc
   query = the history rule by `lineage_edges.recorded_by` (pass `user=` to `record_query_lineage`; unknown author = admin / power_user
   only), a saved query and a dashboard = their own access rule (node, links and text; a deleted one = admins), a job = `may_access`; a
   file only a hidden text names is hidden, links between readable tables stay. `upsert_edge` replaces text, author and job together (an
-  editor text used to inherit a job's id, and with it the job's readers). A new kind of node or text needs its rule there. Test:
+  editor text used to inherit a job's id, and with it the job's readers). A new kind of node or text needs its rule there. A catalog that
+  is written out stays in the node's id (`table_ref`; dropping it showed a private table's name to everyone), a scan never deletes
+  recorded links (`_RECORDED`: editor queries, Auto Loader, streams; only when their table is gone), counts are of what is shown. Test:
   `scratch/test_lineage_access.py`. **Scheduled exports** run as the creator's full account, who must still see the dashboard; only
   the creator and admins see or change one. **Listings** (search, autocomplete, Genie, copilot, playground tables, lineage): filtered
   with `permissions.table_reader(user)` AFTER any cache; `extract_schema_context` puts sample rows in LLM prompts, so every caller
@@ -337,6 +342,12 @@ docker compose exec datakilnworks-studio python scratch/test_sql_native_inferenc
   (`mounts.check_mount_request`): stored credentials are used only for the mount's owner (now stored) or an admin. **Dashboards**:
   `_dashboard_level` / `_widget_dashboard` (an unknown id is 404; `level_for` alone answers viewer for it); restoring a version keeps the
   current `portal` release and runs `_portal_rule`. **Experiments and runs**: everyone looks, the owner or an admin changes them.
+  **LLM traces** hold prompts and answers: the history rule (`_trace_for`; `traces.user_id` = the session's account, '' = from before = admin /
+  power_user only; a trace or span id in use elsewhere = 409; updating a trace keeps its ratings). A rating's `source_id` is the session's
+  account (a judge: "name (account)"). **Auto Loader pipelines**: only who may run or manage one (`_visible_pipeline`, the totals too).
+  **dbt models, sources and tables**: admin or power user. **Warehouse and node addresses**: `_without_address`. **`/api/sql/qualify`**:
+  `sql_qualify.tables_for(user)`. **Versions of a table in an S3 mount**: `time_travel.get_delta_table(catalog=)` uses that catalog's
+  mount, never another one's credentials.
   Tests: `scratch/test_sql_file_access.py`, `test_file_route_access.py`, `test_route_access.py`.
 
 - **CREATE / DROP / ALTER TABLE in SQL** (`web/sql_kind.py`, used by the studio and `compute_worker.py`): only duckrun writes Delta

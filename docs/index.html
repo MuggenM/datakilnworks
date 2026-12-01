@@ -774,7 +774,7 @@ SELECT name, region FROM warehouse.hr.employees;
           <li>Values are compared as numbers when both are numeric, otherwise as text. Text comparisons with equals and not equals ignore upper and lower case.</li>
           <li>If there is no row, or the value is NULL, only <em>IS NULL</em> triggers the alert. <em>IS NULL</em> also treats empty text, <code>NaN</code> and the words <code>none</code> and <code>null</code> as empty.</li>
           <li>A check always has the rights of the alert's <strong>owner</strong> (the person who created it), as in the SQL editor: the same catalog access, masks and row filters. This stays the same when an administrator edits or runs it. If the owner no longer has an active studio account, checks stop with <em>ERROR</em>.</li>
-          <li>Checks run in the studio. The <em>Compute Endpoint</em> choice has no effect. Write table names in full (<code>catalog.schema.table</code>).</li>
+          <li>Checks run in the studio, with the threads and memory of the warehouse you choose under <em>Threads and memory of</em>. They don't start that warehouse or keep it running. Write table names in full (<code>catalog.schema.table</code>).</li>
         </ul>
         <div class="table-wrapper">
           <table>
@@ -1158,6 +1158,7 @@ WHERE trip_distance > 0 AND total_amount > 0</code></pre>
           <li><strong>Azure Blob Storage and Google Cloud Storage:</strong> set the source to <code>azure://container/prefix/</code> or <code>gcs://bucket/prefix/</code> (note <code>gcs://</code>, not <code>gs://</code>) and pick an <em>Azure Blob Storage</em> or <em>Google Cloud Storage</em> mount. Azure takes a connection string or an account name and key; GCS takes an HMAC key and secret (<em>Cloud Storage &gt; Settings &gt; Interoperability</em>) and is reached through its S3-compatible API. Files are read in place, quarantine works as for S3, and both are sources only: a pipeline cannot write its table there, and these mounts are not queryable as catalogs yet.</li>
           <li><strong>S3 bucket events (instant, no polling):</strong> instead of listing the bucket every few seconds, let the bucket tell Data Kiln Works. An administrator opens <em>S3 events</em> at the top of the Auto-Loader view, creates an <strong>access token</strong> (shown once, stored only as a hash, revocable) and copies the <strong>receiver URL</strong> (<code>/hooks/s3-events</code>). MinIO is pointed at it with <code>mc admin config set ALIAS notify_webhook:dkw endpoint=&lt;URL&gt; auth_token=&lt;token&gt;</code>, a service restart and <code>mc event add ALIAS/BUCKET arn:minio:sqs::dkw:webhook --event put</code>; Garage and any S3-compatible server that can POST S3 event JSON with an <code>Authorization: Bearer</code> header work the same way. Then choose <em>S3 events</em> as the polling interval of an <code>s3://</code> pipeline. An event only <strong>wakes</strong> the pipeline: what it loads still comes from listing the bucket, so a forged, repeated or lost event can never load anything wrong. Only object-created events for a key under the pipeline's prefix that matches its file pattern (and is not hidden, <code>.tmp</code>/<code>.part</code> or under <code>_quarantine/</code>) count; a burst of uploads starts one run (debounce of <code>S3_EVENTS_DEBOUNCE</code> seconds, default 2), events during a run cause exactly one more run, and a low-frequency <em>safety-net rescan</em> (default 5 minutes) catches events lost to a restart or a network problem. S3 events are an alternative to a cron schedule and to file events. The dialog for the events shows each pipeline's wake count, last event and last run and the recent notifications. If you use an IP allowlist, allow the bucket server's address, since the receiver is called by it and not by a browser.</li>
           <li><strong>Lineage:</strong> the source Volume appears as a node in the lineage graph.</li>
+          <li><strong>Who sees a pipeline:</strong> its creator, administrators, power users and anyone it is shared with. The totals only count those pipelines.</li>
           <li><strong>Governance:</strong> ingestion runs as the pipeline owner, and tags propagate to the target table.</li>
         </ul>
 
@@ -1309,6 +1310,7 @@ WHERE trip_distance > 0 AND total_amount > 0</code></pre>
         <p>
           The Tracing interface renders an interactive Gantt chart visualizing execution timing, span dependencies, and token usage breakdown. Operators can log qualitative human feedback through the <strong>Trace Assessment Modal</strong> (1-5 Star Ratings, Thumbs Up/Down, and Rationale notes).
         </p>
+        <p>A trace contains prompts and answers, so you only see your own; administrators and power users see all of them, including older traces without an owner. A rating is recorded under the account that gave it. Only the owner of a trace can update it, and only administrators and power users can delete one.</p>
 
         <h3 id="prompt-playground">Prompt Playground (Multi-Model A/B Benchmark)</h3>
         <p>
@@ -1963,7 +1965,7 @@ curl -X POST http://localhost:8891/api/models/tip_predictor/score \
           <div class="callout-body">
             <div class="callout-title">Q: Can I run DataKilnWorks on Apple Silicon M-series chips?</div>
             <p>
-              Yes. The Docker container and underlying DuckDB/Ray binaries natively support ARM64. Execution utilizes Apple Silicon performance cores with full hardware acceleration.
+              This has not been tested: CI builds and tests x86_64 only. You can try building the image on your Mac, which makes an ARM64 image if every package is available for ARM64. Check it before you rely on it.
             </p>
           </div>
         </div>
