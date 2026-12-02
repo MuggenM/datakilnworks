@@ -31,7 +31,9 @@ class Budget:
         self.seconds = max(0, round(self.deadline - time.monotonic()))
         self.cache: Dict[Tuple[str, str], str] = {}
         self.calls = 0
-        self.cancelled = False
+        self.cancelled = False          # the user cancelled the query
+        self.timed_out = False          # AI_QUERY_TIMEOUT passed (execute_sql's timer)
+        self.models = set()
         self.lock = threading.Lock()
 
 
@@ -84,6 +86,7 @@ def chat(model: str, text: Optional[str], budget: Budget) -> Optional[str]:
         if left <= 0:
             raise AiQueryError(f"ai_query took longer than {budget.seconds} s")
         budget.calls += 1
+        budget.models.add(model)
 
     api_key = (cfg.get("local_openai_api_key") or "").strip()
     headers = {"Content-Type": "application/json"}
@@ -92,7 +95,7 @@ def chat(model: str, text: Optional[str], budget: Budget) -> Optional[str]:
     wait = min(CALL_TIMEOUT, left)
     body = {"model": model, "messages": [{"role": "user", "content": text}], "stream": False}
     try:
-        answer = _post(f"{base}/chat/completions", body, headers, wait)
+        answer = _post(f"{base}/chat/completions", body, headers, wait, budget)
     except requests.exceptions.Timeout:
         raise AiQueryError(f"the LLM server did not answer within {wait:.0f} s")
     except requests.exceptions.RequestException:
@@ -102,7 +105,7 @@ def chat(model: str, text: Optional[str], budget: Budget) -> Optional[str]:
     return answer
 
 
-def _post(url: str, body: dict, headers: dict, wait: float) -> str:
+def _post(url: str, body: dict, headers: dict, wait: float, budget: Budget) -> str:
     """One POST, no redirect followed, the whole exchange within `wait` seconds, at most 32 KB read."""
     done = threading.Event()
     box: dict = {}
@@ -118,8 +121,14 @@ def _post(url: str, body: dict, headers: dict, wait: float) -> str:
             done.set()
 
     threading.Thread(target=run, daemon=True, name="ai-query-call").start()
-    if not done.wait(wait):
-        raise requests.exceptions.Timeout()
+    end = time.monotonic() + wait
+    while not done.wait(0.25):          # a cancel or the statement's timeout stops the wait, not only the end of this call
+        if budget.cancelled:
+            raise AiQueryError("the query was cancelled")
+        if budget.timed_out:
+            raise AiQueryError(f"ai_query took longer than {budget.seconds} s")
+        if time.monotonic() >= end:
+            raise requests.exceptions.Timeout()
     if "error" in box:
         raise box["error"]
     status = box["status"]

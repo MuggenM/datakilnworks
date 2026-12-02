@@ -30,6 +30,9 @@ class Fake:
         fake = self
         class H(BaseHTTPRequestHandler):
             def log_message(self, *a): pass
+            def handle(self):
+                try: super().handle()
+                except (BrokenPipeError, ConnectionResetError): pass          # a client that stopped waiting (cancel, timeout)
             def _send(self, code, obj=None, headers=None, raw=None):
                 body = raw if raw is not None else json.dumps(obj).encode()
                 self.send_response(code)
@@ -57,6 +60,10 @@ class Fake:
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
     def posts(self): return [r for r in self.requests if r[0] == "POST"]
+
+
+NODE = Fake(); NODE.mode = "status:500"          # stands in for the warehouse's compute node: records what reaches it
+os.environ["WH_STARTER_ENDPOINT"] = f"http://127.0.0.1:{NODE.server.server_port}"
 
 
 def section_settings():
@@ -184,9 +191,103 @@ def section_call():
     other.server.shutdown()
 
 
-SECTIONS = {"settings": section_settings, "call": section_call}
+def section_sql():
+    print("== sql", flush=True)
+    import pyarrow as pa
+    from deltalake import write_deltalake
+    from fastapi.testclient import TestClient
+    from web import auth, ai_sql, llm_settings as ls, serving
+    from web.governance import tags, policies
+    import web.app as app_module
+    write_deltalake(f"{WH}/dbo/notes", pa.table({"txt": ["a", "b", "c"], "secret": ["TOPSECRET"] * 3}))
+    serving.init_serving_db()
+    fake = Fake()
+    ls.save_llm_config({"local_openai_base_url": fake.url, "local_openai_api_key": "__CLEAR__", "ai_query_models": ["small-model"]})
+    for name, role in (("paula", "power_user"), ("alice", "user")):
+        if not auth.get_user_by_username(name): auth.create_user(name, "userpass1234", name.title(), role=role)
+    with auth.get_db_connection() as c: c.execute("UPDATE users SET must_change_password = 0")
+    def client(name):
+        c = TestClient(app_module.app, client=("203.0.113.7", 50000))
+        c.cookies.set(auth.COOKIE_NAME, auth.create_access_token(auth.get_user_by_username(name)))
+        return c
+    ADMIN, PAULA, ALICE = client("admin"), client("paula"), client("alice")
+    def sql(c, q, **kw): return c.post("/api/sql/execute", json=dict({"query": q}, **kw)).json()
+
+    Q = "SELECT txt, ai_query('small-model', txt) AS ans FROM dbo.notes ORDER BY txt"
+    n = len(NODE.posts())
+    r = sql(ADMIN, Q)
+    check("admin_gets_answers: one answer per row", r.get("success") and [row["ans"] for row in r["rows"]] == ["ECHO:a", "ECHO:b", "ECHO:c"], r)
+    check("admin_gets_answers: the answer counts the calls", r.get("llm_calls") == 3, r.get("llm_calls"))
+    check("not_on_compute_node: the node got nothing", len(NODE.posts()) == n, NODE.posts()[n:])
+    check("no token or reserved name in the answer", "ai_query_llm" not in json.dumps(r), r)
+    r2 = sql(ADMIN, "SELECT 1 AS one")
+    check("(a query without ai_query still goes to the node first)", len(NODE.posts()) > n, len(NODE.posts()))
+    r = sql(PAULA, Q)
+    check("power_user_too", r.get("success") and len(r["rows"]) == 3, r)
+
+    n = len(fake.posts())
+    r = sql(ALICE, Q)
+    check("plain_user_refused: an error", not r.get("success") and "administrators and power users" in (r.get("error") or ""), r)
+    check("plain_user_refused: nothing reached the server", len(fake.posts()) == n)
+    r = sql(ALICE, "SELECT ai_query('employee_turnover_predictor', {'tenure_years': 0.5, 'salary': 40000, 'satisfaction_score': 0.2, 'overtime_hours': 20}) AS v")
+    check("plain_user_registered_model_ok", r.get("success") and str(r["rows"][0]["v"]).startswith("DEMO"), r)
+    for q in ('SELECT "AI_QUERY"(\'small-model\', txt) FROM dbo.notes', "WITH c AS (SELECT Ai_Query('small-model', txt) a FROM dbo.notes) SELECT * FROM c",
+              "SELECT * FROM (SELECT ai_query(txt, 'x') AS z FROM dbo.notes)"):
+        r = sql(ALICE, q)
+        check(f"plain user refused, also for: {q[:45]}", not r.get("success") and len(fake.posts()) == n, r)
+
+    tags.create_definition("aiq")
+    tags.set_tag(catalog="warehouse", schema_name="dbo", table_name="notes", column_name="secret", tag_key="aiq", tag_value="s")
+    policies.create_policy({"name": "aiq mask", "tag_key": "aiq", "tag_value": "s", "mask_type": "redact"})
+    n = len(fake.posts())
+    r = sql(PAULA, "SELECT ai_query('small-model', secret) AS v FROM dbo.notes LIMIT 1")
+    sent = [b["messages"][0]["content"] for m, p, h, b in fake.posts()[n:]]
+    check("masked_value_sent_masked: the server got the mask", r.get("success") and sent and all("TOPSECRET" not in x for x in sent), (r, sent))
+    for pol in policies.list_policies(): policies.delete_policy(pol["id"])
+
+    for q, want in (("SELECT AI_QUERY('m', x) FROM t", True), ('SELECT "ai_query"(\'m\', x) FROM t', True),
+                    ("WITH c AS (SELECT ai_query('m', 'x') a) SELECT * FROM c", True), ("SELECT * FROM (SELECT ai_query(col, 'x') FROM t)", True),
+                    ("SELECT ai_query('m', 'x' FROM", True), ("SELECT 'ai_query' AS s", False), ("SELECT 1", False),
+                    ("SELECT ai_query('employee_turnover_predictor', 'x')", False)):
+        check(f"detect_variants: {q[:50]!r} -> {want}", ai_sql.detect_llm_use(q) is want, ai_sql.detect_llm_use(q))
+
+    n = len(fake.posts())
+    for q in ("SELECT ai_query_llm('x', 'small-model', 't')", 'SELECT "AI_QUERY_LLM"(\'x\', \'small-model\', \'t\')'):
+        r = sql(ADMIN, q)
+        check(f"reserved_name: refused for admin too ({q[:30]})", not r.get("success") and "reserved" in (r.get("error") or ""), r)
+    check("reserved_name: nothing reached the server", len(fake.posts()) == n)
+    r = sql(ADMIN, "CREATE VIEW llmview AS SELECT ai_query('small-model', txt) AS a FROM dbo.notes")
+    check("an LLM call is not stored in a view", not r.get("success") and "view" in (r.get("error") or "").lower(), r)
+    r = sql(ADMIN, "SELECT ai_query('big-model', txt) FROM dbo.notes")
+    check("a model that is not allowed fails the query", not r.get("success") and "not allowed" in (r.get("error") or ""), r)
+
+    os.environ["AI_QUERY_MAX_CALLS"] = "2"
+    r = sql(ADMIN, "SELECT ai_query('small-model', txt || 'L') AS v FROM dbo.notes")
+    check("limit_fails_query: an error, no partial rows", not r.get("success") and "limited to 2" in (r.get("error") or "") and not r.get("rows"), r)
+    os.environ.pop("AI_QUERY_MAX_CALLS")
+
+    fake.mode = "sleep:30"
+    os.environ["AI_QUERY_TIMEOUT"] = "3"
+    t = time.time(); r = sql(ADMIN, "SELECT ai_query('small-model', txt || 'T') AS v FROM dbo.notes")
+    check("timeout_interrupts: an error within 10 s", not r.get("success") and "took longer than 3 s" in (r.get("error") or "") and time.time() - t < 10,
+          (r, time.time() - t))
+    os.environ.pop("AI_QUERY_TIMEOUT")
+
+    box = {}
+    th = threading.Thread(target=lambda: box.setdefault("r", sql(ADMIN, "SELECT ai_query('small-model', txt || 'C') AS v FROM dbo.notes", execution_id="exec_llm_cancel")))
+    t = time.time(); th.start(); time.sleep(2)
+    cr = ADMIN.post("/api/sql/cancel/exec_llm_cancel").json()
+    th.join(15)
+    r = box.get("r") or {}
+    check("cancel: the query stops", cr.get("success") and r.get("cancelled") is True and time.time() - t < 10, (cr, r, time.time() - t))
+    fake.mode = "echo"
+    check("the budgets are released", ai_sql._BUDGETS == {}, ai_sql._BUDGETS)
+    fake.server.shutdown()
+
+
+SECTIONS = {"settings": section_settings, "call": section_call, "sql": section_sql}
 for name, fn in SECTIONS.items():
     if len(sys.argv) > 1 and name not in sys.argv[1:]: continue
     fn()
 print("\n" + ("ALL TESTS PASSED" if not FAIL else f"FAILED ({len(FAIL)}): {FAIL}"), flush=True)
-sys.exit(1 if FAIL else 0)
+os._exit(1 if FAIL else 0)          # Ray (started by the studio for its warehouse) would otherwise decide the exit code
