@@ -1,6 +1,6 @@
 # Design: running your own models in a locked-down container
 
-Status: draft, waiting for approval. Approach A was chosen on 2026-12-02.
+Status: approved on 2026-12-02 (approach A; scikit-learn, XGBoost and LightGBM go into the image).
 
 ## Why
 
@@ -86,11 +86,11 @@ the studio, which holds every key and can read all data. Anyone with a notebook 
 No change: the existing rules for the model registry and serving apply. The input rows come from SQL that has already been
 checked, so the runner only ever sees what the caller may see.
 
-## Libraries in the image (open, see the question)
+## Libraries in the image (decided)
 
-A model can only be loaded with the library it was trained with, in a matching version. The image doesn't contain
-scikit-learn, XGBoost or LightGBM today. The proposal is to add a fixed set to `requirements.txt` and the lock file, so that
-notebooks and the runner have the **same** versions.
+A model can only be loaded with the library it was trained with, in a matching version. The user chose to add
+**scikit-learn, XGBoost and LightGBM** to `requirements.txt` and the lock file, so that notebooks and the runner have the **same**
+versions (the image needs a rebuild).
 
 ## Tests
 

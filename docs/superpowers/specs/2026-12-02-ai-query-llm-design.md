@@ -1,7 +1,6 @@
 # Design: `ai_query` with a local LLM
 
-Status: draft, waiting for approval. The direction was agreed on 2026-12-02: local models only, for admins and power users,
-with limits on rows and time.
+Status: approved on 2026-12-02: local models only, for admins and power users, with limits on rows and time.
 
 ## Why
 
@@ -23,6 +22,8 @@ reached on their own network.
   returning a partial result) and `AI_QUERY_TIMEOUT` seconds in total (default 120; then the query is interrupted). Each call
   has 60 s, the input is cut off at 8,000 characters, and the answer is capped at 32 KB. Identical (model, input) pairs within a
   statement are asked only once.
+- **Allowed models:** the settings hold a list of the server's models that `ai_query` may use (Claude's call: the server offers
+  many models, including very large ones). It starts with the one the user chose, a 7B SQL model. Another name is refused.
 - Every failure (server not reachable, unknown model, timeout, limit) fails the query with a message that says why. A
   placeholder answer never appears.
 
@@ -39,10 +40,10 @@ Cloud LLMs; streaming; `ai_query` on the portal (its apps allow no functions lik
 - `web/ai_llm.py`: `chat(model, text)` sends `POST <base>/chat/completions` with redirects off and the timeouts above, using
   the same address check as the settings.
 - Running: `execute_sql` detects (with sqlglot) a statement that calls `ai_query` with an LLM. Such a statement does not go to
-  a compute node or Ray. It runs in a worker thread on **its own** DuckDB connection, where `ai_query` is registered with a
-  budget for this statement (calls, deadline, cache). When the deadline passes, the connection is interrupted. The studio's
+  a compute node or Ray. It runs in a worker thread on the local path, on a cursor of its own (as the SQL editor's local path already does), with its `ai_query` calls rewritten to a reserved
+  function that carries a random token for this statement, which maps to its budget (calls, deadline, cache). When the deadline passes, the connection is interrupted. The studio's
   shared connection is never used from that thread (the rule in CLAUDE.md).
-- History: the query is recorded as usual, plus the number of LLM calls.
+- History: the query is recorded as usual. The answer and the studio log carry the number of LLM calls (no change to the history table).
 - The manual, the README, `FEATURE_COMPARISON.md` and CLAUDE.md (the "Known trap" line) are updated.
 
 ## Tests
