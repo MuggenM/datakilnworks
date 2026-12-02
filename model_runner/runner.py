@@ -7,14 +7,14 @@ Every model file (keyed by its SHA-256) gets ONE worker process (worker.py) unde
 0700 folder, started with `python -I`, an environment without secrets and resource limits. A worker answers its requests one at a time.
 A load or prediction that takes too long kills the worker, and so does stopping an idle one: every process of its uid is killed.
 
-  POST /predict {"sha256", "model_b64"?, "records": [dict], "columns": [str] | null}
+  POST /predict {"sha256", "records": [dict], "columns": [str] | null}
        200 {"predictions", "probabilities", "features"} | 409 {"error": "need_model"} | 422 {"error": ...} | 401 | 413
+  POST /model/<sha256>  the model file as the raw body, streamed to a staging file and checked against the SHA-256 (after a 409)
+       200 {"ok": true} | 413 | 422 | 401
   GET  /health  {"ok": true, "workers": n}
 Both need `Authorization: Bearer <token>` (MODEL_RUNNER_TOKEN, else the file MODEL_RUNNER_TOKEN_FILE, created 0600 when missing).
 """
 import asyncio
-import base64
-import binascii
 import hashlib
 import hmac
 import json
@@ -55,14 +55,17 @@ LOAD_TIMEOUT = _num("MODEL_RUNNER_LOAD_TIMEOUT", 60)
 PREDICT_TIMEOUT = _num("MODEL_RUNNER_PREDICT_TIMEOUT", 30)
 IDLE_SECONDS = _num("MODEL_RUNNER_IDLE_SECONDS", 600)
 MAX_WORKERS = max(1, int(_num("MODEL_RUNNER_MAX_WORKERS", 8)))
-MAX_MODEL_MB = _num("MODEL_RUNNER_MAX_MODEL_MB", 500)
+MAX_MODEL_MB = _num("MODEL_RUNNER_MAX_MODEL_MB", 200)          # 8 workers x 200 MB fit the 2 GB tmpfs
 WORKER_MEMORY_MB = int(_num("MODEL_RUNNER_WORKER_MEMORY_MB", 2048))
 UID_BASE = int(_num("MODEL_RUNNER_UID_BASE", 30001))
 UID_COUNT = int(_num("MODEL_RUNNER_UID_COUNT", 64))
 WORK_DIR = os.environ.get("MODEL_RUNNER_WORK_DIR", "/tmp/models")
 TOKEN_FILE = os.environ.get("MODEL_RUNNER_TOKEN_FILE", "/run/model-runner-token/token")
 MAX_ANSWER = 8 << 20
-MAX_BODY = int(MAX_MODEL_MB * 1.4 * (1 << 20)) + (16 << 20)          # the model in base64 plus the records
+MAX_MODEL_BYTES = int(MAX_MODEL_MB * (1 << 20))
+MAX_REQUEST = 32 << 20          # a /predict body: records only (the model file comes through /model/<sha>)
+MAX_STAGED = 4                  # uploaded model files waiting for their worker
+STAGED_SECONDS = 120
 # Not secrets: they keep numeric libraries to one thread, so a worker stays within its process limit.
 WORKER_ENV = {"OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1", "MKL_NUM_THREADS": "1", "LANG": "C.UTF-8"}
 _SHA = re.compile(r"^[0-9a-f]{64}$")
@@ -115,8 +118,8 @@ def _reason(error: str, stage: str) -> str:
     return f"the model failed: it could not be loaded{kind}" if stage == "load" else f"the model failed: it could not score these inputs{kind}"
 
 
-def _kill_uid(uid: int):
-    """SIGKILL every process of this uid (a model may have forked and left its process group)."""
+def _kill_uid(uid: int) -> bool:
+    """SIGKILL every process of this uid (a model may have forked and left its process group). False when some survived."""
     for _ in range(100):
         found = False
         for pid in os.listdir("/proc"):
@@ -131,34 +134,50 @@ def _kill_uid(uid: int):
             except (OSError, ValueError, StopIteration):
                 continue
         if not found:
-            return
+            return True
         time.sleep(0.05)
+    return False
 
 
 def _wipe(top: str):
-    """Remove a worker's folder. The runner is root WITHOUT DAC_OVERRIDE (compose cap_drop ALL), so a folder the worker owns (0700) is
-    first given back to root (CAP_CHOWN), never following a link; the worker's processes are already gone."""
-    stack, seen = [top], 0
-    while stack and seen < 100000:
-        d = stack.pop()
-        seen += 1
-        try:
-            st = os.lstat(d)
-            if not stat.S_ISDIR(st.st_mode):
-                continue
-            os.chown(d, 0, 0, follow_symlinks=False)
-            os.chmod(d, 0o700)
-            with os.scandir(d) as it:
-                stack.extend(e.path for e in it if e.is_dir(follow_symlinks=False))
-        except OSError:
-            continue
-    shutil.rmtree(top, ignore_errors=True)
+    """Remove a worker's folder. The runner is root WITHOUT DAC_OVERRIDE (compose cap_drop ALL), so every folder the worker owns is first
+    given back to root (CAP_CHOWN) and opened 0700, by name relative to its parent's fd: a link is never followed. Every process of the
+    worker's uid is gone before this runs."""
+    parent_path, name = os.path.split(os.path.abspath(top))
+    try:
+        parent = os.open(parent_path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return
+    try:
+        _take_back(parent, name, 0)
+        shutil.rmtree(name, dir_fd=parent, ignore_errors=True)
+    finally:
+        os.close(parent)
+
+
+def _take_back(parent: int, name: str, depth: int):
+    if depth > 200:
+        return
+    try:
+        st = os.stat(name, dir_fd=parent, follow_symlinks=False)
+        if not stat.S_ISDIR(st.st_mode):
+            return
+        os.chown(name, 0, 0, dir_fd=parent, follow_symlinks=False)
+        os.chmod(name, 0o700, dir_fd=parent)          # a directory owned by root now: nobody else can swap it
+        fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+    except OSError:
+        return
+    try:
+        for entry in os.listdir(fd):
+            _take_back(fd, entry, depth + 1)
+    finally:
+        os.close(fd)
 
 
 def _limits():
     mem = WORKER_MEMORY_MB << 20
     resource.setrlimit(resource.RLIMIT_AS, (mem, mem))
-    resource.setrlimit(resource.RLIMIT_CPU, (int(LOAD_TIMEOUT + PREDICT_TIMEOUT) * 4, int(LOAD_TIMEOUT + PREDICT_TIMEOUT) * 4))
+    # No RLIMIT_CPU: it counts over the worker's whole life and killed busy workers; each request has its wall-clock limit instead.
     resource.setrlimit(resource.RLIMIT_NOFILE, (64, 64))
     resource.setrlimit(resource.RLIMIT_NPROC, (64, 64))
     resource.setrlimit(resource.RLIMIT_FSIZE, (64 << 20, 64 << 20))
@@ -176,14 +195,15 @@ class Worker:
         self.dead = False
 
     # -- process ----------------------------------------------------------------------------------------------------------------
-    def start(self, data: bytes):
-        _kill_uid(self.uid)
+    def start(self, staged: str):
+        """Start from an uploaded model file (moved into the slot folder)."""
+        if not _kill_uid(self.uid):
+            raise Failed("the model runner could not free a worker slot")
         _wipe(self.dir)
         os.makedirs(self.dir, mode=0o700)
         path = os.path.join(self.dir, "model.pkl")
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o400)
-        with os.fdopen(fd, "wb") as f:
-            f.write(data)
+        os.rename(staged, path)
+        os.chmod(path, 0o400)
         os.chown(path, self.uid, self.uid)
         os.chown(self.dir, self.uid, self.uid)          # last: the runner has no DAC_OVERRIDE, it could not write into it afterwards
         self.proc = subprocess.Popen([sys.executable, "-I", WORKER, path], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -314,47 +334,74 @@ def _validated(answer, n):
 # -- the pool --------------------------------------------------------------------------------------------------------------------
 _POOL: dict = {}
 _POOL_LOCK = threading.Lock()
+_STOPPING: set = set()          # slots whose worker is being stopped: never given to a new model before that has finished
+_STAGED: dict = {}              # sha -> (path, time) of uploaded model files
+
+
+def _stop_and_release(w: "Worker"):
+    try:
+        w.stop()
+    finally:
+        with _POOL_LOCK:
+            _STOPPING.discard(w.slot)
 
 
 def _free_slot() -> int:
-    """With _POOL_LOCK held. A free uid slot, after stopping the least recently used idle worker when the pool is full."""
-    used = {w.slot for w in _POOL.values()}
-    if len(_POOL) >= MAX_WORKERS or len(used) >= UID_COUNT:
+    """With _POOL_LOCK held. A free uid slot. When the pool is full the least recently used idle worker is stopped (in the
+    background, its slot reserved until then) and another slot is used."""
+    if len(_POOL) >= MAX_WORKERS:
         for w in sorted(_POOL.values(), key=lambda w: w.last_used):
             if w.lock.acquire(blocking=False):
-                try:
-                    _POOL.pop(w.sha, None)
-                    w.stop()
-                    log.info("stopped the least recently used worker %s", w.sha[:12])
-                finally:
-                    w.lock.release()
+                _POOL.pop(w.sha, None)
+                _STOPPING.add(w.slot)
+                w.dead = True
+
+                def _evict(w=w):
+                    try:
+                        _stop_and_release(w)
+                        log.info("stopped the least recently used worker %s", w.sha[:12])
+                    finally:
+                        w.lock.release()
+                threading.Thread(target=_evict, daemon=True).start()
                 break
         else:
             raise Failed("the model runner is busy")
-        used = {w.slot for w in _POOL.values()}
-    return next(i for i in range(UID_COUNT) if i not in used)
+    used = {w.slot for w in _POOL.values()} | _STOPPING
+    free = [i for i in range(UID_COUNT) if i not in used]
+    if not free:
+        raise Failed("the model runner is busy")
+    return free[0]
 
 
-def _acquire(sha: str, data):
-    """The live worker of this model with its lock held, starting it from `data` when there is none."""
+def _take_staged(sha: str):
+    """With _POOL_LOCK held: the uploaded file of this model, or None."""
+    item = _STAGED.pop(sha, None)
+    return item[0] if item else None
+
+
+def _acquire(sha: str):
+    """The live worker of this model with its lock held, starting it from its uploaded file when there is none."""
     while True:
         with _POOL_LOCK:
             w = _POOL.get(sha)
             new = w is None
             if new:
-                if data is None:
+                staged = _take_staged(sha)
+                if staged is None:
                     raise NeedModel()
-                w = Worker(sha, _free_slot())
+                try:
+                    w = Worker(sha, _free_slot())
+                except BaseException:
+                    _discard_file(staged)
+                    raise
                 _POOL[sha] = w
                 w.lock.acquire()
         if new:
             try:
-                w.start(data)
+                w.start(staged)
             except BaseException:
-                with _POOL_LOCK:
-                    if _POOL.get(sha) is w:
-                        _POOL.pop(sha)
-                w.stop()
+                _discard_file(staged)
+                _drop(w)
                 w.lock.release()
                 raise
             return w
@@ -364,15 +411,23 @@ def _acquire(sha: str, data):
         w.lock.release()
 
 
+def _discard_file(path: str):
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
 def _drop(w: Worker):
     with _POOL_LOCK:
         if _POOL.get(w.sha) is w:
             _POOL.pop(w.sha)
-    w.stop()
+        _STOPPING.add(w.slot)
+    _stop_and_release(w)
 
 
-def predict(sha: str, data, records, columns):
-    w = _acquire(sha, data)
+def predict(sha: str, records, columns):
+    w = _acquire(sha)
     try:
         result = w.predict(records, columns)
         result["features"] = w.features
@@ -390,6 +445,9 @@ def _idle_loop():
         now = time.monotonic()
         with _POOL_LOCK:
             idle = [w for w in _POOL.values() if now - w.last_used > IDLE_SECONDS]
+            old = [sha for sha, (_, t) in _STAGED.items() if now - t > STAGED_SECONDS]
+            for sha in old:
+                _discard_file(_STAGED.pop(sha)[0])
         for w in idle:
             if w.lock.acquire(blocking=False):
                 try:
@@ -437,40 +495,75 @@ def health(request: Request):
     return {"ok": True, "workers": len(_POOL)}
 
 
+_UPLOADS = asyncio.Semaphore(2)          # model files being received at once (each is written to the tmpfs, which counts as memory)
+
+
+@app.post("/model/{sha}")
+async def upload_route(sha: str, request: Request):
+    if not _authorized(request):
+        return _err(401, "unauthorized")
+    if not _SHA.match(sha):
+        return _err(422, "the path needs the model file's sha256")
+    too_big = _err(413, f"the model file is larger than {MAX_MODEL_MB:g} MB")
+    try:
+        if int(request.headers.get("content-length") or 0) > MAX_MODEL_BYTES:
+            return too_big
+    except ValueError:
+        return _err(400, "bad content-length")
+    async with _UPLOADS:
+        path = os.path.join(WORK_DIR, f"up-{secrets.token_hex(8)}")
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        digest, size, ok = hashlib.sha256(), 0, False
+        try:
+            with os.fdopen(fd, "wb") as f:
+                async for chunk in request.stream():
+                    size += len(chunk)
+                    if size > MAX_MODEL_BYTES:
+                        return too_big
+                    digest.update(chunk)
+                    f.write(chunk)
+            if digest.hexdigest() != sha:
+                return _err(422, "the model file does not match its sha256")
+            ok = True
+        finally:
+            if not ok:
+                _discard_file(path)
+    with _POOL_LOCK:
+        if sha in _POOL or sha in _STAGED:
+            _discard_file(path)
+        else:
+            while len(_STAGED) >= MAX_STAGED:
+                oldest = min(_STAGED, key=lambda k: _STAGED[k][1])
+                _discard_file(_STAGED.pop(oldest)[0])
+            _STAGED[sha] = (path, time.monotonic())
+    return {"ok": True}
+
+
 @app.post("/predict")
 async def predict_route(request: Request):
     if not _authorized(request):
         return _err(401, "unauthorized")
     try:
-        if int(request.headers.get("content-length") or 0) > MAX_BODY:
-            return _err(413, f"the model file is larger than {MAX_MODEL_MB:g} MB")
+        if int(request.headers.get("content-length") or 0) > MAX_REQUEST:
+            return _err(413, "the request is larger than 32 MB")
     except ValueError:
         return _err(400, "bad content-length")
     body = bytearray()
     async for chunk in request.stream():
         body += chunk
-        if len(body) > MAX_BODY:
-            return _err(413, f"the model file is larger than {MAX_MODEL_MB:g} MB")
+        if len(body) > MAX_REQUEST:
+            return _err(413, "the request is larger than 32 MB")
     try:
         req = json.loads(bytes(body))
     except ValueError:
         return _err(422, "the request is not JSON")
-    sha, records, columns, b64 = req.get("sha256"), req.get("records"), req.get("columns"), req.get("model_b64")
+    sha, records, columns = req.get("sha256"), req.get("records"), req.get("columns")
     if (not isinstance(sha, str) or not _SHA.match(sha) or not isinstance(records, list) or not records
             or not all(isinstance(r, dict) for r in records)
-            or not (columns is None or (isinstance(columns, list) and all(isinstance(c, str) for c in columns)))
-            or not (b64 is None or isinstance(b64, str))):
-        return _err(422, "a request needs sha256, records and optionally columns and model_b64")
-    data = None
-    if b64 is not None:
-        try:
-            data = base64.b64decode(b64, validate=True)
-        except (binascii.Error, ValueError):
-            return _err(422, "model_b64 is not base64")
-        if hashlib.sha256(data).hexdigest() != sha:
-            return _err(422, "the model file does not match its sha256")
+            or not (columns is None or (isinstance(columns, list) and all(isinstance(c, str) for c in columns)))):
+        return _err(422, "a request needs sha256, records and optionally columns")
     try:
-        result = await asyncio.to_thread(predict, sha, data, records, columns)
+        result = await asyncio.to_thread(predict, sha, records, columns)
     except NeedModel:
         return _err(409, "need_model")
     except InputError as e:

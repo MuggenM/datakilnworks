@@ -178,6 +178,13 @@ def section_call():
     check("a call never outlives the deadline", e is not None and time.time() - t < 4.5, (e, time.time() - t))
     fake.mode = "echo"
 
+    n_other = len(other.requests)
+    os.environ.update(HTTP_PROXY=other.url.rsplit("/v1", 1)[0], HTTPS_PROXY=other.url.rsplit("/v1", 1)[0], NO_PROXY="")
+    got = ai_llm.chat("small-model", "via proxy?", B())
+    for v in ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"): os.environ.pop(v, None)
+    check("a proxy in the environment is not used (values go only to the configured address)", got == "ECHO:via proxy?" and len(other.requests) == n_other,
+          (got, other.requests[n_other:]))
+
     port = fake.server.server_port
     fake.server.shutdown(); fake.server.server_close()
     e = err(lambda: ai_llm.chat("small-model", "unreachable", B()))
@@ -260,6 +267,11 @@ def section_sql():
     check("an LLM call is not stored in a view", not r.get("success") and "view" in (r.get("error") or "").lower(), r)
     r = sql(ADMIN, "SELECT ai_query('big-model', txt) FROM dbo.notes")
     check("a model that is not allowed fails the query", not r.get("success") and "not allowed" in (r.get("error") or ""), r)
+
+    serving.create_model_version("small-model", stage="Production")          # a registered model with an allowed LLM's name
+    r = sql(ADMIN, "SELECT ai_query('small-model', txt) AS ans FROM dbo.notes ORDER BY txt")
+    check("an allowed LLM name stays the LLM, even when a model of that name is registered",
+          r.get("success") and [row["ans"] for row in r["rows"]] == ["ECHO:a", "ECHO:b", "ECHO:c"], r)
 
     os.environ["AI_QUERY_MAX_CALLS"] = "2"
     r = sql(ADMIN, "SELECT ai_query('small-model', txt || 'L') AS v FROM dbo.notes")

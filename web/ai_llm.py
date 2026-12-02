@@ -112,9 +112,11 @@ def _post(url: str, body: dict, headers: dict, wait: float, budget: Budget) -> s
 
     def run():
         try:
-            with requests.post(url, json=body, headers=headers, timeout=(min(5.0, wait), wait), allow_redirects=False, stream=True) as r:
-                box["status"] = r.status_code
-                box["raw"] = r.raw.read(MAX_ANSWER_BYTES + 1, decode_content=True) if r.status_code == 200 else b""
+            with requests.Session() as session:
+                session.trust_env = False          # no HTTP(S)_PROXY / netrc: values go to the checked address and nowhere else
+                with session.post(url, json=body, headers=headers, timeout=(min(5.0, wait), wait), allow_redirects=False, stream=True) as r:
+                    box["status"] = r.status_code
+                    box["raw"] = r.raw.read(MAX_ANSWER_BYTES + 1, decode_content=True) if r.status_code == 200 else b""
         except BaseException as e:          # handed to the caller
             box["error"] = e
         finally:

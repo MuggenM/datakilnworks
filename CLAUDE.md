@@ -369,8 +369,12 @@ docker compose exec datakilnworks-studio python scratch/test_sql_native_inferenc
   artifact store or `WAREHOUSE_DIR/mlflow`, never another path) and `web/model_runner_client.predict` sends its SHA-256 over the Unix
   socket (token from `model-runner-token`), the bytes only after `409 need_model`; records are serialised by the client (DECIMAL ->
   float, dates -> ISO text). `runner.py` keeps ONE `worker.py` process per SHA-256 under its own uid (30001.., slot dir 0700, `python -I`,
-  no secrets in its env, rlimits: 2 GB, 64 processes, CPU, files), kills every process of that uid on a timeout or when it stops the
-  worker, and validates answers (plain values, lengths, 8 MB). The container is root with ONLY SETUID/SETGID/CHOWN/FOWNER/KILL (no
+  no secrets in its env, rlimits: 2 GB, 64 processes, files; NO RLIMIT_CPU: it counts over the worker's life and killed busy
+  workers), kills every process of that uid on a timeout or when it stops the worker (a stop that leaves one refuses the slot), keeps a
+  stopping worker's slot in `_STOPPING` until it is wiped (an evicted worker stops in the background; reusing the slot early killed the
+  new model), and validates answers (plain values, lengths, 8 MB). The model file is streamed to `POST /model/<sha>` (staging file,
+  SHA-256 checked) after a 409, never as base64 JSON; the client caches the SHA per (dev, ino, size, mtime, ctime) because SQL calls
+  it once per row. Default `MODEL_RUNNER_MAX_MODEL_MB` 200 (8 workers in the 2 GB /tmp). The container is root with ONLY SETUID/SETGID/CHOWN/FOWNER/KILL (no
   DAC_OVERRIDE): it writes the model file BEFORE chowning the slot dir, Popen's `cwd` is the root-owned work dir (Popen chdirs before
   the uid switch; the worker enters its own dir), a stopped worker's dir is chowned back before removal (`_wipe`), and `/tmp`,
   `/dev/shm`, `/var/tmp` are made 0711 so models cannot leave data for each other. Tests start the runner with the same capabilities
@@ -395,7 +399,8 @@ docker compose exec datakilnworks-studio python scratch/test_sql_native_inferenc
   Ray and runs on the studio's own cursor (UDFs registered on the studio connection are database-wide, cursors see them; never
   registered on a compute node), with a `threading.Timer(AI_QUERY_TIMEOUT)` that sets `timed_out` and interrupts; a cancel sets
   `budget.cancelled`. `ai_llm._post` runs the HTTP call in a helper thread and polls the budget every 0.25 s, so a cancel or timeout
-  does not wait for the server. `ai_query_llm` in a user's text is refused for everyone (in `execute_sql` and at the top of
+  does not wait for the server; its session has `trust_env=False` (no proxy). A name in `ai_query_models` is always the LLM, even when a
+  model of that name is registered (power users may register models). `ai_query_llm` in a user's text is refused for everyone (in `execute_sql` and at the top of
   `enforce.rewrite_for_principal`, before the admin / off early returns; audit mode would reset a governance block). The answer has
   `llm_calls`; history is unchanged. Test: `scratch/test_ai_query_llm.py` (fake OpenAI server, a recording "compute node"; it ends with
   `os._exit`, Ray would decide the exit code otherwise).

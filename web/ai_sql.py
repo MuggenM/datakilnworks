@@ -141,9 +141,13 @@ def _names_registered_model(fn) -> bool:
     args = fn.expressions
     if not args or not (isinstance(args[0], exp.Literal) and args[0].is_string):
         return False
+    name = args[0].this.strip()
+    from web import llm_settings
+    if name in (llm_settings.load_llm_config().get("ai_query_models") or []):
+        return False          # an allowed LLM's name stays the LLM: a registered model of the same name never takes its rows
     from web.serving import resolve_model_and_version
     try:
-        return bool(resolve_model_and_version(args[0].this.strip())[0])
+        return bool(resolve_model_and_version(name)[0])
     except Exception:
         return False
 

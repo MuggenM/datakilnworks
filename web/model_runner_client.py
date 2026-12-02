@@ -1,19 +1,20 @@
 """The studio's (and compute nodes') way to a model's predictions: the model runner (model_runner/runner.py), over a Unix socket.
 
 A model file is never opened as a model here: opening a pickle runs its code, and that must happen only in the runner's locked-down
-container. This module reads the file's BYTES through an already-opened fd (volumes.OpenedFile, no link followed), sends its SHA-256
-first and the bytes only when the runner answers 409 need_model.
+container. This module reads the file's BYTES through an already-opened fd (volumes.OpenedFile, no link followed). It sends the
+SHA-256 first (cached per unchanged file: SQL calls this once per row) and streams the file to POST /model/<sha> only when the runner
+answers 409 need_model.
 
 MODEL_RUNNER=off, a missing socket, a wrong token or an unreachable runner all give "the model runner is not available"; the details
 go to the log only. Env: MODEL_RUNNER_SOCKET (/run/model-runner/runner.sock), MODEL_RUNNER_TOKEN or MODEL_RUNNER_TOKEN_FILE
-(/run/model-runner-token/token), MODEL_RUNNER_MAX_MODEL_MB (500).
+(/run/model-runner-token/token), MODEL_RUNNER_MAX_MODEL_MB (200).
 """
-import base64
 import hashlib
 import json
 import logging
 import math
 import os
+import threading
 from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger("localspark.model_runner_client")
@@ -48,22 +49,50 @@ def _token() -> Optional[str]:
 
 def max_model_mb() -> float:
     try:
-        return float(os.getenv("MODEL_RUNNER_MAX_MODEL_MB", "500"))
+        return float(os.getenv("MODEL_RUNNER_MAX_MODEL_MB", "200"))
     except ValueError:
-        return 500.0
+        return 200.0
 
 
-def _read_all(fd: int, size: int) -> bytes:
-    chunks, offset = [], 0
+_SHA_CACHE: Dict[tuple, str] = {}
+_SHA_LOCK = threading.Lock()
+
+
+def _file_sha256(fd: int) -> str:
+    digest, offset = hashlib.sha256(), 0
     while True:
         chunk = os.pread(fd, 1 << 20, offset)
         if not chunk:
-            break
-        chunks.append(chunk)
+            return digest.hexdigest()
+        digest.update(chunk)
         offset += len(chunk)
-        if offset > size:
-            break
-    return b"".join(chunks)
+
+
+def _sha_for(opened) -> str:
+    """The file's SHA-256, computed once per unchanged file (device, inode, size, mtime and ctime of the opened fd)."""
+    st = os.fstat(opened.fd)
+    key = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    with _SHA_LOCK:
+        if key in _SHA_CACHE:
+            return _SHA_CACHE[key]
+    sha = _file_sha256(opened.fd)
+    with _SHA_LOCK:
+        if len(_SHA_CACHE) >= 256:
+            _SHA_CACHE.pop(next(iter(_SHA_CACHE)))
+        _SHA_CACHE[key] = sha
+    return sha
+
+
+def _chunks(fd: int, limit: int):
+    offset = 0
+    while True:
+        chunk = os.pread(fd, 1 << 20, offset)
+        if not chunk:
+            return
+        offset += len(chunk)
+        if offset > limit:
+            raise ValueError("the model file grew while it was sent")
+        yield chunk
 
 
 def _jsonable(value: Any) -> Any:
@@ -91,16 +120,13 @@ def predict(opened, records: List[Dict[str, Any]], columns: Optional[List[str]])
     too_big = f"the model file is larger than {limit:g} MB"
     if opened.stat.st_size > limit * (1 << 20):
         raise _error(too_big)
-    data = _read_all(opened.fd, int(limit * (1 << 20)))
-    if len(data) > limit * (1 << 20):
-        raise _error(too_big)
     sock, token = _socket(), _token()
     if not os.path.exists(sock) or not token:
         logger.warning("model runner: %s", "no socket at " + sock if not os.path.exists(sock) else "no token")
         raise _error(NOT_AVAILABLE)
 
     import httpx
-    sha = hashlib.sha256(data).hexdigest()
+    sha = _sha_for(opened)
     body = {"sha256": sha, "records": records, "columns": columns}
     try:
         payload = json.dumps(body, default=_jsonable).encode()
@@ -111,8 +137,12 @@ def predict(opened, records: List[Dict[str, Any]], columns: Optional[List[str]])
         with httpx.Client(transport=httpx.HTTPTransport(uds=sock), base_url="http://model-runner", timeout=TIMEOUT) as c:
             r = c.post("/predict", content=payload, headers=headers)
             if r.status_code == 409:
-                body["model_b64"] = base64.b64encode(data).decode()
-                r = c.post("/predict", content=json.dumps(body, default=_jsonable).encode(), headers=headers)
+                up = c.post(f"/model/{sha}", content=_chunks(opened.fd, int(limit * (1 << 20))),
+                            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/octet-stream"})
+                if up.status_code != 200:
+                    r = up
+                else:
+                    r = c.post("/predict", content=payload, headers=headers)
     except (httpx.HTTPError, OSError, ValueError) as e:
         logger.warning("model runner: %s", e)
         raise _error(NOT_AVAILABLE)

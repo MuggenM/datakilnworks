@@ -173,8 +173,14 @@ def ask(c, tok, data, records, columns=None):
     sha = hashlib.sha256(data).hexdigest()
     r = post(c, tok, {"sha256": sha, "records": records, "columns": columns})
     if r.status_code == 409:
-        r = post(c, tok, {"sha256": sha, "model_b64": base64.b64encode(data).decode(), "records": records, "columns": columns})
+        up = upload(c, tok, sha, data)
+        if up.status_code != 200: return up
+        r = post(c, tok, {"sha256": sha, "records": records, "columns": columns})
     return r
+
+def upload(c, tok, sha, data):
+    """The model file as a raw body (streamed by the runner to its own staging file, checked against the SHA-256)."""
+    return c.post(f"/model/{sha}", content=data, headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/octet-stream"})
 
 def workers(c, tok):
     return c.get("/health", headers={"Authorization": f"Bearer {tok}"}).json()["workers"]
@@ -198,14 +204,17 @@ def section_runner():
 
         r1 = post(c, tok, body)
         check("need_model_then_predict: 409 need_model without the bytes", r1.status_code == 409 and r1.json().get("error") == "need_model", (r1.status_code, r1.text))
-        r2 = post(c, tok, dict(body, model_b64=base64.b64encode(lr_bytes).decode()))
+        up = upload(c, tok, sha, lr_bytes)
+        check("upload: the raw model file is accepted", up.status_code == 200, (up.status_code, up.text))
+        r2 = post(c, tok, body)
         check("need_model_then_predict: 200 with them", r2.status_code == 200 and r2.json()["predictions"] == [int(v) for v in lr.predict(X)]
               and r2.json()["features"] == ["a", "b"], (r2.status_code, r2.text))
         r3 = post(c, tok, body)
         check("need_model_then_predict: then 200 without them", r3.status_code == 200 and r3.json()["predictions"] == r2.json()["predictions"], (r3.status_code, r3.text))
 
-        r = post(c, tok, {"sha256": "0" * 64, "model_b64": base64.b64encode(lr_bytes).decode(), "records": REC, "columns": None})
+        r = upload(c, tok, "0" * 64, lr_bytes)
         check("sha_mismatch: 422", r.status_code == 422, (r.status_code, r.text))
+        check("upload: no token, 401", c.post(f"/model/{sha}", content=b"x").status_code == 401)
         check("a bad request is 422", post(c, tok, {"sha256": "x", "records": REC}).status_code == 422)
 
         n = workers(c, tok)
@@ -251,6 +260,10 @@ def section_runner():
         u2 = ask(c, tok, code_model(uid_code % "two", "u2.pkl"), REC[:1]).json().get("predictions", [None])[0]
         check("different_models_different_uids", isinstance(u1, int) and isinstance(u2, int) and u1 != u2 and all(30001 <= u <= 30064 for u in (u1, u2)), (u1, u2))
 
+        cpu = ("import resource\nclass M:\n    def predict(self, X): return [str(resource.getrlimit(resource.RLIMIT_CPU))] * len(X)\nmodel = M()\n")
+        v = ask(c, tok, code_model(cpu, "cpu.pkl"), REC[:1]).json().get("predictions", [None])[0]
+        check("no lifetime CPU limit (a busy worker is not killed after minutes of use)", v == "(-1, -1)", v)
+
         probe = ("import os\ndef w(p):\n    try:\n        open(p, 'w').write('x'); return 'WROTE'\n    except Exception as e: return type(e).__name__\n"
                  "r = [str('MODEL_RUNNER_TOKEN' in os.environ), w('/tmp/shared_by_a_model'), w('/dev/shm/shared_by_a_model')]\n"
                  "class M:\n    def predict(self, X): return [','.join(r)] * len(X)\nmodel = M()\n")
@@ -274,13 +287,38 @@ def section_runner():
         check("evicts_idle: the oldest one was stopped", r.status_code == 409, (r.status_code, r.text))
         r = post(c, tok, {"sha256": hashlib.sha256(models[2]).hexdigest(), "records": REC, "columns": None})
         check("evicts_idle: the newest one is still there", r.status_code == 200, (r.status_code, r.text))
-        check("a stopped worker's folder is removed, even one it locked", sorted(os.listdir(work)) == ["s0", "s1"]
-              and not any("deep" in os.listdir(os.path.join(work, d)) for d in os.listdir(work)), [(d, os.listdir(os.path.join(work, d))) for d in os.listdir(work)])
+        slots = lambda: sorted(d for d in os.listdir(work) if d.startswith("s"))
+        for _ in range(100):          # an evicted worker is stopped in the background
+            if len(slots()) == 2: break
+            time.sleep(0.1)
+        check("a stopped worker's folder is removed, even one it locked", len(slots()) == 2
+              and not any("deep" in os.listdir(os.path.join(work, d)) for d in slots()), [(d, os.listdir(os.path.join(work, d))) for d in slots()])
     finally:
         stop()
 
 
 # --- client ------------------------------------------------------------------------------------------------------------------------
+def section_pool():
+    """The runner's pool in-process: a slot is not given to a new model while its previous worker is still being stopped."""
+    print("== pool", flush=True)
+    os.environ.update(MODEL_RUNNER_TOKEN="t", MODEL_RUNNER_WORK_DIR=os.path.join(TMP, "poolwork"))
+    sys.path.insert(0, RUNNER_DIR)
+    import runner
+    slow = threading.Event()
+    w = runner.Worker("a" * 64, 0)
+    w.stop = lambda: (slow.set(), time.sleep(2))
+    runner._POOL[w.sha] = w
+    th = threading.Thread(target=runner._drop, args=(w,)); th.start()
+    slow.wait(5)
+    with runner._POOL_LOCK:
+        got = runner._free_slot()
+    th.join()
+    check("slot_not_reused_while_stopping", got != 0, got)
+    with runner._POOL_LOCK:
+        got = runner._free_slot()
+    check("the slot is free again once stopped", got == 0, got)
+
+
 def section_client():
     print("== client", flush=True)
     wh = os.path.join(TMP, "warehouse"); os.makedirs(os.path.join(wh, ".metadata"), exist_ok=True)
@@ -319,6 +357,14 @@ def section_client():
         got = con.execute("SELECT predict('clf', {'a': 0.9, 'b': 3.0})").fetchone()[0]
         check("and SQL predict()", got == str(int(lr.predict(pd.DataFrame([{"a": 0.9, "b": 3.0}]))[0])), got)
 
+        from web import model_runner_client as mrc
+        hashed = []
+        orig = mrc._file_sha256
+        mrc._file_sha256 = lambda fd: (hashed.append(fd), orig(fd))[1]
+        score("clf"); score("clf"); score("clf")
+        mrc._file_sha256 = orig
+        check("an unchanged model file is hashed once, not per call", len(hashed) == 0, len(hashed))
+
         stop()
         sock, tok, stop = start_runner(rdir)
         os.environ.update(MODEL_RUNNER_SOCKET=sock, MODEL_RUNNER_TOKEN=tok)
@@ -351,7 +397,7 @@ def section_client():
         stop()
 
 
-SECTIONS = {"worker": section_worker, "runner": section_runner, "client": section_client}
+SECTIONS = {"worker": section_worker, "runner": section_runner, "pool": section_pool, "client": section_client}
 for name, fn in SECTIONS.items():
     if len(sys.argv) > 1 and name not in sys.argv[1:]: continue
     fn()
