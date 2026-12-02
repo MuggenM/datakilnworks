@@ -1,0 +1,139 @@
+"""ai_query's LLM: one call to the local OpenAI-compatible server configured in the LLM settings (web/llm_settings.py).
+
+Only that server (a literal private / NetBird / loopback IP, checked again on every call), only the models in `ai_query_models`, never
+a cloud key. Each SQL statement has its own Budget: at most AI_QUERY_MAX_CALLS calls (default 100) until its deadline (AI_QUERY_TIMEOUT,
+default 120 s), identical (model, text) pairs asked once. Every failure raises AiQueryError, so the query fails with the reason: an
+answer is never invented.
+"""
+import json
+import os
+import threading
+import time
+from typing import Dict, Optional, Tuple
+
+import requests
+
+MAX_INPUT_CHARS = 8000
+MAX_ANSWER_BYTES = 32 * 1024
+CALL_TIMEOUT = 60.0
+
+
+class AiQueryError(Exception):
+    pass
+
+
+class Budget:
+    """The limits of one statement. Thread-safe: DuckDB may call the function from several threads."""
+
+    def __init__(self, max_calls: int, deadline: float):
+        self.max_calls = int(max_calls)
+        self.deadline = float(deadline)          # time.monotonic()
+        self.seconds = max(0, round(self.deadline - time.monotonic()))
+        self.cache: Dict[Tuple[str, str], str] = {}
+        self.calls = 0
+        self.cancelled = False
+        self.lock = threading.Lock()
+
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        return max(1, int(os.getenv(name, str(default))))
+    except ValueError:
+        return default
+
+
+def max_calls() -> int:
+    return _env_int("AI_QUERY_MAX_CALLS", 100)
+
+
+def timeout_seconds() -> int:
+    return _env_int("AI_QUERY_TIMEOUT", 120)
+
+
+def new_budget() -> Budget:
+    return Budget(max_calls(), time.monotonic() + timeout_seconds())
+
+
+def chat(model: str, text: Optional[str], budget: Budget) -> Optional[str]:
+    """The model's answer to `text`, None for a NULL text, or AiQueryError."""
+    from web import llm_settings
+
+    cfg = llm_settings.load_llm_config()
+    base = (cfg.get("local_openai_base_url") or "").strip()
+    if not base:
+        raise AiQueryError("no local LLM server is configured")
+    try:
+        base = llm_settings.check_local_base_url(base)
+    except ValueError as e:
+        raise AiQueryError(str(e))
+    if model not in (cfg.get("ai_query_models") or []):
+        raise AiQueryError(f"model '{model}' is not allowed for ai_query")
+    if text is None:
+        return None
+    text = str(text)[:MAX_INPUT_CHARS]
+
+    key = (model, text)
+    with budget.lock:
+        if budget.cancelled:
+            raise AiQueryError("the query was cancelled")
+        if key in budget.cache:
+            return budget.cache[key]
+        if budget.calls >= budget.max_calls:
+            raise AiQueryError(f"ai_query is limited to {budget.max_calls} model calls per query")
+        left = budget.deadline - time.monotonic()
+        if left <= 0:
+            raise AiQueryError(f"ai_query took longer than {budget.seconds} s")
+        budget.calls += 1
+
+    api_key = (cfg.get("local_openai_api_key") or "").strip()
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    wait = min(CALL_TIMEOUT, left)
+    body = {"model": model, "messages": [{"role": "user", "content": text}], "stream": False}
+    try:
+        answer = _post(f"{base}/chat/completions", body, headers, wait)
+    except requests.exceptions.Timeout:
+        raise AiQueryError(f"the LLM server did not answer within {wait:.0f} s")
+    except requests.exceptions.RequestException:
+        raise AiQueryError("the LLM server is not reachable")
+    with budget.lock:
+        budget.cache[key] = answer
+    return answer
+
+
+def _post(url: str, body: dict, headers: dict, wait: float) -> str:
+    """One POST, no redirect followed, the whole exchange within `wait` seconds, at most 32 KB read."""
+    done = threading.Event()
+    box: dict = {}
+
+    def run():
+        try:
+            with requests.post(url, json=body, headers=headers, timeout=(min(5.0, wait), wait), allow_redirects=False, stream=True) as r:
+                box["status"] = r.status_code
+                box["raw"] = r.raw.read(MAX_ANSWER_BYTES + 1, decode_content=True) if r.status_code == 200 else b""
+        except BaseException as e:          # handed to the caller
+            box["error"] = e
+        finally:
+            done.set()
+
+    threading.Thread(target=run, daemon=True, name="ai-query-call").start()
+    if not done.wait(wait):
+        raise requests.exceptions.Timeout()
+    if "error" in box:
+        raise box["error"]
+    status = box["status"]
+    if 300 <= status < 400:
+        raise AiQueryError("the LLM server answered with a redirect, which is not followed")
+    if status != 200:
+        raise AiQueryError(f"the LLM server answered HTTP {status}")
+    raw = box["raw"]
+    if len(raw) > MAX_ANSWER_BYTES:
+        raise AiQueryError("the model's answer is larger than 32 KB")
+    try:
+        content = json.loads(raw)["choices"][0]["message"]["content"]
+    except (ValueError, KeyError, IndexError, TypeError):
+        raise AiQueryError("the model gave no answer")
+    if not isinstance(content, str):
+        raise AiQueryError("the model gave no answer")
+    return content

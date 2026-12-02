@@ -113,7 +113,78 @@ def section_settings():
     fake.server.shutdown()
 
 
-SECTIONS = {"settings": section_settings}
+def section_call():
+    print("== call", flush=True)
+    from web import llm_settings as ls, ai_llm
+    fake = Fake(); other = Fake()
+    ls.save_llm_config({"local_openai_base_url": fake.url, "local_openai_api_key": "__CLEAR__", "ai_query_models": ["small-model"]})
+    def B(calls=100, secs=30): return ai_llm.Budget(calls, time.monotonic() + secs)
+    def err(fn):
+        try: fn(); return None
+        except ai_llm.AiQueryError as e: return str(e)
+
+    b = B()
+    check("answers: the model's text comes back", ai_llm.chat("small-model", "hello", b) == "ECHO:hello")
+    req = fake.posts()[-1]
+    check("answers: an OpenAI chat request", req[1] == "/v1/chat/completions" and req[3]["model"] == "small-model" and req[3]["messages"] == [{"role": "user", "content": "hello"}]
+          and req[3].get("stream") is False, req)
+    n = len(fake.posts()); ai_llm.chat("small-model", "hello", b)
+    check("cache: the same text twice is one request", len(fake.posts()) == n and b.calls == 1, (len(fake.posts()), n, b.calls))
+    b = B(calls=2)
+    ai_llm.chat("small-model", "a", b); ai_llm.chat("small-model", "b", b)
+    e = err(lambda: ai_llm.chat("small-model", "c", b))
+    check("max_calls: the third distinct call fails", e == "ai_query is limited to 2 model calls per query", e)
+    b = ai_llm.Budget(100, time.monotonic() - 1)
+    e = err(lambda: ai_llm.chat("small-model", "late", b))
+    check("deadline: past it, no call", e is not None and "took longer than" in e, e)
+    e = err(lambda: ai_llm.chat("big-model", "x", B()))
+    check("not_allowed: a model not in the list", e == "model 'big-model' is not allowed for ai_query", e)
+    n = len(other.posts())
+    fake.mode = "redirect:" + other.url + "/chat/completions"
+    e = err(lambda: ai_llm.chat("small-model", "r", B()))
+    check("redirect_not_followed: an error", e is not None and "redirect" in e, e)
+    check("redirect_not_followed: the other server got nothing", len(other.posts()) == n)
+    for mode in ("nochoices", "nullcontent"):
+        fake.mode = mode
+        e = err(lambda: ai_llm.chat("small-model", "o" + mode, B()))
+        check(f"odd_answers: {mode}", e == "the model gave no answer", e)
+    fake.mode = "huge"
+    e = err(lambda: ai_llm.chat("small-model", "big answer", B()))
+    check("too_long_answer: over 32 KB is an error", e is not None and "32 KB" in e, e)
+    fake.mode = "status:500"
+    e = err(lambda: ai_llm.chat("small-model", "s500", B()))
+    check("an HTTP error says so", e is not None and "500" in e, e)
+    fake.mode = "echo"
+    n = len(fake.posts()); b = B()
+    check("null_and_empty: NULL gives NULL without a call", ai_llm.chat("small-model", None, b) is None and len(fake.posts()) == n and b.calls == 0)
+    check("null_and_empty: an empty text is asked", ai_llm.chat("small-model", "", b) == "ECHO:" and len(fake.posts()) == n + 1)
+    ai_llm.chat("small-model", "y" * 9000, B())
+    check("the input is cut at 8,000 characters", len(fake.posts()[-1][3]["messages"][0]["content"]) == 8000)
+    ls.save_llm_config({"local_openai_api_key": "sk-local-abc"})
+    ai_llm.chat("small-model", "with key", B())
+    check("the key is sent as a Bearer token", fake.posts()[-1][2].get("Authorization") == "Bearer sk-local-abc", fake.posts()[-1][2])
+    b = B(); b.cancelled = True
+    e = err(lambda: ai_llm.chat("small-model", "cancelled", b))
+    check("a cancelled budget makes no call", e is not None and "cancelled" in e, e)
+    fake.mode = "sleep:5"
+    t = time.time(); e = err(lambda: ai_llm.chat("small-model", "slow", ai_llm.Budget(100, time.monotonic() + 2)))
+    check("a call never outlives the deadline", e is not None and time.time() - t < 4.5, (e, time.time() - t))
+    fake.mode = "echo"
+
+    port = fake.server.server_port
+    fake.server.shutdown(); fake.server.server_close()
+    e = err(lambda: ai_llm.chat("small-model", "unreachable", B()))
+    check("unreachable: a closed port", e == "the LLM server is not reachable", e)
+    os.environ["OPENAI_API_KEY"] = "sk-cloud-should-never-be-used"
+    ls.save_llm_config({"local_openai_base_url": ""})
+    n = len(other.requests)
+    e = err(lambda: ai_llm.chat("small-model", "cloud?", B()))
+    check("no_cloud_keys: no local server = an error, nothing sent", e == "no local LLM server is configured" and len(other.requests) == n, e)
+    os.environ.pop("OPENAI_API_KEY", None)
+    other.server.shutdown()
+
+
+SECTIONS = {"settings": section_settings, "call": section_call}
 for name, fn in SECTIONS.items():
     if len(sys.argv) > 1 and name not in sys.argv[1:]: continue
     fn()
