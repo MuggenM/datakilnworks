@@ -27,6 +27,7 @@ import secrets
 import select
 import shutil
 import signal
+import stat
 import struct
 import subprocess
 import sys
@@ -134,6 +135,26 @@ def _kill_uid(uid: int):
         time.sleep(0.05)
 
 
+def _wipe(top: str):
+    """Remove a worker's folder. The runner is root WITHOUT DAC_OVERRIDE (compose cap_drop ALL), so a folder the worker owns (0700) is
+    first given back to root (CAP_CHOWN), never following a link; the worker's processes are already gone."""
+    stack, seen = [top], 0
+    while stack and seen < 100000:
+        d = stack.pop()
+        seen += 1
+        try:
+            st = os.lstat(d)
+            if not stat.S_ISDIR(st.st_mode):
+                continue
+            os.chown(d, 0, 0, follow_symlinks=False)
+            os.chmod(d, 0o700)
+            with os.scandir(d) as it:
+                stack.extend(e.path for e in it if e.is_dir(follow_symlinks=False))
+        except OSError:
+            continue
+    shutil.rmtree(top, ignore_errors=True)
+
+
 def _limits():
     mem = WORKER_MEMORY_MB << 20
     resource.setrlimit(resource.RLIMIT_AS, (mem, mem))
@@ -157,16 +178,16 @@ class Worker:
     # -- process ----------------------------------------------------------------------------------------------------------------
     def start(self, data: bytes):
         _kill_uid(self.uid)
-        shutil.rmtree(self.dir, ignore_errors=True)
+        _wipe(self.dir)
         os.makedirs(self.dir, mode=0o700)
-        os.chown(self.dir, self.uid, self.uid)
         path = os.path.join(self.dir, "model.pkl")
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o400)
         with os.fdopen(fd, "wb") as f:
             f.write(data)
         os.chown(path, self.uid, self.uid)
+        os.chown(self.dir, self.uid, self.uid)          # last: the runner has no DAC_OVERRIDE, it could not write into it afterwards
         self.proc = subprocess.Popen([sys.executable, "-I", WORKER, path], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                     user=self.uid, group=self.uid, extra_groups=[], env=dict(WORKER_ENV), cwd=self.dir,
+                                     user=self.uid, group=self.uid, extra_groups=[], env=dict(WORKER_ENV), cwd=WORK_DIR,          # worker.py enters its own folder: Popen's chdir runs before the uid switch
                                      preexec_fn=_limits, start_new_session=True, close_fds=True)
         os.set_blocking(self.proc.stdin.fileno(), False)
         start = self._recv(time.monotonic() + LOAD_TIMEOUT, "load")
@@ -194,7 +215,7 @@ class Worker:
                     f.close()
                 except Exception:
                     pass
-        shutil.rmtree(self.dir, ignore_errors=True)
+        _wipe(self.dir)
 
     def _send(self, obj, deadline, stage):
         data = json.dumps(obj).encode()
@@ -396,7 +417,7 @@ def _startup():
             break
         d = os.path.dirname(d)
     for name in os.listdir(WORK_DIR):          # leftovers of an earlier run
-        shutil.rmtree(os.path.join(WORK_DIR, name), ignore_errors=True)
+        _wipe(os.path.join(WORK_DIR, name))
     threading.Thread(target=_idle_loop, daemon=True, name="idle-workers").start()
 
 

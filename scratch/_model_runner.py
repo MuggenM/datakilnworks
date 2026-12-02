@@ -28,7 +28,9 @@ def start_runner(tmpdir, **env):
             "MODEL_RUNNER_WORK_DIR": os.path.join(tmpdir, "work"), "MODEL_RUNNER_SOCKET": sock}
     full.update({k: str(v) for k, v in env.items()})
     log = open(os.path.join(tmpdir, "runner.log"), "ab")
-    proc = subprocess.Popen([sys.executable, "-m", "uvicorn", "runner:app", "--uds", sock, "--app-dir", RUNNER_DIR, "--log-level", "warning"],
+    # The capabilities of the compose service (cap_drop ALL + these, no-new-privileges): a root without DAC_OVERRIDE, as in production.
+    caps = ["setpriv", "--bounding-set=-all,+setuid,+setgid,+chown,+fowner,+kill", "--inh-caps=-all", "--no-new-privs"]
+    proc = subprocess.Popen(caps + [sys.executable, "-m", "uvicorn", "runner:app", "--uds", sock, "--app-dir", RUNNER_DIR, "--log-level", "warning"],
                             env=full, stdout=log, stderr=log, start_new_session=True)
     import httpx
     deadline = time.time() + 60

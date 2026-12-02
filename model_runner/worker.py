@@ -147,6 +147,7 @@ def predict(model, records, columns):
 def main():
     proto_in, proto_out = _channels()
     path = sys.argv[1]
+    os.chdir(os.path.dirname(os.path.abspath(path)))          # its private folder (the runner cannot enter it to start us there)
     try:
         import joblib
         model = joblib.load(path)

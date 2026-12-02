@@ -262,6 +262,11 @@ def section_runner():
     sock, tok, stop = start_runner(os.path.join(TMP, "r2"), MODEL_RUNNER_MAX_WORKERS="2")
     try:
         c = client(sock)
+        nest = ("import os\nos.makedirs('deep/er', mode=0o700); open('deep/er/f', 'w').write('x'); os.chmod('deep', 0)\n"
+                "class M:\n    def predict(self, X): return [1] * len(X)\nmodel = M()\n")
+        ask(c, tok, code_model(nest, "nest.pkl"), REC[:1])
+        ask(c, tok, code_model(nest + "# 2\n", "nest2.pkl"), REC[:1])
+        work = os.path.join(TMP, "r2", "work")
         models = [open(dump(LogisticRegression(C=k).fit(X, Y), f"e{k}.pkl"), "rb").read() for k in (1.0, 2.0, 3.0)]
         for m_ in models: ask(c, tok, m_, REC)
         check("evicts_idle: at most 2 workers", workers(c, tok) == 2, workers(c, tok))
@@ -269,6 +274,8 @@ def section_runner():
         check("evicts_idle: the oldest one was stopped", r.status_code == 409, (r.status_code, r.text))
         r = post(c, tok, {"sha256": hashlib.sha256(models[2]).hexdigest(), "records": REC, "columns": None})
         check("evicts_idle: the newest one is still there", r.status_code == 200, (r.status_code, r.text))
+        check("a stopped worker's folder is removed, even one it locked", sorted(os.listdir(work)) == ["s0", "s1"]
+              and not any("deep" in os.listdir(os.path.join(work, d)) for d in os.listdir(work)), [(d, os.listdir(os.path.join(work, d))) for d in os.listdir(work)])
     finally:
         stop()
 
@@ -348,6 +355,8 @@ SECTIONS = {"worker": section_worker, "runner": section_runner, "client": sectio
 for name, fn in SECTIONS.items():
     if len(sys.argv) > 1 and name not in sys.argv[1:]: continue
     fn()
+import glob
+for lg in glob.glob(os.path.join(TMP, "*", "runner.log")): print("--- " + lg + "\n" + open(lg).read()[-1500:]) if FAIL else None
 shutil.rmtree(TMP, ignore_errors=True)
 print("\n" + ("ALL TESTS PASSED" if not FAIL else f"FAILED ({len(FAIL)}): {FAIL}"), flush=True)
 sys.exit(1 if FAIL else 0)
