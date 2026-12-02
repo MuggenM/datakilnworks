@@ -28,6 +28,8 @@ RUN mkdir -p /workspace/warehouse /workspace/notebooks /workspace/web /root/.ipy
 # these for development, where edits apply without a rebuild (uvicorn --reload).
 COPY web/ /workspace/web/
 COPY docs/ /workspace/docs/
+# The model runner (docker-compose.yml service model-runner; it also bind-mounts this folder read-only)
+COPY model_runner/ /opt/model_runner/
 
 # Copy IPython bootstrap shim (used by the in-Studio notebook kernels)
 COPY config/00_databricks_shim.py /root/.ipython/profile_default/startup/00_databricks_shim.py

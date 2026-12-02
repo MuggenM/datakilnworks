@@ -2,7 +2,7 @@
 # Runs one self-contained test script (scratch/test_<name>.py) inside the studio image, like `docker compose exec` would, but in a throwaway container.
 #   ci/run_test.sh <name> [extra pip packages]       e.g.  ci/run_test.sh delta_sharing "delta-sharing"
 # CI_IMAGE            image to run (default localspark-lakehouse-notebook, built by `docker compose build` or `docker build -t ... .`)
-# CI_MOUNT_SOURCES=1  bind-mount ./web and ./docs over the ones baked into the image (fast local iteration; CI tests the image as built)
+# CI_MOUNT_SOURCES=1  bind-mount ./web, ./docs and ./model_runner over the ones baked into the image (fast local iteration; CI tests the image as built)
 # DOCKER_NETWORK      run on that network (locally a plain `docker run` may have no internet, and DuckDB then cannot fetch its delta extension)
 # CI_SERVICES         profiles of the test services stack the test needs (ci/services, e.g. "ldap git"): started before the test (unless
 #                     CI_SERVICES_UP=0: already up), the test joins their network with their env files and REQUIRE_SERVICES=1 (a missing
@@ -39,7 +39,7 @@ elif [ -n "${DOCKER_NETWORK:-}" ]; then
   args+=(--network "$DOCKER_NETWORK")
 fi
 for kv in ${CI_TEST_ENV:-}; do args+=(-e "$kv"); done                     # NAME=value overrides, after the env files
-[ -n "${CI_MOUNT_SOURCES:-}" ] && args+=(-v "$PWD/web:/workspace/web" -v "$PWD/docs:/workspace/docs")
+[ -n "${CI_MOUNT_SOURCES:-}" ] && args+=(-v "$PWD/web:/workspace/web" -v "$PWD/docs:/workspace/docs" -v "$PWD/model_runner:/opt/model_runner:ro")
 cmd="python /workspace/scratch/test_${name}.py"
 [ -n "$extras" ] && cmd="pip install -q ${extras} >/dev/null 2>&1; ${cmd}"
 echo "== test_${name} (image ${image})"
