@@ -1,4 +1,4 @@
-# Keep data, secrets and development leftovers out of the build context (the Dockerfile only copies requirements.txt, config/, web/ and docs/).
+# Keep data, secrets and development leftovers out of the build context (the Dockerfile only copies requirements.txt, config/, web/, docs/ and model_runner/).
 .git
 .env
 warehouse

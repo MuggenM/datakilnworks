@@ -26,8 +26,9 @@ services:
       - DKW_COMPUTE_SECRETS_DIR=/workspace/compute-secrets
       # Server-side sessions (web/sessions.py): minutes of inactivity after which a session ends (0 = only the 24 h lifetime).
       - SESSION_IDLE_MINUTES=${SESSION_IDLE_MINUTES:-0}
-      # Loading a pickled model runs its code with the studio's rights, and notebook users can write those files.
-      - MODEL_PICKLE_LOADING=${MODEL_PICKLE_LOADING:-off}
+      # Users' own models (model.pkl / model.joblib) are opened only in the model-runner service (no network, no data, no keys), reached
+      # through the socket volume below. off = predictions with your own models give "the model runner is not available".
+      - MODEL_RUNNER=on
       # true (default): a request without credentials is the least-privilege `anonymous` user. false = the old single-user mode, in which
       # such a request runs as the local admin (anyone who can reach the port is admin): only for a studio nobody else can reach.
       - GOVERNANCE_REQUIRE_AUTH=${GOVERNANCE_REQUIRE_AUTH:-true}
@@ -90,6 +91,8 @@ services:
       - dkw-compute-secrets:/workspace/compute-secrets
       - sandbox-secret:/run/sandbox:ro
       - controller-secret:/run/controller:ro
+      - model-runner-sock:/run/model-runner
+      - model-runner-token:/run/model-runner-token:ro
     networks:
       - default
       - sandbox-net
@@ -281,6 +284,45 @@ services:
           pids: 128
     restart: unless-stopped
 
+  # Users' own models run here and nowhere else (model_runner/runner.py): opening a model file runs whatever code it holds. No network
+  # (only the socket volume, shared with the studio and the compute nodes), no warehouse, notebooks or keys, a read-only root, and one
+  # worker process per model file under its own uid. The token is created by the runner in model-runner-token (0600, root).
+  model-runner:
+    image: localspark-lakehouse-notebook
+    container_name: local-model-runner
+    command: ["python", "-m", "uvicorn", "runner:app", "--uds", "/run/model-runner/runner.sock", "--app-dir", "/opt/model_runner"]
+    network_mode: none
+    read_only: true
+    tmpfs:
+      - /tmp:size=2g
+    cap_drop:
+      - ALL
+    cap_add:          # switch to a model's uid, give it its file, kill its processes
+      - SETUID
+      - SETGID
+      - CHOWN
+      - FOWNER
+      - KILL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      - MODEL_RUNNER_LOAD_TIMEOUT=${MODEL_RUNNER_LOAD_TIMEOUT:-60}
+      - MODEL_RUNNER_PREDICT_TIMEOUT=${MODEL_RUNNER_PREDICT_TIMEOUT:-30}
+      - MODEL_RUNNER_IDLE_SECONDS=${MODEL_RUNNER_IDLE_SECONDS:-600}
+      - MODEL_RUNNER_MAX_WORKERS=${MODEL_RUNNER_MAX_WORKERS:-8}
+      - MODEL_RUNNER_MAX_MODEL_MB=${MODEL_RUNNER_MAX_MODEL_MB:-200}          # with the 2 GB /tmp below: 8 workers x 200 MB
+      - MODEL_RUNNER_WORKER_MEMORY_MB=${MODEL_RUNNER_WORKER_MEMORY_MB:-2048}
+    volumes:
+      - model-runner-sock:/run/model-runner
+      - model-runner-token:/run/model-runner-token
+      - ./model_runner:/opt/model_runner:ro
+    deploy:
+      resources:
+        limits:
+          memory: 4G
+          pids: 512
+    restart: unless-stopped
+
   compute-node-01:
     image: localspark-lakehouse-notebook
     depends_on:
@@ -299,10 +341,13 @@ services:
       - THREADS=2
       - WORKER_PORT=8001
       - DKW_COMPUTE_SECRETS_DIR=/workspace/compute-secrets     # compute_token + governance_salt only: no session or encryption key here
+      - MODEL_RUNNER=on          # predict() in SQL: through the model runner's socket
     volumes:
       - ./warehouse:/workspace/warehouse
       - ./web:/workspace/web
       - dkw-compute-secrets:/workspace/compute-secrets
+      - model-runner-sock:/run/model-runner
+      - model-runner-token:/run/model-runner-token:ro
     deploy:
       resources:
         limits:
@@ -329,10 +374,13 @@ services:
       - THREADS=4
       - WORKER_PORT=8002
       - DKW_COMPUTE_SECRETS_DIR=/workspace/compute-secrets     # compute_token + governance_salt only: no session or encryption key here
+      - MODEL_RUNNER=on          # predict() in SQL: through the model runner's socket
     volumes:
       - ./warehouse:/workspace/warehouse
       - ./web:/workspace/web
       - dkw-compute-secrets:/workspace/compute-secrets
+      - model-runner-sock:/run/model-runner
+      - model-runner-token:/run/model-runner-token:ro
     deploy:
       resources:
         limits:
@@ -359,10 +407,13 @@ services:
       - THREADS=4
       - WORKER_PORT=8003
       - DKW_COMPUTE_SECRETS_DIR=/workspace/compute-secrets     # compute_token + governance_salt only: no session or encryption key here
+      - MODEL_RUNNER=on          # predict() in SQL: through the model runner's socket
     volumes:
       - ./warehouse:/workspace/warehouse
       - ./web:/workspace/web
       - dkw-compute-secrets:/workspace/compute-secrets
+      - model-runner-sock:/run/model-runner
+      - model-runner-token:/run/model-runner-token:ro
     deploy:
       resources:
         limits:
@@ -389,3 +440,6 @@ volumes:
   controller-secret:
   sandbox-secret:
   sandbox-state:
+  # The model runner's socket (studio + compute nodes + runner) and its token (read-only for the studio and the compute nodes).
+  model-runner-sock:
+  model-runner-token:

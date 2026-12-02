@@ -35,3 +35,8 @@ confluent-kafka
 fastavro
 grpcio-tools>=1.73,<1.77
 webauthn>=2.5,<4
+# Users' own models (web/serving.py through the model runner, model_runner/): a model loads only with the library it was trained with,
+# so notebooks and the runner share these exact versions. xgboost-cpu = the xgboost module without the ~200 MB CUDA dependency.
+scikit-learn>=1.5
+xgboost-cpu>=2.1
+lightgbm>=4.5

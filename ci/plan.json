@@ -201,12 +201,16 @@
    "extras": ""
   },
   {
-   "name": "sql_native_inference",
-   "extras": "scikit-learn==1.9.1"
+   "name": "sql_native_inference"
   },
   {
-   "name": "honest_predictions",
-   "extras": "scikit-learn==1.9.1"
+   "name": "honest_predictions"
+  },
+  {
+   "name": "model_runner"
+  },
+  {
+   "name": "ai_query_llm"
   },
   {
    "name": "demo_labels",
@@ -384,6 +388,11 @@
   },
   {
    "name": "ldap_tls",
+   "extras": "",
+   "host": true
+  },
+  {
+   "name": "model_runner_compose",
    "extras": "",
    "host": true
   }

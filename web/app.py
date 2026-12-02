@@ -1,5 +1,6 @@
 import os
 import secrets
+import threading
 import re
 import time
 import math
@@ -465,7 +466,7 @@ def get_duckrun_conn():
         sync_catalogs_with_duckrun(_duckrun_conn)
         try:
             from web.ai_sql import register_duckdb_ai_functions
-            register_duckdb_ai_functions(_duckrun_conn.con)
+            register_duckdb_ai_functions(_duckrun_conn.con, llm=True)
         except Exception as e:
             logger.warning(f"Failed registering DuckDB AI UDFs: {e}")
         try:
@@ -2070,6 +2071,9 @@ class PlatformLlmPayload(BaseModel):
     default_provider: Optional[str] = None
     default_model: Optional[str] = None
     auto_load_models: Optional[bool] = None
+    local_openai_base_url: Optional[str] = None
+    local_openai_api_key: Optional[str] = None
+    ai_query_models: Optional[List[str]] = None
 
 class PlatformLlmTestPayload(BaseModel):
     provider: str
@@ -2104,7 +2108,8 @@ async def test_platform_llm_connection(
     current_user: Dict[str, Any] = Depends(require_role(["admin"]))
 ):
     """Tests connectivity and authentication for a specific LLM provider (admin only)."""
-    result = llm_settings.test_llm_connection(
+    result = await asyncio.to_thread(          # a network probe: never on the event loop
+        llm_settings.test_llm_connection,
         provider=payload.provider,
         host=payload.host,
         api_key=payload.api_key,
@@ -3463,6 +3468,11 @@ async def execute_sql(payload: QueryRequest, request: Request):
 
     current_user = await resolve_principal(request)
 
+    from web import ai_sql, ai_llm
+    if ai_sql.mentions_reserved(query):          # the target of the ai_query rewrite below, never a user's own call
+        return {"success": False, "error": "ai_query_llm is reserved for ai_query; it cannot be called directly",
+                "elapsed_ms": 0, "warehouse_id": payload.warehouse_id or "wh_starter"}
+
     from web import table_clone
     clone_stmt = table_clone.parse_clone_sql(query)
     if clone_stmt:                       # not SQL any engine understands: handled (and governed) here, never dispatched
@@ -3513,6 +3523,25 @@ async def execute_sql(payload: QueryRequest, request: Request):
     if problem:
         return {"success": False, "error": problem, "elapsed_ms": 0, "warehouse_id": wh["id"] if wh else "wh_starter"}
 
+    # ai_query with an LLM (web/ai_llm.py): admins and power users only, on THIS process's own cursor (never a compute node or Ray),
+    # with the masked SQL's calls rewritten to ai_query_llm('<token>', ...): the token names this statement's budget.
+    llm_budget, llm_token = None, None
+    if await asyncio.to_thread(ai_sql.detect_llm_use, run_sql) or await asyncio.to_thread(ai_sql.detect_llm_use, query):
+        if current_user.get("role") not in ("admin", "power_user"):
+            refusal = "ai_query with an LLM is for administrators and power users"
+        else:
+            refusal = await asyncio.to_thread(ai_sql.llm_problem, run_sql)
+            if not refusal and sql_kind.needs_duckrun(run_sql):
+                refusal = "ai_query with an LLM cannot run in a statement that creates or changes a table: query the answers first"
+        if refusal:
+            qid = log_query(query_text=query, duration_ms=0, rows_produced=0, status="FAILED", error_message=refusal,
+                            client="SQL_EDITOR", warehouse_id=wh["id"] if wh else "wh_starter", catalog=payload.catalog or "warehouse",
+                            user=current_user.get("username", "admin"))
+            return {"success": False, "query_id": qid, "error": refusal, "elapsed_ms": 0, "warehouse_id": wh["id"] if wh else "wh_starter"}
+        llm_token = secrets.token_hex(16)
+        run_sql = await asyncio.to_thread(ai_sql.rewrite_for_budget, run_sql, llm_token)
+        llm_budget = ai_llm.new_budget()
+
     execution_id = payload.execution_id or f"exec_{int(time.time()*1000)}_{uuid.uuid4().hex[:8]}"
     active_entry = {
         "execution_id": execution_id,
@@ -3525,6 +3554,9 @@ async def execute_sql(payload: QueryRequest, request: Request):
         "cancelled": False
     }
     ACTIVE_QUERIES[execution_id] = active_entry
+    if llm_budget is not None:
+        active_entry["budget"] = llm_budget
+        ai_sql.register_budget(llm_token, llm_budget)
 
     if payload.saved_query_id:
         try:
@@ -3536,7 +3568,7 @@ async def execute_sql(payload: QueryRequest, request: Request):
     try:
         def _execute_sync():
             # 1. Attempt Clustered Worker Dispatch (if warehouse defines an endpoint)
-            if wh and wh.get("endpoint"):
+            if llm_budget is None and wh and wh.get("endpoint"):
                 try:
                     import httpx
                     endpoints_to_try = [wh["endpoint"]]
@@ -3578,7 +3610,7 @@ async def execute_sql(payload: QueryRequest, request: Request):
                     logger.warning(f"Remote compute node dispatch failed for {wh.get('endpoint')}: {e_rem}")
 
             # 2. Attempt Ray Actor Pool Dispatch (if Ray is active or warehouse has ray_workers configured)
-            if wh and RAY_INSTALLED and not sql_kind.needs_duckrun(run_sql) and (wh.get("id") in ray_manager.actor_pools or wh.get("ray_workers", 0) > 0):
+            if llm_budget is None and wh and RAY_INSTALLED and not sql_kind.needs_duckrun(run_sql) and (wh.get("id") in ray_manager.actor_pools or wh.get("ray_workers", 0) > 0):
                 try:
                     ray_res = ray_manager.execute_query(wh["id"], run_sql)
                     if ray_res and ray_res.get("success"):
@@ -3604,6 +3636,17 @@ async def execute_sql(payload: QueryRequest, request: Request):
             if not is_delta_special:
                 cur = conn.con.cursor()
                 active_entry["cursor"] = cur
+                llm_timer = None
+                if llm_budget is not None:          # ai_query_llm is registered on the studio's connection (database-wide)
+                    def _llm_expired():
+                        llm_budget.timed_out = True
+                        try:
+                            cur.interrupt()
+                        except Exception:
+                            pass
+                    llm_timer = threading.Timer(ai_llm.timeout_seconds(), _llm_expired)
+                    llm_timer.daemon = True
+                    llm_timer.start()
                 try:
                     try:                              # where unqualified and two-part names resolve, as on a compute node
                         cur.sql(f'USE "{payload.catalog or "warehouse"}"')
@@ -3624,6 +3667,8 @@ async def execute_sql(payload: QueryRequest, request: Request):
                             "message": "Statement executed and committed successfully."
                         })
                 finally:
+                    if llm_timer is not None:
+                        llm_timer.cancel()
                     try:
                         cur.close()
                     except Exception:
@@ -3752,7 +3797,8 @@ async def execute_sql(payload: QueryRequest, request: Request):
                 "warehouse_id": wh["id"] if wh else "wh_starter",
                 "warehouse_name": wh["name"] if wh else "Starter",
                 "cluster_size": wh.get("cluster_size", "Small") if wh else "Small",
-                "executed_by": fallback_note
+                "executed_by": fallback_note,
+                **_llm_fields(llm_budget)
             }
         else:
             try:
@@ -3787,6 +3833,8 @@ async def execute_sql(payload: QueryRequest, request: Request):
             }
     except Exception as e:
         elapsed_ms = round((time.perf_counter() - start_time) * 1000, 2)
+        if llm_budget is not None and llm_budget.timed_out and not active_entry.get("cancelled"):
+            e = RuntimeError(f"ai_query took longer than {llm_budget.seconds} s")          # the timer's interrupt, not the user's
         is_interrupted = (
             active_entry.get("cancelled", False)
             or "interrupted" in str(e).lower()
@@ -3836,13 +3884,23 @@ async def execute_sql(payload: QueryRequest, request: Request):
                 "error": str(e),
                 "elapsed_ms": elapsed_ms,
                 "warehouse_id": wh["id"] if 'wh' in locals() and wh else "wh_starter",
-                "executed_by": fallback_note
+                "executed_by": fallback_note,
+                **_llm_fields(llm_budget)
             }
     finally:
         ACTIVE_QUERIES.pop(execution_id, None)
+        if llm_token:
+            ai_sql.drop_budget(llm_token)
+            logger.info("ai_query: %s made %d LLM call(s) (%s)", current_user.get("username"), llm_budget.calls,
+                        ", ".join(sorted(llm_budget.models)) or "none")
         if wh and wh.get("id"):
             from web.warehouses import mark_sql_warehouse_active
             mark_sql_warehouse_active(wh["id"])         # the auto-suspend idle clock starts when work ends, not when it began
+
+
+def _llm_fields(budget) -> Dict[str, Any]:
+    """How many LLM calls ai_query made for this statement (only when it used one)."""
+    return {"llm_calls": budget.calls} if budget is not None else {}
 
 
 def _resume_fields(info: Optional[Dict[str, Any]]) -> Dict[str, Any]:
@@ -3877,6 +3935,8 @@ async def cancel_query(execution_id: str, request: Request):
         raise HTTPException(status_code=403, detail="Permission denied to cancel this query.")
 
     active["cancelled"] = True
+    if active.get("budget") is not None:          # ai_query: stop waiting for the LLM, make no further call
+        active["budget"].cancelled = True
     cursor = active.get("cursor")
     interrupted = False
     if cursor is not None:

@@ -17,7 +17,11 @@ import tempfile
 # A throwaway warehouse: every module reads WAREHOUSE_DIR at import, and the default is the live one in the studio container.
 _TMP = tempfile.mkdtemp(prefix="sni_test_")
 os.environ["WAREHOUSE_DIR"] = _TMP
-os.environ["MODEL_PICKLE_LOADING"] = "on"          # off by default: loading a pickle runs its code
+# Model files are opened only in the model runner (model_runner/): a throwaway one on a socket in the temp dir.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _model_runner import start_runner
+_SOCK, _TOK, _stop_runner = start_runner(os.path.join(tempfile.mkdtemp(prefix="sni_runner_"), "r"))
+os.environ.update(MODEL_RUNNER_SOCKET=_SOCK, MODEL_RUNNER_TOKEN=_TOK)
 
 import duckdb
 import numpy as np
@@ -175,4 +179,5 @@ if __name__ == "__main__":
     try:
         run_tests()
     finally:
+        _stop_runner()
         shutil.rmtree(_TMP, ignore_errors=True)

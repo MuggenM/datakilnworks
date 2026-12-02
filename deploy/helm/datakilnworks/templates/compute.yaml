@@ -44,6 +44,7 @@ spec:
             - {name: ASSIGNED_WAREHOUSE_ID, value: {{ .warehouseId | quote }}}
             - {name: WAREHOUSE_DIR, value: /workspace/warehouse}
             - {name: MAX_MEMORY, value: {{ .maxMemory | quote }}}
+            - {name: MODEL_RUNNER, value: "off"}          # no model runner in this chart
             - {name: THREADS, value: {{ .threads | quote }}}
             - {name: WORKER_PORT, value: {{ .port | quote }}}
             - name: COMPUTE_TOKEN

@@ -109,7 +109,7 @@ This was the least accurate part of the earlier version: it gave DKW 9 out of 9.
 
 | Topic | Databricks | Snowflake | Data Kiln Works |
 |---|---|---|---|
-| Ask an LLM in SQL | ✅ [`ai_query`][dbx-aiq] | ✅ [`AI_COMPLETE`][sf-ai] | ❌ `ai_query` only uses registered models. Any other name gives an error |
+| Ask an LLM in SQL | ✅ [`ai_query`][dbx-aiq] | ✅ [`AI_COMPLETE`][sf-ai] | ⚠️ `ai_query` asks a local OpenAI-compatible server (private, NetBird or loopback address only), for admins and power users in the SQL editor, with the models an admin allowed and limits per query. No cloud models, no `returnType` / `modelParameters` |
 | Classify text | ✅ [`ai_classify`][dbx-aic] | ✅ [`AI_CLASSIFY`][sf-ai] | ❌ `ai_classify` takes a model name and features. Text with labels gives an error |
 | Summarise, translate, sentiment | ✅ [All three; sentiment was listed as public preview][dbx-ai] | ✅ [Translate, sentiment and a replacement for `SUMMARIZE`][sf-aimig] | ❌ The functions do not exist |
 | Vector search | ✅ [`vector_search`][dbx-ai] | ✅ [Vector similarity functions][sf-vec] | ❌ `vector_search` does not exist |
@@ -117,9 +117,9 @@ This was the least accurate part of the earlier version: it gave DKW 9 out of 9.
 | Choose a model version by alias | ✅ † | Not checked | ✅ For example `@champion` |
 | Explain a prediction | ⚠️ SHAP in Python † | ✅ [Shapley values, also from SQL (the overview calls it a preview)][sf-explain] | ❌ `ai_explain` returns a recommendation text, or "No action required.". It does not explain the model |
 
-> **Predictions:** they come from the registered model, or you get an error. Loading pickled models is off unless
-> `MODEL_PICKLE_LOADING=on`, because loading one runs its code as the studio. **So with the default setting, your own models can't make
-> predictions.** The two sample models are demo formulas and say so in every result.
+> **Predictions:** they come from the registered model, or you get an error. Your own scikit-learn, XGBoost and LightGBM models run in
+> the separate `model-runner` container (no network, no data, no keys), because loading a model file runs its code. Other libraries, ONNX
+> and GPU models are not supported, and the Helm chart has no runner. The two sample models are demo formulas and say so in every result.
 
 ## 7. Machine learning and LLM tracing
 
@@ -201,7 +201,7 @@ hours your team spends on running DKW.
 **Data Kiln Works claims that were wrong or too strong**
 - **Did not exist:** `ai_summarize`, `ai_translate`, `ai_analyze_sentiment`, `vector_search`, presigned links for volumes, column lineage in
   the lineage view, Genie's confidence score, stopping model serving when idle, and live dbt output.
-- **Did something else:** `ai_query` never calls an LLM (it returned your own text as if it were an answer; now an error), `ai_classify` does not classify text and `ai_explain` does not explain a model.
+- **Did something else:** `ai_query` never called an LLM (it returned your own text as if it were an answer; then an error; since 2 December 2026 it asks a local LLM), `ai_classify` does not classify text and `ai_explain` does not explain a model.
   Predictions could come from a fixed formula without saying so (fixed later on 1 December 2026).
 - **Too strong:** high availability (one pod), `VERSION AS OF` (not in queries), PNG and SVG export (no button), nine custom colours (removed),
   the result cache (dashboards only), "100% PySpark syntax", and certifications that were "inherited" from the host.

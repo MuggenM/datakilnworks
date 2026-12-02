@@ -64,15 +64,26 @@ for f in FUNCS:
     check(f"{f}() fails for an unknown model", not ok and "not found" in res, res)
 check("an unknown model stays 404", score("nosuch_model", REC).status_code == 404)
 
-print("loading is off (the default)")
+print("no model runner")
+os.environ["MODEL_RUNNER_SOCKET"] = f"{TMP}/no-runner.sock"
 model("clf", LogisticRegression().fit(X, y))
 r = score("clf", REC)
-check("the API says which setting it is", r.status_code == 422 and "MODEL_PICKLE_LOADING" in r.text, (r.status_code, r.text))
+check("the API says the model runner is not available", r.status_code == 422 and "the model runner is not available" in r.text, (r.status_code, r.text))
 ok, res = sql(f"predict('clf', {STRUCT})")
-check("so does SQL", not ok and "MODEL_PICKLE_LOADING" in res, res)
-
-print("loading is on")
+check("so does SQL", not ok and "the model runner is not available" in res, res)
 os.environ["MODEL_PICKLE_LOADING"] = "on"
+r = score("clf", REC)
+check("MODEL_PICKLE_LOADING=on no longer loads a model in the studio", r.status_code == 422 and "the model runner is not available" in r.text, (r.status_code, r.text))
+os.environ["MODEL_RUNNER"] = "off"
+r = score("clf", REC)
+check("MODEL_RUNNER=off: not available either", r.status_code == 422 and "the model runner is not available" in r.text, (r.status_code, r.text))
+os.environ.pop("MODEL_RUNNER")
+
+print("with the model runner")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _model_runner import start_runner
+_sock, _tok, stop_runner = start_runner(f"{TMP}/runner")
+os.environ.update(MODEL_RUNNER_SOCKET=_sock, MODEL_RUNNER_TOKEN=_tok)
 real = LogisticRegression().fit(X, y)
 r = score("clf", REC); p = (r.json().get("predictions") or [{}])[0]
 check("the real model answers, not marked as a demo", r.status_code == 200 and p.get("prediction") == 1 and r.json().get("demo") is False, r.text)
@@ -186,5 +197,6 @@ saved_queries._OLD_AI_SAMPLES[old_id] = hashlib.sha256(b"OLD SAMPLE").hexdigest(
 texts = {q["id"]: q["query_text"] for q in saved_queries.load_saved_queries()}
 check("an untouched old sample query is replaced, an edited one is not", "is_demo" in texts[old_id] and texts[edited_id] == "SELECT 'edited by a user'", texts[old_id][:80])
 
+stop_runner()
 print("\n" + ("ALL TESTS PASSED" if not FAIL else f"FAILED ({len(FAIL)}): {FAIL}"), flush=True)
 os._exit(1 if FAIL else 0)

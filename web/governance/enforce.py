@@ -1030,6 +1030,10 @@ def rewrite_for_principal(sql: str, principal: Principal, con, *, default_catalo
     metadata lookups (current catalog/schema, columns, view definitions).
     """
     result = RewriteResult(sql=sql, original_sql=sql)
+    if not trusted and re.search(r"ai_query_llm", sql or "", re.IGNORECASE):
+        # the target of the SQL editor's ai_query rewrite (web/ai_sql.py), reached only through it: for everyone, admins included
+        result.blocked = "ai_query_llm is reserved for ai_query; it cannot be called directly"
+        return result
     if enforcement_mode() == "off" or principal.is_system:
         return result
     sandbox = principal.role != "admin"
