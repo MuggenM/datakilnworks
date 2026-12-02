@@ -16,6 +16,12 @@ RUNNER_DIR = os.environ.get("MODEL_RUNNER_DIR") or ("/opt/model_runner" if os.pa
 def start_runner(tmpdir, **env):
     os.makedirs(tmpdir, exist_ok=True)
     os.chmod(tmpdir, 0o711)
+    d = os.path.dirname(os.path.abspath(tmpdir))
+    while d != "/":          # the workers' uids pass through every folder above (mkdtemp makes them 0700)
+        mode = os.stat(d).st_mode
+        if not mode & 0o001:
+            os.chmod(d, (mode & 0o7777) | 0o001)
+        d = os.path.dirname(d)
     sock = os.path.join(tmpdir, "runner.sock")
     token = secrets.token_hex(16)
     full = {"PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"), "MODEL_RUNNER_TOKEN": token,

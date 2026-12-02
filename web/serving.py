@@ -834,112 +834,71 @@ def toggle_serving_endpoint_state(endpoint_id: str, new_state: str) -> Optional[
     return get_serving_endpoint(endpoint_id)
 
 
-# In-memory LRU model artifact cache for ultra-fast SQL vectorized inference
-_LOADED_MODEL_CACHE: Dict[str, Tuple[float, Any]] = {}
+if os.getenv("MODEL_PICKLE_LOADING"):
+    logger.warning("MODEL_PICKLE_LOADING is ignored: models run in the model runner")
+
+_MODEL_FILES = ("model.pkl", "model.joblib")
 
 
-def _find_model_artifact_path(version_info: Dict[str, Any], model_name: str) -> Optional[str]:
-    """Resolves the physical on-disk path to the model artifact (.pkl or .joblib)."""
+def _open_in_warehouse(folder: str, names) -> Any:
+    """The first of `names` in `folder` (below WAREHOUSE_DIR/mlflow) as a volumes.OpenedFile, every step O_NOFOLLOW; None otherwise."""
+    from web.volumes import VolumePathError, open_regular_file, open_warehouse_dir
+    root = os.path.abspath(os.path.join(WAREHOUSE_DIR, "mlflow"))
+    folder = os.path.abspath(folder)
+    if not (folder == root or folder.startswith(root + os.sep)):
+        return None
+    try:
+        fd = open_warehouse_dir(folder)
+    except (OSError, VolumePathError):
+        return None
+    try:
+        for name in names:
+            try:
+                return open_regular_file(fd, name)
+            except (OSError, VolumePathError):
+                continue
+        return None
+    finally:
+        os.close(fd)
+
+
+def _open_model_artifact(version_info: Dict[str, Any], model_name: str) -> Any:
+    """The version's model file (.pkl / .joblib) as an opened regular file (the caller closes it), or None. Only from the run's artifact
+    store or WAREHOUSE_DIR/mlflow, and no link is followed: notebook kernels can write there. It is never loaded here."""
+    from web import experiments as exp_mod
     source = (version_info.get("source") or "").strip()
     run_id = (version_info.get("run_id") or "").strip()
 
-    candidate_paths = []
+    def artifact(rid, rel):
+        try:
+            return exp_mod.open_artifact(rid, rel)
+        except Exception:
+            return None
 
-    # 1. Resolve runs:/ URI via MLflow experiment artifact directory
     if source.startswith("runs:/"):
         parts = source[len("runs:/"):].split("/", 1)
-        r_id = parts[0]
-        subpath = parts[1] if len(parts) > 1 else "model"
-        try:
-            from web import experiments as exp_mod
-            for fn in ["model.pkl", "model.joblib", "model"]:
-                target_sub = os.path.join(subpath, fn) if not subpath.endswith(fn) else subpath
-                p = exp_mod.mlflow_get_artifact_path(r_id, target_sub)
-                if p and os.path.exists(p):
-                    candidate_paths.append(p)
-                p2 = exp_mod.mlflow_get_artifact_path(r_id, fn)
-                if p2 and os.path.exists(p2):
-                    candidate_paths.append(p2)
-        except Exception:
-            pass
-
-    # 2. If run_id exists, check experiments artifact store directly
+        r_id, subpath = parts[0], (parts[1] if len(parts) > 1 else "model")
+        for fn in _MODEL_FILES:
+            for rel in ((subpath if subpath.endswith(fn) else f"{subpath.rstrip('/')}/{fn}"), fn):
+                opened = artifact(r_id, rel)
+                if opened is not None:
+                    return opened
     if run_id:
-        try:
-            from web import experiments as exp_mod
-            for candidate in [
-                "model/model.pkl",
-                "model/model.joblib",
-                "model.pkl",
-                "model.joblib"
-            ]:
-                p = exp_mod.mlflow_get_artifact_path(run_id, candidate)
-                if p and os.path.exists(p):
-                    candidate_paths.append(p)
-        except Exception:
-            pass
-
-    # 3. Direct filesystem path resolution (handling container /workspace/warehouse mapping)
+        for rel in ("model/model.pkl", "model/model.joblib", "model.pkl", "model.joblib"):
+            opened = artifact(run_id, rel)
+            if opened is not None:
+                return opened
     if source and not source.startswith("runs:/"):
-        resolved_source = source
-        if not os.path.exists(resolved_source) and resolved_source.startswith("/workspace/warehouse"):
-            resolved_source = resolved_source.replace("/workspace/warehouse", WAREHOUSE_DIR)
-
-        if os.path.exists(resolved_source):
-            if os.path.isdir(resolved_source):
-                for fn in ["model.pkl", "model.joblib"]:
-                    fp = os.path.join(resolved_source, fn)
-                    if os.path.exists(fp):
-                        candidate_paths.append(fp)
-            elif os.path.isfile(resolved_source):
-                candidate_paths.append(resolved_source)
-
-    # 4. Standard warehouse models directory
+        resolved = source
+        if resolved.startswith("/workspace/warehouse") and not resolved.startswith(WAREHOUSE_DIR):
+            resolved = WAREHOUSE_DIR + resolved[len("/workspace/warehouse"):]
+        opened = _open_in_warehouse(resolved, _MODEL_FILES)
+        if opened is None and os.path.basename(resolved):
+            opened = _open_in_warehouse(os.path.dirname(resolved), (os.path.basename(resolved),))
+        if opened is not None:
+            return opened
     ver = version_info.get("version", 1)
-    std_paths = [
-        os.path.join(WAREHOUSE_DIR, "mlflow", "models", model_name, f"v{ver}", "model.pkl"),
-        os.path.join(WAREHOUSE_DIR, "mlflow", "models", model_name, f"v{ver}", "model.joblib"),
-    ]
-    for sp in std_paths:
-        if os.path.exists(sp):
-            candidate_paths.append(sp)
-
-    root = os.path.realpath(os.path.join(WAREHOUSE_DIR, "mlflow"))
-    candidate_paths = [p for p in candidate_paths if os.path.realpath(p).startswith(root + os.sep)]
-    for p in candidate_paths:
-        if os.path.isfile(p):
-            return os.path.abspath(p)
-        if os.path.isdir(p):
-            for fn in ["model.pkl", "model.joblib"]:
-                fp = os.path.join(p, fn)
-                if os.path.isfile(fp):
-                    return os.path.abspath(fp)
-
-    return None
-
-
-def _load_model_artifact(artifact_path: str, model_name: str, version: int) -> Any:
-    """Loads and caches the trained model with joblib, or raises PredictionError. Loading a pickle RUNS whatever code it holds, with the
-    studio's rights, and everyone with a notebook can write to the artifact folders: off unless the operator sets
-    MODEL_PICKLE_LOADING=on (only where all notebook users are trusted with the studio itself)."""
-    if os.getenv("MODEL_PICKLE_LOADING", "off").strip().lower() not in ("on", "true", "1", "yes"):
-        raise PredictionError("its model file is not loaded, because MODEL_PICKLE_LOADING is off (see the manual before turning it on)")
-    try:
-        mtime = os.path.getmtime(artifact_path)
-        cache_key = f"{model_name}:{version}:{artifact_path}"
-        cached = _LOADED_MODEL_CACHE.get(cache_key)
-        if cached and cached[0] == mtime:
-            return cached[1]
-
-        import joblib
-        model_obj = joblib.load(artifact_path)
-        if len(_LOADED_MODEL_CACHE) >= 32:
-            del _LOADED_MODEL_CACHE[next(iter(_LOADED_MODEL_CACHE))]
-        _LOADED_MODEL_CACHE[cache_key] = (mtime, model_obj)
-        return model_obj
-    except Exception as e:
-        logger.warning(f"Failed to load model artifact at '{artifact_path}': {e}")
-        raise PredictionError(f"its model file could not be loaded ({type(e).__name__}; details are in the studio log)")
+    return _open_in_warehouse(os.path.join(WAREHOUSE_DIR, "mlflow", "models", model_name, f"v{ver}"), _MODEL_FILES)
 
 
 def _require_inputs(records: List[Dict[str, Any]], names: List[str]) -> None:
@@ -958,50 +917,22 @@ def _plain(value: Any) -> Any:
     return value
 
 
-def _score_with_trained_model(loaded_model: Any, records: List[Dict[str, Any]], selected_version: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """The model's own predictions, or PredictionError. Only what the model itself returns: a probability comes from predict_proba (a
-    decision value is none), and without one there is no confidence and no alert level."""
-    import pandas as pd
+def _score_with_trained_model(opened: Any, records: List[Dict[str, Any]], selected_version: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The model's own predictions from the model runner, or PredictionError. Only what the model itself returns: a probability comes
+    from predict_proba (a decision value is none), and without one there is no confidence and no alert level."""
+    from web import model_runner_client
 
     names = None
-    if hasattr(loaded_model, "feature_names_in_"):
-        names = [str(c) for c in loaded_model.feature_names_in_]
-    elif hasattr(loaded_model, "get_booster"):
-        names = [str(c) for c in (loaded_model.get_booster().feature_names or [])]
-    if not names and isinstance(selected_version.get("signature"), dict):
+    if isinstance(selected_version.get("signature"), dict):
         inputs = selected_version["signature"].get("inputs")
         names = [i["name"] for i in inputs if isinstance(i, dict) and "name" in i] if isinstance(inputs, list) else None
-    if not names:
-        names = list(dict.fromkeys(k for rec in records for k in rec))
-    if not names:
-        raise PredictionError("the records have no inputs")
-    _require_inputs(records, names)
-
-    df = pd.DataFrame([{n: rec[n] for n in names} for rec in records], columns=names)
-    for n in names:
-        numbers = pd.to_numeric(df[n], errors="coerce")
-        if numbers.isna().sum() == df[n].isna().sum():          # otherwise it holds text: the model decides, text never becomes "missing"
-            df[n] = numbers
-
-    def call(method):
-        try:
-            return method(df)
-        except Exception:
-            return method(df.values)          # a model trained without column names
-
-    try:
-        preds = list(call(loaded_model.predict))
-        probs = list(call(loaded_model.predict_proba)) if hasattr(loaded_model, "predict_proba") else None
-    except Exception as e:
-        logger.warning(f"Scoring with '{selected_version.get('name')}' v{selected_version.get('version')} failed: {e}")
-        raise PredictionError(f"the model could not score these inputs ({type(e).__name__}; details are in the studio log)")
-    if len(preds) != len(records) or (probs is not None and len(probs) != len(records)):
-        raise PredictionError("the model returned a different number of predictions than records")
+    answer = model_runner_client.predict(opened, records, names or None)
+    _require_inputs(records, answer["features"] or names or list(dict.fromkeys(k for rec in records for k in rec)))
+    preds, probs = answer["predictions"], answer["probabilities"]
 
     results: List[Dict[str, Any]] = []
     for idx, rec in enumerate(records):
-        value = preds[idx]
-        value = _plain(value[0] if getattr(value, "shape", ()) == (1,) else value)
+        value = _plain(preds[idx])
         prob = None
         if probs is not None:
             row = [float(x) for x in probs[idx]] if hasattr(probs[idx], "__len__") else [float(probs[idx])]
@@ -1084,15 +1015,15 @@ def score_model(
     if not isinstance(records, list) or not records or not all(isinstance(rec, dict) for rec in records):
         raise PredictionError("send at least one record, each with the names and values of its inputs")
 
-    artifact_path = _find_model_artifact_path(selected_version, clean_model_name)
-    demo = not artifact_path and (clean_model_name, selected_version.get("run_id")) in DEMO_VERSIONS
+    opened = _open_model_artifact(selected_version, clean_model_name)
+    demo = opened is None and (clean_model_name, selected_version.get("run_id")) in DEMO_VERSIONS
     if demo:
         predictions = _demo_predictions(clean_model_name, records)
-    elif not artifact_path:
+    elif opened is None:
         raise PredictionError("no model file was found for this version")
     else:
-        loaded_model = _load_model_artifact(artifact_path, clean_model_name, selected_version["version"])
-        predictions = _score_with_trained_model(loaded_model, records, selected_version)
+        with opened:
+            predictions = _score_with_trained_model(opened, records, selected_version)
 
     elapsed_ms = round((time.perf_counter() - start_time) * 1000, 2)
     now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")

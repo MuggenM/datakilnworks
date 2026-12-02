@@ -1,0 +1,137 @@
+"""The studio's (and compute nodes') way to a model's predictions: the model runner (model_runner/runner.py), over a Unix socket.
+
+A model file is never opened as a model here: opening a pickle runs its code, and that must happen only in the runner's locked-down
+container. This module reads the file's BYTES through an already-opened fd (volumes.OpenedFile, no link followed), sends its SHA-256
+first and the bytes only when the runner answers 409 need_model.
+
+MODEL_RUNNER=off, a missing socket, a wrong token or an unreachable runner all give "the model runner is not available"; the details
+go to the log only. Env: MODEL_RUNNER_SOCKET (/run/model-runner/runner.sock), MODEL_RUNNER_TOKEN or MODEL_RUNNER_TOKEN_FILE
+(/run/model-runner-token/token), MODEL_RUNNER_MAX_MODEL_MB (500).
+"""
+import base64
+import hashlib
+import json
+import logging
+import math
+import os
+from typing import Any, Dict, List, Optional
+
+logger = logging.getLogger("localspark.model_runner_client")
+
+NOT_AVAILABLE = "the model runner is not available"
+TIMEOUT = 90.0
+
+
+def _error(text: str):
+    from web.serving import PredictionError
+    return PredictionError(text)
+
+
+def enabled() -> bool:
+    return os.getenv("MODEL_RUNNER", "on").strip().lower() not in ("off", "false", "0", "no")
+
+
+def _socket() -> str:
+    return os.getenv("MODEL_RUNNER_SOCKET", "/run/model-runner/runner.sock")
+
+
+def _token() -> Optional[str]:
+    token = os.getenv("MODEL_RUNNER_TOKEN", "").strip()
+    if token:
+        return token
+    try:
+        with open(os.getenv("MODEL_RUNNER_TOKEN_FILE", "/run/model-runner-token/token")) as f:
+            return f.read().strip() or None
+    except OSError:
+        return None
+
+
+def max_model_mb() -> float:
+    try:
+        return float(os.getenv("MODEL_RUNNER_MAX_MODEL_MB", "500"))
+    except ValueError:
+        return 500.0
+
+
+def _read_all(fd: int, size: int) -> bytes:
+    chunks, offset = [], 0
+    while True:
+        chunk = os.pread(fd, 1 << 20, offset)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        offset += len(chunk)
+        if offset > size:
+            break
+    return b"".join(chunks)
+
+
+def _jsonable(value: Any) -> Any:
+    """Values SQL hands over (DECIMAL, dates, NumPy scalars) as JSON values; anything else cannot be sent to the model."""
+    import datetime
+    import decimal
+    if isinstance(value, decimal.Decimal):
+        return float(value)
+    if isinstance(value, (datetime.datetime, datetime.date, datetime.time)):
+        return value.isoformat()
+    if hasattr(value, "item"):
+        return value.item()
+    raise TypeError(type(value).__name__)
+
+
+def _plain_ok(v: Any) -> bool:
+    return isinstance(v, (str, bool, int)) or (isinstance(v, float) and math.isfinite(v))
+
+
+def predict(opened, records: List[Dict[str, Any]], columns: Optional[List[str]]) -> Dict[str, Any]:
+    """{"predictions", "probabilities", "features"} from the runner, or PredictionError."""
+    if not enabled():
+        raise _error(NOT_AVAILABLE)
+    limit = max_model_mb()
+    too_big = f"the model file is larger than {limit:g} MB"
+    if opened.stat.st_size > limit * (1 << 20):
+        raise _error(too_big)
+    data = _read_all(opened.fd, int(limit * (1 << 20)))
+    if len(data) > limit * (1 << 20):
+        raise _error(too_big)
+    sock, token = _socket(), _token()
+    if not os.path.exists(sock) or not token:
+        logger.warning("model runner: %s", "no socket at " + sock if not os.path.exists(sock) else "no token")
+        raise _error(NOT_AVAILABLE)
+
+    import httpx
+    sha = hashlib.sha256(data).hexdigest()
+    body = {"sha256": sha, "records": records, "columns": columns}
+    try:
+        payload = json.dumps(body, default=_jsonable).encode()
+    except (TypeError, ValueError) as e:
+        raise _error(f"a record holds a value that cannot be sent to the model ({e})")
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    try:
+        with httpx.Client(transport=httpx.HTTPTransport(uds=sock), base_url="http://model-runner", timeout=TIMEOUT) as c:
+            r = c.post("/predict", content=payload, headers=headers)
+            if r.status_code == 409:
+                body["model_b64"] = base64.b64encode(data).decode()
+                r = c.post("/predict", content=json.dumps(body, default=_jsonable).encode(), headers=headers)
+    except (httpx.HTTPError, OSError, ValueError) as e:
+        logger.warning("model runner: %s", e)
+        raise _error(NOT_AVAILABLE)
+    try:
+        answer = r.json()
+    except ValueError:
+        answer = None
+    if r.status_code in (413, 422) and isinstance(answer, dict) and isinstance(answer.get("error"), str):
+        raise _error(answer["error"][:300])
+    if r.status_code != 200 or not isinstance(answer, dict):
+        logger.warning("model runner answered %s", r.status_code)
+        raise _error(NOT_AVAILABLE)
+    preds, probs, feats = answer.get("predictions"), answer.get("probabilities"), answer.get("features")
+    if not isinstance(preds, list) or len(preds) != len(records) or not all(_plain_ok(v) for v in preds):
+        raise _error("the model failed: it returned no usable value")
+    if probs is not None and (not isinstance(probs, list) or len(probs) != len(records)
+                              or not all(isinstance(row, list) and row and all(isinstance(x, (int, float)) and not isinstance(x, bool)
+                                                                                and math.isfinite(x) for x in row) for row in probs)):
+        raise _error("the model failed: it returned no usable probabilities")
+    if feats is not None and not (isinstance(feats, list) and all(isinstance(x, str) for x in feats)):
+        feats = None
+    return {"predictions": preds, "probabilities": probs, "features": feats}

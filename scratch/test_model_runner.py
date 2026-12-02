@@ -273,7 +273,78 @@ def section_runner():
         stop()
 
 
-SECTIONS = {"worker": section_worker, "runner": section_runner}
+# --- client ------------------------------------------------------------------------------------------------------------------------
+def section_client():
+    print("== client", flush=True)
+    wh = os.path.join(TMP, "warehouse"); os.makedirs(os.path.join(wh, ".metadata"), exist_ok=True)
+    os.environ.update(WAREHOUSE_DIR=wh, INIT_ADMIN_USERNAME="admin",
+                      INIT_ADMIN_PASSWORD_HASH="pbkdf2_sha256$100000$d08ef6c2826b1edc9dc90b321eea092d$e5fe10db63818165f3fef39c3d8bfb37a2ad54a29c96b4de42ca5605f964d73d")
+    for v in ("MODEL_PICKLE_LOADING", "MODEL_RUNNER", "MODEL_RUNNER_MAX_MODEL_MB"): os.environ.pop(v, None)
+    sys.path.insert(0, REPO)
+    import duckdb
+    from sklearn.linear_model import LogisticRegression
+    from web import serving
+    from web.ai_sql import register_duckdb_ai_functions
+    serving.init_serving_db()
+
+    def register(name, obj=None, raw=None, link=None):
+        v = serving.create_model_version(name, stage="Production")
+        d = os.path.join(wh, "mlflow", "models", name, f"v{v['version']}"); os.makedirs(d, exist_ok=True)
+        if obj is not None: joblib.dump(obj, os.path.join(d, "model.pkl"))
+        if link is not None: os.symlink(link, os.path.join(d, "model.pkl"))
+        return v
+
+    def score(name):
+        try: return serving.score_model(name, {"dataframe_records": REC[:2]})
+        except serving.PredictionError as e: return f"PredictionError: {e}"
+
+    lr = LogisticRegression().fit(X, Y)
+    register("clf", lr)
+    rdir = os.path.join(TMP, "rc")
+    sock, tok, stop = start_runner(rdir)
+    os.environ.update(MODEL_RUNNER_SOCKET=sock, MODEL_RUNNER_TOKEN=tok)
+    try:
+        r = score("clf")
+        want = [int(v) for v in lr.predict(X[:2])]
+        check("score_model gives the model's own prediction", isinstance(r, dict) and [p["prediction"] for p in r["predictions"]] == want
+              and abs(r["predictions"][0]["probability"] - round(float(lr.predict_proba(X[:1])[0, 1]), 4)) < 1e-9, r)
+        con = duckdb.connect(); register_duckdb_ai_functions(con)
+        got = con.execute("SELECT predict('clf', {'a': 0.9, 'b': 3.0})").fetchone()[0]
+        check("and SQL predict()", got == str(int(lr.predict(pd.DataFrame([{"a": 0.9, "b": 3.0}]))[0])), got)
+
+        stop()
+        sock, tok, stop = start_runner(rdir)
+        os.environ.update(MODEL_RUNNER_SOCKET=sock, MODEL_RUNNER_TOKEN=tok)
+        r = score("clf")
+        check("runner_forgets: after a restart the next call still works", isinstance(r, dict) and [p["prediction"] for p in r["predictions"]] == want, r)
+
+        big = LogisticRegression().fit(X, Y); big.padding_ = np.random.rand(300000)
+        register("big", big)
+        os.environ["MODEL_RUNNER_MAX_MODEL_MB"] = "1"
+        r = score("big")
+        check("too_big: refused before sending", isinstance(r, str) and "the model file is larger than 1 MB" in r, r)
+        os.environ.pop("MODEL_RUNNER_MAX_MODEL_MB")
+
+        register("linked", link="/etc/passwd")
+        r = score("linked")
+        check("a linked model file is not followed", isinstance(r, str) and "no model file was found" in r, r)
+
+        os.environ["MODEL_RUNNER"] = "off"
+        r = score("clf")
+        check("runner_off: the model runner is not available", isinstance(r, str) and "the model runner is not available" in r, r)
+        try: con.execute("SELECT predict('clf', {'a': 0.9, 'b': 3.0})").fetchone(); res = "no error"
+        except Exception as e: res = str(e)
+        check("runner_off: in SQL predict() too", "the model runner is not available" in res, res)
+        os.environ.pop("MODEL_RUNNER")
+
+        os.environ["MODEL_RUNNER_TOKEN"] = "wrong"
+        r = score("clf")
+        check("a wrong token: not available, no detail", isinstance(r, str) and "the model runner is not available" in r, r)
+    finally:
+        stop()
+
+
+SECTIONS = {"worker": section_worker, "runner": section_runner, "client": section_client}
 for name, fn in SECTIONS.items():
     if len(sys.argv) > 1 and name not in sys.argv[1:]: continue
     fn()

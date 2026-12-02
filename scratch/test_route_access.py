@@ -187,7 +187,7 @@ for method, url, body in (("POST", f"{ML}/registered-models", {"name": "m"}), ("
     r = ALICE.request(method, url, json=body)
     check(f"SQL functions use the registered models, so a user cannot change them: {method} {url}", r.status_code == 403, (r.status_code, r.text))
 secret = f"{WH}/outside.pkl"; open(secret, "w").write("x")
-check("a model is only loaded from the model and artifact folders", serving._find_model_artifact_path({"source": secret, "version": 1}, "m") is None)
+check("a model is only loaded from the model and artifact folders", serving._open_model_artifact({"source": secret, "version": 1}, "m") is None)
 from web import playground
 sent = []
 async def fake_run(**k): sent.append(k); return {}

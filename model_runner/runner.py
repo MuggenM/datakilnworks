@@ -388,6 +388,13 @@ def _startup():
     _harden_shared_dirs()
     os.makedirs(WORK_DIR, exist_ok=True)
     os.chmod(WORK_DIR, 0o711)
+    d = os.path.abspath(WORK_DIR)
+    while True:          # a worker's uid must be able to pass through every folder above its own
+        if not os.stat(d).st_mode & 0o001:
+            raise RuntimeError(f"{d} is not passable for other users: the workers could not reach their model files")
+        if d == "/":
+            break
+        d = os.path.dirname(d)
     for name in os.listdir(WORK_DIR):          # leftovers of an earlier run
         shutil.rmtree(os.path.join(WORK_DIR, name), ignore_errors=True)
     threading.Thread(target=_idle_loop, daemon=True, name="idle-workers").start()
