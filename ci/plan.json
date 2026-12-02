@@ -207,6 +207,9 @@
    "name": "honest_predictions"
   },
   {
+   "name": "model_runner"
+  },
+  {
    "name": "demo_labels",
    "extras": ""
   },

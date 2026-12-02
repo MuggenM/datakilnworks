@@ -156,7 +156,124 @@ def section_worker():
     check("missing input: named, not scored", answers and answers[0].get("ok") is False and "missing inputs: b" in (answers[0].get("input_error") or ""), answers)
 
 
-SECTIONS = {"worker": section_worker}
+# --- runner ------------------------------------------------------------------------------------------------------------------------
+import base64, hashlib, threading, time
+sys.path.insert(0, HERE)
+from _model_runner import start_runner
+
+def client(sock):
+    import httpx
+    return httpx.Client(transport=httpx.HTTPTransport(uds=sock), base_url="http://runner", timeout=120)
+
+def post(c, tok, body):
+    return c.post("/predict", json=body, headers={"Authorization": f"Bearer {tok}"})
+
+def ask(c, tok, data, records, columns=None):
+    """The client's dance: without the bytes first, with them on 409."""
+    sha = hashlib.sha256(data).hexdigest()
+    r = post(c, tok, {"sha256": sha, "records": records, "columns": columns})
+    if r.status_code == 409:
+        r = post(c, tok, {"sha256": sha, "model_b64": base64.b64encode(data).decode(), "records": records, "columns": columns})
+    return r
+
+def workers(c, tok):
+    return c.get("/health", headers={"Authorization": f"Bearer {tok}"}).json()["workers"]
+
+def code_model(code, name):
+    return open(evil(code, name), "rb").read()
+
+
+def section_runner():
+    print("== runner", flush=True)
+    from sklearn.linear_model import LinearRegression, LogisticRegression
+    sock, tok, stop = start_runner(os.path.join(TMP, "r1"), MODEL_RUNNER_LOAD_TIMEOUT="3", MODEL_RUNNER_PREDICT_TIMEOUT="3")
+    try:
+        check("the socket is open to every local user (the token protects it)", os.stat(sock).st_mode & 0o777 == 0o666, oct(os.stat(sock).st_mode))
+        c = client(sock)
+        lr = LogisticRegression().fit(X, Y); lr_bytes = open(dump(lr, "r_lr.pkl"), "rb").read(); sha = hashlib.sha256(lr_bytes).hexdigest()
+        body = {"sha256": sha, "records": REC, "columns": None}
+        check("token_required: none", c.post("/predict", json=body).status_code == 401)
+        check("token_required: wrong", c.post("/predict", json=body, headers={"Authorization": "Bearer nope"}).status_code == 401)
+        check("token_required: health too", c.get("/health").status_code == 401)
+
+        r1 = post(c, tok, body)
+        check("need_model_then_predict: 409 need_model without the bytes", r1.status_code == 409 and r1.json().get("error") == "need_model", (r1.status_code, r1.text))
+        r2 = post(c, tok, dict(body, model_b64=base64.b64encode(lr_bytes).decode()))
+        check("need_model_then_predict: 200 with them", r2.status_code == 200 and r2.json()["predictions"] == [int(v) for v in lr.predict(X)]
+              and r2.json()["features"] == ["a", "b"], (r2.status_code, r2.text))
+        r3 = post(c, tok, body)
+        check("need_model_then_predict: then 200 without them", r3.status_code == 200 and r3.json()["predictions"] == r2.json()["predictions"], (r3.status_code, r3.text))
+
+        r = post(c, tok, {"sha256": "0" * 64, "model_b64": base64.b64encode(lr_bytes).decode(), "records": REC, "columns": None})
+        check("sha_mismatch: 422", r.status_code == 422, (r.status_code, r.text))
+        check("a bad request is 422", post(c, tok, {"sha256": "x", "records": REC}).status_code == 422)
+
+        n = workers(c, tok)
+        ask(c, tok, lr_bytes, REC)
+        check("same_bytes_one_worker", workers(c, tok) == n, (n, workers(c, tok)))
+        lr2 = LogisticRegression(C=0.5).fit(X, Y); lr2_bytes = open(dump(lr2, "r_lr2.pkl"), "rb").read()
+        r = ask(c, tok, lr2_bytes, REC)
+        check("changed_file_new_worker", r.status_code == 200 and workers(c, tok) == n + 1, (r.status_code, workers(c, tok)))
+
+        r = ask(c, tok, lr_bytes, [{"a": 1.0}])
+        check("missing input: 422 naming it, no 'model failed'", r.status_code == 422 and r.json()["error"] == "record 0 has missing inputs: b", r.text)
+
+        t = time.time()
+        r = ask(c, tok, code_model("import time\ntime.sleep(600)\nmodel = None\n", "slow_load.pkl"), REC)
+        check("timeouts: a slow load", r.status_code == 422 and "the model failed: it took longer than 3 s to load" in r.text and time.time() - t < 20, (r.status_code, r.text, time.time() - t))
+        t = time.time()
+        r = ask(c, tok, code_model("import time\nclass M:\n    def predict(self, X): time.sleep(600)\nmodel = M()\n", "slow_pred.pkl"), REC)
+        check("timeouts: a slow predict", r.status_code == 422 and "the model failed: it took longer than 3 s" in r.text and time.time() - t < 20, (r.status_code, r.text))
+        r = ask(c, tok, lr_bytes, REC)
+        check("timeouts: the normal model still predicts", r.status_code == 200, r.text)
+
+        r = ask(c, tok, code_model("class M:\n    def predict(self, X):\n        b = bytearray(8 << 30)\n        return [1] * len(X)\nmodel = M()\n", "mem.pkl"), REC)
+        check("memory_and_fork: 8 GB is refused", r.status_code == 422 and "the model failed" in r.text, (r.status_code, r.text))
+        fork = ("import os, time\nclass M:\n    def predict(self, X):\n        for i in range(2000):\n            if os.fork() == 0:\n"
+                "                time.sleep(600); os._exit(0)\n        return [1] * len(X)\nmodel = M()\n")
+        r = ask(c, tok, code_model(fork, "fork.pkl"), REC)
+        check("memory_and_fork: a fork bomb is refused", r.status_code == 422 and "the model failed" in r.text, (r.status_code, r.text))
+        check("memory_and_fork: the runner still answers", c.get("/health", headers={"Authorization": f"Bearer {tok}"}).status_code == 200)
+
+        lin = LinearRegression().fit(X, X["a"] * 10 + X["b"]); lin_bytes = open(dump(lin, "lin.pkl"), "rb").read()
+        rows = [{"a": float(i), "b": float(i) / 2} for i in range(10)]
+        got = [None] * 10
+        def one(i):
+            with client(sock) as cc: got[i] = ask(cc, tok, lin_bytes, [rows[i]])
+        ts = [threading.Thread(target=one, args=(i,)) for i in range(10)]
+        [t.start() for t in ts]; [t.join() for t in ts]
+        want = [float(v) for v in lin.predict(pd.DataFrame(rows))]
+        check("concurrent_same_model: each gets its own answer", all(g is not None and g.status_code == 200 and abs(g.json()["predictions"][0] - want[i]) < 1e-9
+                                                                     for i, g in enumerate(got)), [g.text if g is not None else None for g in got])
+
+        uid_code = "import os\nclass M:\n    def predict(self, X): return [os.getuid()] * len(X)\nmodel = M()\n# %s\n"
+        u1 = ask(c, tok, code_model(uid_code % "one", "u1.pkl"), REC[:1]).json().get("predictions", [None])[0]
+        u2 = ask(c, tok, code_model(uid_code % "two", "u2.pkl"), REC[:1]).json().get("predictions", [None])[0]
+        check("different_models_different_uids", isinstance(u1, int) and isinstance(u2, int) and u1 != u2 and all(30001 <= u <= 30064 for u in (u1, u2)), (u1, u2))
+
+        probe = ("import os\ndef w(p):\n    try:\n        open(p, 'w').write('x'); return 'WROTE'\n    except Exception as e: return type(e).__name__\n"
+                 "r = [str('MODEL_RUNNER_TOKEN' in os.environ), w('/tmp/shared_by_a_model'), w('/dev/shm/shared_by_a_model')]\n"
+                 "class M:\n    def predict(self, X): return [','.join(r)] * len(X)\nmodel = M()\n")
+        v = ask(c, tok, code_model(probe, "probe.pkl"), REC[:1]).json().get("predictions", [None])[0]
+        check("a worker has no token in its environment and no shared folder to leave data in", v and v.startswith("False,") and "WROTE" not in v, v)
+    finally:
+        stop()
+
+    sock, tok, stop = start_runner(os.path.join(TMP, "r2"), MODEL_RUNNER_MAX_WORKERS="2")
+    try:
+        c = client(sock)
+        models = [open(dump(LogisticRegression(C=k).fit(X, Y), f"e{k}.pkl"), "rb").read() for k in (1.0, 2.0, 3.0)]
+        for m_ in models: ask(c, tok, m_, REC)
+        check("evicts_idle: at most 2 workers", workers(c, tok) == 2, workers(c, tok))
+        r = post(c, tok, {"sha256": hashlib.sha256(models[0]).hexdigest(), "records": REC, "columns": None})
+        check("evicts_idle: the oldest one was stopped", r.status_code == 409, (r.status_code, r.text))
+        r = post(c, tok, {"sha256": hashlib.sha256(models[2]).hexdigest(), "records": REC, "columns": None})
+        check("evicts_idle: the newest one is still there", r.status_code == 200, (r.status_code, r.text))
+    finally:
+        stop()
+
+
+SECTIONS = {"worker": section_worker, "runner": section_runner}
 for name, fn in SECTIONS.items():
     if len(sys.argv) > 1 and name not in sys.argv[1:]: continue
     fn()
