@@ -387,6 +387,11 @@
    "name": "ldap_tls",
    "extras": "",
    "host": true
+  },
+  {
+   "name": "model_runner_compose",
+   "extras": "",
+   "host": true
   }
  ],
  "ui": [

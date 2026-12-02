@@ -1332,10 +1332,31 @@ WHERE trip_distance > 0 AND total_amount > 0</code></pre>
           <li><strong>REST Serving Endpoint:</strong> Generates a high-concurrency endpoint: <code>/api/models/{name}/score</code>.</li>
           <li><strong>Request format:</strong> <code>{"dataframe_records": [...]}</code>, <code>{"dataframe_split": {"columns": [...], "data": [...]}}</code>, <code>{"inputs": [...]}</code> or <code>{"instances": [...]}</code>. Each record gives the names and values of <strong>all</strong> the model's inputs.
           </li>
-          <li><strong>A prediction or an error:</strong> a prediction always comes from the version you chose. If it can't be made, you get an error that says why (the API answers 422): there is no model file, it can't be loaded, an input is missing or the model can't use it. Missing inputs are never filled in, and one bad record stops the whole request. Trained model files are only loaded with <code>MODEL_PICKLE_LOADING=on</code>, so with the default setting you get this error for your own models.</li>
+          <li><strong>A prediction or an error:</strong> a prediction always comes from the version you chose. If it can't be made, you get an error that says why (the API answers 422): there is no model file, it can't be loaded, an input is missing or the model can't use it. Missing inputs are never filled in, and one bad record stops the whole request.</li>
           <li><strong>Probability:</strong> only shown if the model itself gives one. Otherwise there is no confidence or alert level, and a score only if the prediction is a number.</li>
           <li><strong>Sample models:</strong> <code>employee_turnover_predictor</code> and <code>equipment_failure_forecaster</code> are <strong>demo formulas, not trained models</strong>. Every API result has <code>"demo": true</code>, and the scoring window shows a warning. Don't use them for decisions. New versions you add work like any other model.</li>
-          <li>Models are scored inside the studio, so there is no separate serving container.</li>
+        </ul>
+        <h4>Your own models</h4>
+        <p>
+          A model you train in a notebook with <strong>scikit-learn</strong>, <strong>XGBoost</strong> or <strong>LightGBM</strong> (their scikit-learn classes, such as
+          <code>XGBClassifier</code> or <code>LGBMRegressor</code>) gives real predictions, through the API and in SQL (<code>predict()</code> and the other functions):
+        </p>
+        <pre><code>import mlflow
+from sklearn.linear_model import LogisticRegression
+model = LogisticRegression().fit(X_train, y_train)          # X_train: a DataFrame, so the model knows its input names
+with mlflow.start_run():
+    mlflow.sklearn.log_model(model, "model", registered_model_name="churn_model")</code></pre>
+        <p>
+          Opening a model file runs whatever code is hidden in it. So the studio never opens one: models run only in the separate
+          <code>model-runner</code> container. It has <strong>no network</strong>, no warehouse, no notebooks and no keys, and its root is read-only.
+          Every model file gets its own process under its own user, so a model can't read another model, its inputs or anything stored, and can't reach the studio, the compute nodes or the internet.
+          The libraries in that container are the ones notebooks use, in the same versions. A model that needs any other library can't be loaded there.
+        </p>
+        <ul>
+          <li>Limits per model: 60 s to load, 30 s per request, 2 GB of memory and 64 processes. Above that the model is stopped, and the request gets "the model failed: …". The next request starts it again.</li>
+          <li>At most 8 models are loaded at once. The one unused longest is stopped first, and one unused for 10 minutes is stopped anyway.</li>
+          <li>A model file can be at most 500 MB, and an answer at most 8 MB.</li>
+          <li>Without the container (<code>MODEL_RUNNER=off</code>, or on Kubernetes, where the Helm chart has none), predictions with your own models give "the model runner is not available". The two sample models still work.</li>
         </ul>
 
         <h3 id="sql-native-ai-inference">SQL-Native AI & ML Inference</h3>
@@ -1539,7 +1560,8 @@ docker compose ps</code></pre>
               <tr><td><code>COOKIE_SECURE</code></td><td><code>auto</code> (default): the session cookie is <code>Secure</code> when the request is https, directly or by <code>X-Forwarded-Proto</code> from a trusted proxy. <code>true</code> always (set it behind a proxy that is not in <code>TRUSTED_PROXIES</code>), <code>false</code> never.</td></tr>
               <tr><td><code>LOGIN_THROTTLE</code>, <code>LOGIN_THROTTLE_PER_USER</code>, <code>LOGIN_THROTTLE_PER_IP</code>, <code>LOGIN_THROTTLE_WINDOW_SECONDS</code>, <code>LOGIN_THROTTLE_BASE_SECONDS</code></td><td>Brute-force protection for password sign-in: after 5 failures for one username from one address, or 30 from one address in 15 minutes, further attempts get 429 with a growing wait. An account is never locked as such, so nobody can lock someone else out. <code>LOGIN_THROTTLE=off</code> disables it.</td></tr>
               <tr><td><code>CSRF_CHECK</code>, <code>CSRF_TRUSTED_ORIGINS</code></td><td>Requests that change something and carry the session cookie must come from the studio's own address (cross-site requests are refused with 403). <code>CSRF_TRUSTED_ORIGINS</code> (comma-separated, e.g. <code>https://portal.example.org</code>) adds other origins allowed to do so; <code>CSRF_CHECK=off</code> disables the check.</td></tr>
-              <tr><td><code>MODEL_PICKLE_LOADING</code></td><td><code>off</code> (default): trained model files are not loaded, and predictions with them give an error. Loading such a file <strong>runs the code inside it with the studio's rights</strong>, and notebook users can write these files. Use <code>on</code> only if you trust everyone with a notebook with the studio itself. It also needs <code>joblib</code> and the model's library in the image.</td></tr>
+              <tr><td><code>MODEL_RUNNER</code></td><td><code>on</code> (Compose default): your own models run in the <code>model-runner</code> container (see Model Serving). <code>off</code>: predictions with them give "the model runner is not available". The Helm chart sets <code>off</code>. <code>MODEL_PICKLE_LOADING</code> no longer exists: a model file is never loaded in the studio, and the setting is ignored (the log says so).</td></tr>
+              <tr><td><code>MODEL_RUNNER_LOAD_TIMEOUT</code>, <code>MODEL_RUNNER_PREDICT_TIMEOUT</code>, <code>MODEL_RUNNER_IDLE_SECONDS</code>, <code>MODEL_RUNNER_MAX_WORKERS</code>, <code>MODEL_RUNNER_MAX_MODEL_MB</code>, <code>MODEL_RUNNER_WORKER_MEMORY_MB</code></td><td>Limits of the <code>model-runner</code> container (defaults 60 s, 30 s, 600 s, 8 models, 500 MB, 2048 MB). Set them on that service; <code>MODEL_RUNNER_MAX_MODEL_MB</code> on the studio and the compute nodes too.</td></tr>
               <tr><td><code>AUTOLOADER_BATCH_ROWS</code></td><td>Rows per batch for Auto-Loader ingestion.</td></tr>
               <tr><td><code>AUTOLOADER_MAX_DOWNLOAD_MB</code></td><td>Largest file, download or API snapshot an Auto-Loader connection source (HTTP, REST, SFTP) may fetch in one go (default 1024).</td></tr>
               <tr><td><code>GIT_REMOTE_URL</code>, <code>GIT_TOKEN</code>, <code>GIT_BRANCH</code></td><td>Git sync of the dbt project (Transformations &gt; Project files &gt; Git). http(s) URL without credentials; the token has its own variable. Off unless the URL is set.</td></tr>

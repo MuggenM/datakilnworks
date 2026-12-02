@@ -324,9 +324,9 @@ docker compose up -d
 * **Monaco SQL & Copilot Autocomplete**: Tables and columns from external mounts are automatically indexed into Monaco Editor context-aware autocomplete and Copilot prompts for seamless cross-database joins (`SELECT * FROM warehouse.dbo.silver_employees e JOIN pg_local.public.demo_data p ON e.id = p.id`).
 
 ### 21. 🤖 MLflow Model Registry & Local Scoring
-* **A prediction or an error**: predictions come from the chosen model version, never from a substitute. Trained model files are only loaded
-  with `MODEL_PICKLE_LOADING=on` (off by default: loading one runs its code), missing inputs are never filled in, and a failed prediction
-  stops a SQL query. The two sample models are demo formulas and are labelled as such.
+* **A prediction or an error**: predictions come from the chosen model version, never from a substitute. Your own scikit-learn, XGBoost
+  and LightGBM models run only in the `model-runner` container (no network, no data, no keys, one process and user per model file),
+  because loading a model file runs its code. Missing inputs are never filled in, and a failed prediction stops a SQL query. The two sample models are demo formulas and are labelled as such.
 * **Enterprise Model Governance & Versioning**:
   - Register machine learning models with multi-version lifecycle tracking (`v1`, `v2`, `v3`).
   - Model metadata tracking: Model flavors (`xgboost`, `lightgbm`, `sklearn`, `python_function`), training run IDs, registration timestamps, and evaluation metrics (`accuracy`, `auc_roc`, `f1_score`).

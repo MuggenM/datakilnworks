@@ -20,6 +20,7 @@ docker compose exec datakilnworks-studio python scratch/test_sql_native_inferenc
 | --- | --- | --- |
 | `datakilnworks-studio` | 8891 | `uvicorn web.app:app --reload` |
 | `notebook-sandbox` | none (internal `sandbox-net` only) | `uvicorn worker:app --app-dir /opt/sandbox` (code in `sandbox/`) |
+| `model-runner` | none (`network_mode: none`; Unix socket on volume `model-runner-sock`) | `uvicorn runner:app --uds /run/model-runner/runner.sock --app-dir /opt/model_runner` (code in `model_runner/`, also COPYed into the image) |
 | `compute-node-01/02/03` | 8001-8003, compose network only (not published; require `X-Compute-Token`) | `uvicorn web.compute_worker:app` |
 
 - `./web`, `./notebooks`, `./warehouse` and `./docs` are bind-mounted, and the studio uses `--reload`, so edits to `web/*.py` apply without a rebuild. Only `requirements.txt`/`Dockerfile`/`config/00_databricks_shim.py` changes need `docker compose build`. The shim is copied into the image, not mounted.
@@ -335,8 +336,8 @@ docker compose exec datakilnworks-studio python scratch/test_sql_native_inferenc
   with `permissions.table_reader(user)` AFTER any cache; `extract_schema_context` puts sample rows in LLM prompts, so every caller
   passes `can_read`. **Files**: workspace names go through `workspace.clean_name`, `get_safe_path` follows no link, Users / Shared / homes
   are fixed folders; MLflow artifacts are only served from the artifact store through `open_artifact` (no links), never copied from a
-  path in a request. Loading a pickled model runs its code as the studio and every kernel can write there: off unless
-  `MODEL_PICKLE_LOADING=on`. **Admin or power user**: dbt changes / runs / previews (`check_dbt_arguments`), warehouses and Ray, the
+  path in a request. A model file is never loaded in the studio (it would run its code as the studio, and every kernel
+  can write there): only the model runner opens one (next bullets). **Admin or power user**: dbt changes / runs / previews (`check_dbt_arguments`), warehouses and Ray, the
   model registry, sending e-mail / Slack / webhooks. **Admin only**: a warehouse's `endpoint` (queries and the compute token go
   there), distributed scans, OneLake unmount, a model host the studio does not know (`check_llm_host`). **Mounts**
   (`mounts.check_mount_request`): stored credentials are used only for the mount's owner (now stored) or an admin. **Dashboards**:
@@ -360,9 +361,24 @@ docker compose exec datakilnworks-studio python scratch/test_sql_native_inferenc
 - **Predictions are the model's own or an error** (`serving.score_model`, `PredictionError` = 422; the SQL functions in `ai_sql.py` raise,
   so the query fails: never return a placeholder such as 0.0 or "UNKNOWN"). Every input the model names must be in every record (nothing is
   filled in, text never becomes NaN), a probability only comes from `predict_proba`, no probability = no confidence or alert level, and a
-  model file must belong to the version. Pickles are only loaded with `MODEL_PICKLE_LOADING=on`. `DEMO_VERSIONS` (exact name + run id, only
+  model file must belong to the version. `DEMO_VERSIONS` (exact name + run id, only
   without a model file) are the two sample formulas: `demo: true` in answers, `DEMO: ` in SQL texts, refused by `predict_score` /
-  `ai_score`. Never match a model by words in its name. Test: `scratch/test_honest_predictions.py` (scikit-learn as its pip extra).
+  `ai_score`. Never match a model by words in its name. Test: `scratch/test_honest_predictions.py`.
+  **Users' own models run only in the model runner** (`model_runner/`, compose service `model-runner`; design
+  `docs/superpowers/specs/2026-12-02-model-runner-design.md`): `serving._open_model_artifact` opens the file through O_NOFOLLOW fds (run
+  artifact store or `WAREHOUSE_DIR/mlflow`, never another path) and `web/model_runner_client.predict` sends its SHA-256 over the Unix
+  socket (token from `model-runner-token`), the bytes only after `409 need_model`; records are serialised by the client (DECIMAL ->
+  float, dates -> ISO text). `runner.py` keeps ONE `worker.py` process per SHA-256 under its own uid (30001.., slot dir 0700, `python -I`,
+  no secrets in its env, rlimits: 2 GB, 64 processes, CPU, files), kills every process of that uid on a timeout or when it stops the
+  worker, and validates answers (plain values, lengths, 8 MB). The container is root with ONLY SETUID/SETGID/CHOWN/FOWNER/KILL (no
+  DAC_OVERRIDE): it writes the model file BEFORE chowning the slot dir, Popen's `cwd` is the root-owned work dir (Popen chdirs before
+  the uid switch; the worker enters its own dir), a stopped worker's dir is chowned back before removal (`_wipe`), and `/tmp`,
+  `/dev/shm`, `/var/tmp` are made 0711 so models cannot leave data for each other. Tests start the runner with the same capabilities
+  via `setpriv` (`scratch/_model_runner.py`; with full root the tests passed while compose failed). A worker's input error answers
+  `input_error` (the API keeps "record N has missing inputs"); every other failure is "the model failed: <fixed reason>", the model's
+  own text stays in the runner log. `MODEL_PICKLE_LOADING` is gone (ignored, logged); `MODEL_RUNNER=off` (Helm) = "the model runner is
+  not available". scikit-learn, xgboost-cpu and lightgbm are in the image. Tests: `scratch/test_model_runner.py` (worker, runner,
+  client), `scratch/test_model_runner_compose.py` (host: the service's lockdown in `docker compose config`).
   **Invented sample data is marked too** (`experiments._label_samples`, at every start, only while it still matches what was seeded):
   traces and runs are named `DEMO: ...`, tagged `demo`, and neither they nor the sample ratings name a real account. The demo
   experiments have their own names: they used to add runs to a user's experiment of the same name. The sample traces are added only

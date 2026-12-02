@@ -117,9 +117,9 @@ This was the least accurate part of the earlier version: it gave DKW 9 out of 9.
 | Choose a model version by alias | ✅ † | Not checked | ✅ For example `@champion` |
 | Explain a prediction | ⚠️ SHAP in Python † | ✅ [Shapley values, also from SQL (the overview calls it a preview)][sf-explain] | ❌ `ai_explain` returns a recommendation text, or "No action required.". It does not explain the model |
 
-> **Predictions:** they come from the registered model, or you get an error. Loading pickled models is off unless
-> `MODEL_PICKLE_LOADING=on`, because loading one runs its code as the studio. **So with the default setting, your own models can't make
-> predictions.** The two sample models are demo formulas and say so in every result.
+> **Predictions:** they come from the registered model, or you get an error. Your own scikit-learn, XGBoost and LightGBM models run in
+> the separate `model-runner` container (no network, no data, no keys), because loading a model file runs its code. Other libraries, ONNX
+> and GPU models are not supported, and the Helm chart has no runner. The two sample models are demo formulas and say so in every result.
 
 ## 7. Machine learning and LLM tracing
 

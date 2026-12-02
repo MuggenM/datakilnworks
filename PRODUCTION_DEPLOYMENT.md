@@ -60,8 +60,8 @@ the studio's node. Spreading them needs `ReadWriteMany` storage; check its file 
 - [ ] Compute nodes have no published ports. Only administrators can set the address of a SQL warehouse's compute node.
 - [ ] Restricted data is in its own catalog, and masks and row filters are tested with *Preview as user*. Every user and power user can read and
       change the default `warehouse` catalog.
-- [ ] `NOTEBOOK_KERNEL_ISOLATION` is `on` (the default). Leave `MODEL_PICKLE_LOADING` off: loading a model file runs the code inside it
-      with the studio's rights, and notebook users can write those files.
+- [ ] `NOTEBOOK_KERNEL_ISOLATION` is `on` (the default). Keep the `model-runner` service as Compose defines it (no network, no
+      volumes but its socket and token): loading a model file runs the code inside it, and notebook users can write those files.
 - [ ] Nothing but `container-controller` has the Docker socket. Leave that service out if you do not need it.
 - [ ] Supplier portal: its own host name, `PORTAL_PUBLIC_URL` and `PORTAL_RP_ID` set before the first invitation (passkeys belong to that
       host name). Set `PORTAL=off` when you do not use it.
