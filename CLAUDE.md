@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-Data Kiln Works: a local Databricks-style lakehouse (Delta Lake tables on disk, DuckDB as the engine, SQLFrame for the Spark DataFrame API, no JVM). A FastAPI backend plus a single-page Alpine.js UI, with an in-Studio notebook runner (per-user kernels, Databricks-compat shim). There is no JupyterLab server. `README.md` has the full feature catalogue; `FEATURE_COMPARISON.md` compares features with Databricks/Snowflake: no total score; a DKW ✅ needs code behind it, a vendor claim needs a docs link or a † (not rechecked). Known trap: `ai_query` never calls an LLM (a name that is no registered model is an error).
+Data Kiln Works: a local Databricks-style lakehouse (Delta Lake tables on disk, DuckDB as the engine, SQLFrame for the Spark DataFrame API, no JVM). A FastAPI backend plus a single-page Alpine.js UI, with an in-Studio notebook runner (per-user kernels, Databricks-compat shim). There is no JupyterLab server. `README.md` has the full feature catalogue; `FEATURE_COMPARISON.md` compares features with Databricks/Snowflake: no total score; a DKW ✅ needs code behind it, a vendor claim needs a docs link or a † (not rechecked). Known trap: `ai_query` calls an LLM only from the SQL editor, only a local server, only for admins / power users (see the ai_query bullet); everywhere else a name that is no registered model is an error.
 
 ## Running it
 
@@ -384,6 +384,21 @@ docker compose exec datakilnworks-studio python scratch/test_sql_native_inferenc
   experiments have their own names: they used to add runs to a user's experiment of the same name. The sample traces are added only
   when the `traces` table is created, never because it is empty: deleted ones used to come back with the next call. Test:
   `scratch/test_demo_labels.py`.
+
+- **ai_query with a local LLM** (`web/ai_llm.py`, `web/ai_sql.py`, design `docs/superpowers/specs/2026-12-02-ai-query-llm-design.md`):
+  settings `local_openai_base_url` (a LITERAL private / NetBird / loopback IP, `llm_settings.check_local_base_url`: names, public
+  addresses, userinfo and ?/# refused), `local_openai_api_key`, `ai_query_models` (allowlist). Only `execute_sql` calls the LLM:
+  `ai_sql.detect_llm_use` (sqlglot, any case or quoting; unparsable = yes) on the governed AND the user's text, role admin /
+  power_user else refused and logged FAILED, `llm_problem` (no view / macro, two arguments) and no table DDL (duckrun runs on the shared
+  connection), then `rewrite_for_budget` turns those calls into `ai_query_llm('<token>', CAST(model), CAST(text))`; the token maps to
+  the statement's `Budget` in `ai_sql._BUDGETS` (calls, deadline, cache) only while it runs. That statement skips the compute node and
+  Ray and runs on the studio's own cursor (UDFs registered on the studio connection are database-wide, cursors see them; never
+  registered on a compute node), with a `threading.Timer(AI_QUERY_TIMEOUT)` that sets `timed_out` and interrupts; a cancel sets
+  `budget.cancelled`. `ai_llm._post` runs the HTTP call in a helper thread and polls the budget every 0.25 s, so a cancel or timeout
+  does not wait for the server. `ai_query_llm` in a user's text is refused for everyone (in `execute_sql` and at the top of
+  `enforce.rewrite_for_principal`, before the admin / off early returns; audit mode would reset a governance block). The answer has
+  `llm_calls`; history is unchanged. Test: `scratch/test_ai_query_llm.py` (fake OpenAI server, a recording "compute node"; it ends with
+  `os._exit`, Ray would decide the exit code otherwise).
 
 - **Platform Settings**: `POST /api/email/config` takes JSON; an empty or all-`*` password keeps the stored one, the file is 0600.
   Branding is rendered into `index.html` by the server (`brand_customization.page_brand`, escaped by Jinja; old default texts count as

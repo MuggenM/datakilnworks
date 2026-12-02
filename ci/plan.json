@@ -210,6 +210,9 @@
    "name": "model_runner"
   },
   {
+   "name": "ai_query_llm"
+  },
+  {
    "name": "demo_labels",
    "extras": ""
   },

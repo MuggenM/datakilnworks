@@ -327,12 +327,15 @@ docker compose up -d
 * **A prediction or an error**: predictions come from the chosen model version, never from a substitute. Your own scikit-learn, XGBoost
   and LightGBM models run only in the `model-runner` container (no network, no data, no keys, one process and user per model file),
   because loading a model file runs its code. Missing inputs are never filled in, and a failed prediction stops a SQL query. The two sample models are demo formulas and are labelled as such.
+* **`ai_query` with a local LLM**: `ai_query('<model>', <text>)` in the SQL editor asks a local OpenAI-compatible server (an IP address on a
+  private network, NetBird or this machine; never a cloud key), for admins and power users only, with only the models an admin allowed,
+  at most 100 calls and 120 s per query (`AI_QUERY_MAX_CALLS`, `AI_QUERY_TIMEOUT`). Masks and row filters apply before a value is sent.
 * **Enterprise Model Governance & Versioning**:
   - Register machine learning models with multi-version lifecycle tracking (`v1`, `v2`, `v3`).
   - Model metadata tracking: Model flavors (`xgboost`, `lightgbm`, `sklearn`, `python_function`), training run IDs, registration timestamps, and evaluation metrics (`accuracy`, `auc_roc`, `f1_score`).
   - Stage governance: Transition model versions between stages (`None`, `Staging`, `Production`, `Archived`) with automated live routing to the active `Production` version.
 * **In-Process HTTP Scoring Endpoint**:
-  - Real-time scoring endpoint (`POST /api/models/{name}/score`) running locally inside the web runtime.
+  - Real-time scoring endpoint (`POST /api/models/{name}/score`): the studio passes the model file to the `model-runner` container and never loads it itself.
   - Flexible payload formats: Pandas-compatible DataFrame records (`{"dataframe_records": [...]}`), split format (`{"dataframe_split": {"columns": [...], "data": [...]}}`), `{"inputs": [...]}` or `{"instances": [...]}`, always with the names of the inputs.
   - Serving lifecycle toggle: One-click Start/Pause endpoint controls with live request counters and moving average latency gauges.
 * **Interactive In-Studio Scoring Playground**:

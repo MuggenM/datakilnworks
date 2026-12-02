@@ -42,7 +42,7 @@ this statement's budget.
 **Interfaces:**
 - Produces config keys: `local_openai_base_url: str`, `local_openai_api_key: str` (masked like the others, and `__CLEAR__` clears it), `ai_query_models: list[str]` (each 1–200 printable characters, at most 20). Also `llm_settings.check_local_base_url(url: str) -> str`, which returns the normalised URL without a trailing `/` or raises `ValueError` with a reason, and is called on save. `test_llm_connection(provider="local_openai")` lists `GET <base>/models` ids.
 
-- [ ] **Step 1: Write failing tests:** `check_local_base_url` accepts `http://192.168.2.10:13305/api/v1` and `http://100.70.1.2:8000/v1`, and refuses `http://example.com/v1`, `http://8.8.8.8/v1`, `ftp://10.0.0.1`, `http://user:pw@10.0.0.1/` and `http://[::ffff:8.8.8.8]/`. Save, then load: the key comes back masked, a masked value keeps the stored key, and `ai_query_models` is stored. The file is 0600.
+- [ ] **Step 1: Write failing tests:** `check_local_base_url` accepts `http://192.168.7.20:8080/api/v1` and `http://100.70.1.2:8000/v1`, and refuses `http://example.com/v1`, `http://8.8.8.8/v1`, `ftp://10.0.0.1`, `http://user:pw@10.0.0.1/` and `http://[::ffff:8.8.8.8]/`. Save, then load: the key comes back masked, a masked value keeps the stored key, and `ai_query_models` is stored. The file is 0600.
 - [ ] **Step 2:** Run `CI_MOUNT_SOURCES=1 ci/run_test.sh ai_query_llm`. Expected: FAIL.
 - [ ] **Step 3:** Implement it, and add the UI fields: "Local OpenAI-compatible server", the base URL, the key, "Models ai_query may use" (one per line) and a Test button showing the model ids.
 - [ ] **Step 4:** Run it. Expected: the "settings" section passes.
