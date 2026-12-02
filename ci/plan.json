@@ -201,12 +201,10 @@
    "extras": ""
   },
   {
-   "name": "sql_native_inference",
-   "extras": "scikit-learn==1.9.1"
+   "name": "sql_native_inference"
   },
   {
-   "name": "honest_predictions",
-   "extras": "scikit-learn==1.9.1"
+   "name": "honest_predictions"
   },
   {
    "name": "demo_labels",
