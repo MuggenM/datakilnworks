@@ -2070,6 +2070,9 @@ class PlatformLlmPayload(BaseModel):
     default_provider: Optional[str] = None
     default_model: Optional[str] = None
     auto_load_models: Optional[bool] = None
+    local_openai_base_url: Optional[str] = None
+    local_openai_api_key: Optional[str] = None
+    ai_query_models: Optional[List[str]] = None
 
 class PlatformLlmTestPayload(BaseModel):
     provider: str
@@ -2104,7 +2107,8 @@ async def test_platform_llm_connection(
     current_user: Dict[str, Any] = Depends(require_role(["admin"]))
 ):
     """Tests connectivity and authentication for a specific LLM provider (admin only)."""
-    result = llm_settings.test_llm_connection(
+    result = await asyncio.to_thread(          # a network probe: never on the event loop
+        llm_settings.test_llm_connection,
         provider=payload.provider,
         host=payload.host,
         api_key=payload.api_key,

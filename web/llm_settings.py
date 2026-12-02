@@ -26,12 +26,68 @@ DEFAULT_LLM_CONFIG = {
     "openai_api_key": os.environ.get("OPENAI_API_KEY", ""),
     "gemini_api_key": os.environ.get("GEMINI_API_KEY", ""),
     "anthropic_api_key": os.environ.get("ANTHROPIC_API_KEY", ""),
+    # ai_query's LLM (web/ai_llm.py): a local OpenAI-compatible server only, and only the models listed here
+    "local_openai_base_url": "",
+    "local_openai_api_key": "",
+    "ai_query_models": [],
     "default_provider": "auto",
     "default_model": "",
     "auto_load_models": True,
     "updated_at": None,
     "updated_by": None
 }
+
+
+import ipaddress
+from urllib.parse import urlsplit
+
+# Where a local LLM server may be: private networks, NetBird / CGNAT (100.64.0.0/10) and this machine. Never a public address: ai_query
+# sends table values to it.
+_LOCAL_NETS = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "127.0.0.0/8",
+                                                   "fc00::/7", "::1/128")]
+MAX_AI_QUERY_MODELS = 20
+
+
+def check_local_base_url(url: str) -> str:
+    """The OpenAI-compatible base URL without a trailing /, or ValueError with the reason. The host must be a literal IP address in
+    _LOCAL_NETS: a name could resolve anywhere (and differently later), so names are refused."""
+    raw = (url or "").strip()
+    parts = urlsplit(raw)
+    if parts.scheme not in ("http", "https"):
+        raise ValueError("the address of the local LLM server must start with http:// or https://")
+    if parts.username is not None or parts.password is not None:
+        raise ValueError("put no user name or password in the address: use the key field")
+    if parts.query or parts.fragment:
+        raise ValueError("the address of the local LLM server must have no ? or # part")
+    try:
+        ip = ipaddress.ip_address(parts.hostname or "")
+    except ValueError:
+        raise ValueError("the local LLM server must be given by its IP address (a private network, NetBird or this machine), not by a name")
+    if ip.version == 6 and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    if not any(ip in net for net in _LOCAL_NETS):
+        raise ValueError("the local LLM server must have a private, NetBird (100.64.0.0/10) or loopback address")
+    try:
+        parts.port
+    except ValueError:
+        raise ValueError("the port of the local LLM server is not valid")
+    return f"{parts.scheme}://{parts.netloc}{parts.path.rstrip('/')}"
+
+
+def clean_ai_query_models(models: Any) -> List[str]:
+    """The model ids ai_query may use: 1-200 printable characters each, at most MAX_AI_QUERY_MODELS, no duplicates."""
+    if not isinstance(models, list):
+        raise ValueError("the models ai_query may use must be a list")
+    out: List[str] = []
+    for m in models:
+        name = str(m).strip() if isinstance(m, str) else ""
+        if not name or len(name) > 200 or not name.isprintable():
+            raise ValueError("each model ai_query may use needs 1 to 200 printable characters")
+        if name not in out:
+            out.append(name)
+    if len(out) > MAX_AI_QUERY_MODELS:
+        raise ValueError(f"at most {MAX_AI_QUERY_MODELS} models can be allowed for ai_query")
+    return out
 
 
 def mask_key(key: Optional[str]) -> str:
@@ -147,6 +203,10 @@ def get_masked_llm_config() -> Dict[str, Any]:
         "gemini_api_key_set": bool(raw.get("gemini_api_key")),
         "anthropic_api_key_masked": mask_key(raw.get("anthropic_api_key")),
         "anthropic_api_key_set": bool(raw.get("anthropic_api_key")),
+        "local_openai_base_url": raw.get("local_openai_base_url") or "",
+        "local_openai_api_key_masked": mask_key(raw.get("local_openai_api_key")),
+        "local_openai_api_key_set": bool(raw.get("local_openai_api_key")),
+        "ai_query_models": list(raw.get("ai_query_models") or []),
         "default_provider": raw.get("default_provider") or "auto",
         "default_model": raw.get("default_model") or "",
         "auto_load_models": raw.get("auto_load_models", True),
@@ -192,6 +252,20 @@ def save_llm_config(payload: Dict[str, Any], updated_by: str = "admin") -> Dict[
             current["anthropic_api_key"] = ""
         elif new_val and not is_masked_or_empty(new_val):
             current["anthropic_api_key"] = str(new_val).strip()
+
+    if payload.get("local_openai_base_url") is not None:
+        url = str(payload["local_openai_base_url"]).strip()
+        current["local_openai_base_url"] = check_local_base_url(url) if url else ""
+
+    if "local_openai_api_key" in payload:
+        new_val = payload["local_openai_api_key"]
+        if new_val == "__CLEAR__":
+            current["local_openai_api_key"] = ""
+        elif new_val and not is_masked_or_empty(new_val):
+            current["local_openai_api_key"] = str(new_val).strip()
+
+    if payload.get("ai_query_models") is not None:
+        current["ai_query_models"] = clean_ai_query_models(payload["ai_query_models"])
 
     if "default_provider" in payload and payload["default_provider"]:
         current["default_provider"] = str(payload["default_provider"]).strip()
@@ -247,6 +321,27 @@ def test_llm_connection(
     """
     config = load_llm_config()
     prov = (provider or "").lower().strip()
+
+    if prov == "local_openai":
+        try:
+            target = check_local_base_url(host or config.get("local_openai_base_url") or "")
+        except ValueError as e:
+            return {"success": False, "provider": "local_openai", "error": str(e), "message": str(e)}
+        key = api_key if api_key and not is_masked_or_empty(api_key) else (config.get("local_openai_api_key") or "")
+        t0 = time.time()
+        try:
+            res = requests.get(f"{target}/models", timeout=3.5, allow_redirects=False,
+                               headers={"Authorization": f"Bearer {key}"} if key else {})
+            latency_ms = round((time.time() - t0) * 1000, 1)
+            if res.status_code != 200:
+                return {"success": False, "provider": "local_openai", "host": target, "latency_ms": latency_ms,
+                        "error": f"HTTP {res.status_code}", "message": f"The server answered HTTP {res.status_code}."}
+            models = [m.get("id") for m in (res.json().get("data") or []) if isinstance(m, dict) and isinstance(m.get("id"), str)]
+            return {"success": True, "provider": "local_openai", "host": target, "latency_ms": latency_ms, "models": models,
+                    "count": len(models), "message": f"Connected to {target} ({len(models)} model(s))."}
+        except Exception as e:
+            return {"success": False, "provider": "local_openai", "host": target, "latency_ms": None,
+                    "error": type(e).__name__, "message": f"Could not reach the server at {target} ({type(e).__name__})."}
 
     # 1. OLLAMA
     if prov == "ollama":
