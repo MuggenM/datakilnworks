@@ -15,20 +15,20 @@ pyarrow
 pandas
 openpyxl
 fastapi>=0.110.0
-uvicorn[standard]>=0.28.0
+uvicorn[standard]>=0.55.0
 python-multipart>=0.0.9
 croniter>=6.0.0
 papermill>=2.6.0
 APScheduler>=3.10.0
 requests>=2.31.0
 ldap3>=2.9.1
-httpx>=0.27.0   # studio -> compute worker calls (was only present transitively through JupyterLab)
+httpx>=0.29.0   # studio -> compute worker calls (was only present transitively through JupyterLab)
 ray[default]>=2.35.0
 azure-identity>=1.17.0
 azure-storage-file-datalake>=12.14.0
 azure-storage-blob>=12.19.0  # Auto-Loader Azure Blob sources (web/autoloader_azure.py); azure-storage-file-datalake above is for OneLake mounts only
 cryptography>=41.0.0
-boto3>=1.34.0    # Auto-Loader S3 sources (ListObjectsV2 polling, quarantine copies)
+boto3>=1.44.14    # Auto-Loader S3 sources (ListObjectsV2 polling, quarantine copies)
 paramiko>=3.4.0      # Connections: SFTP sources for Auto-Loader (host key pinned per connection)
 python3-saml>=1.16.0  # SAML 2.0 single sign-on (SP); xmlsec ships as a manylinux wheel, no system packages needed
 confluent-kafka
@@ -38,5 +38,5 @@ webauthn>=2.5,<4
 # Users' own models (web/serving.py through the model runner, model_runner/): a model loads only with the library it was trained with,
 # so notebooks and the runner share these exact versions. xgboost-cpu = the xgboost module without the ~200 MB CUDA dependency.
 scikit-learn>=1.5
-xgboost-cpu>=2.1
+xgboost-cpu>=3.4.1
 lightgbm>=4.5
