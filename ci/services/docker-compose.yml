@@ -167,7 +167,7 @@ services:
       retries: 60
 
   s3-seed:                                      # layout, key `test` (may create buckets), through Garage's admin API
-    image: python:3.11-slim
+    image: python:3.15-slim
     profiles: [s3]
     <<: *no-search
     depends_on:
@@ -226,7 +226,7 @@ services:
       retries: 80
 
   idp-seed:
-    image: python:3.11-slim
+    image: python:3.15-slim
     profiles: [idp]
     <<: *no-search
     depends_on:
@@ -278,7 +278,7 @@ services:
       retries: 60
 
   onelake-proxy:                                # plain TCP 443 -> fabric:9443 for the real OneLake host names
-    image: alpine/socat:latest@sha256:5ffbd6ae916cbad86a58fabe0d6d5a6fd5c2b47ddf031e82996baac9300e732f
+    image: alpine/socat:latest@sha256:c95c67c1b4860a195bb2ea1351cb8388e1ec1bf4636633ccac7e0d19661ed5fe
     profiles: [fabric]
     <<: *no-search
     depends_on:
