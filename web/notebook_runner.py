@@ -293,6 +293,12 @@ class LocalKernelSession(KernelSession):
         super().start(timeout=timeout)
 
     def execute_code(self, code: str, timeout: int = 120) -> Dict[str, Any]:
+        if self._iso:
+            try:
+                from web import kernel_api_token          # the notebook's mlflow calls the studio as the owner with it
+                kernel_api_token.write_for(self.owner, lifetime=max(kernel_api_token.ttl(), int(timeout) + 60))
+            except Exception as exc:
+                logger.warning(f"could not write the kernel API token: {exc}")
         try:
             return super().execute_code(code, timeout=timeout)
         finally:

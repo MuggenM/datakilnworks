@@ -116,7 +116,7 @@ for fd in (startup_fd, prof_fd, ipy_fd, home_fd):
     os.close(fd)
 own_connection = os.path.join(home, ".kernel.json")
 
-PASS = ("LANG", "LC_ALL", "TZ", "WAREHOUSE_DIR", "NOTEBOOKS_DIR")
+PASS = ("LANG", "LC_ALL", "TZ", "WAREHOUSE_DIR", "NOTEBOOKS_DIR", "DKW_KERNEL_API_URL")   # the API URL: web/kernel_api_token.py
 env = {k: os.environ[k] for k in PASS if k in os.environ}
 for k in (os.environ.get("NOTEBOOK_KERNEL_ENV_PASSTHROUGH", "") or "").split(","):
     k = k.strip()

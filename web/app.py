@@ -8522,6 +8522,62 @@ async def mlflow_log_artifact_api():
     """A path in a request names a file of the SERVER, so it is never copied. Notebook code logs artifacts in its own process."""
     raise HTTPException(status_code=400, detail="Files cannot be logged by path over the API. Use mlflow.log_artifact in a notebook.")
 
+@app.post("/api/2.0/mlflow/artifacts/upload")
+async def mlflow_upload_artifact_api(request: Request, run_id: str, path: str):
+    """A notebook's artifact sent as BYTES (raw body), never as a path: the run's owner or an admin; size capped; the name checked
+    part by part; written below the run's folder through O_NOFOLLOW directory fds, via a hidden temp file renamed into place."""
+    import uuid as _uuid
+    from web import experiments
+    from web.volumes import VolumePathError, split_path
+    await _require_ml_owner(request, "run", run_id)
+    try:
+        parts = split_path(path)
+    except VolumePathError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not parts:
+        raise HTTPException(status_code=400, detail="An artifact needs a file name.")
+    limit = experiments.upload_limit_bytes()
+    try:
+        if int(request.headers.get("content-length") or 0) > limit:
+            raise HTTPException(status_code=413, detail=f"The artifact is larger than {limit // (1024 * 1024)} MB.")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid Content-Length.")
+    try:
+        dir_fd = experiments.open_upload_dir(run_id, parts[:-1])
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except (OSError, VolumePathError) as exc:
+        raise HTTPException(status_code=400, detail=f"The artifact folder cannot be used: {type(exc).__name__}")
+    tmp = f".upload-{_uuid.uuid4().hex}.part"
+    total = 0
+    try:
+        out = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0), 0o644, dir_fd=dir_fd)
+        try:
+            async for chunk in request.stream():
+                total += len(chunk)
+                if total > limit:
+                    raise HTTPException(status_code=413, detail=f"The artifact is larger than {limit // (1024 * 1024)} MB.")
+                view = memoryview(chunk)
+                while view:
+                    view = view[os.write(out, view):]
+            os.fchmod(out, 0o644)
+        finally:
+            os.close(out)
+        try:
+            os.rename(tmp, parts[-1], src_dir_fd=dir_fd, dst_dir_fd=dir_fd)       # replaces a link planted there, never follows it
+        except OSError as exc:
+            raise HTTPException(status_code=409, detail=f"'{parts[-1]}' cannot be replaced: {type(exc).__name__}")
+        tmp = None
+    finally:
+        if tmp:
+            try:
+                os.unlink(tmp, dir_fd=dir_fd)
+            except OSError:
+                pass
+        os.close(dir_fd)
+    return experiments.record_uploaded_artifact(run_id, "/".join(parts), total)
+
+
 def _artifact_response(run_id: str, path: str):
     from starlette.background import BackgroundTask
     from fastapi.responses import FileResponse
@@ -9352,9 +9408,9 @@ async def create_registered_model_endpoint(payload: Dict[str, Any], current_user
     try:
         m = create_registered_model(
             name=name,
-            catalog_name=payload.get("catalog_name", "warehouse"),
-            schema_name=payload.get("schema_name", "dbo"),
-            description=payload.get("description", ""),
+            catalog_name=payload.get("catalog_name") or "warehouse",
+            schema_name=payload.get("schema_name") or "dbo",
+            description=payload.get("description") or "",
             tags=payload.get("tags")
         )
         return {"registered_model": m}
@@ -9393,8 +9449,8 @@ async def create_model_version_endpoint(payload: Dict[str, Any], current_user: D
             algorithm=payload.get("algorithm", "custom"),
             metrics=payload.get("metrics"),
             signature=payload.get("signature"),
-            description=payload.get("description", ""),
-            source=payload.get("source", "")
+            description=payload.get("description") or "",
+            source=payload.get("source") or ""
         )
         return {"model_version": v}
     except Exception as e:

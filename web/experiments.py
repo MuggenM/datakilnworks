@@ -772,6 +772,36 @@ def open_artifact(run_id: str, artifact_path: str):
     return None
 
 
+def upload_limit_bytes() -> int:
+    """Largest artifact a notebook may upload (MLFLOW_UPLOAD_MAX_MB, default 200 = the model runner's model limit)."""
+    try:
+        return max(1, int(os.getenv("MLFLOW_UPLOAD_MAX_MB", "200"))) * 1024 * 1024
+    except ValueError:
+        return 200 * 1024 * 1024
+
+
+def open_upload_dir(run_id: str, folders: List[str]) -> int:
+    """A directory fd (the caller closes it) for <artifact store>/<experiment>/<run>/<folders...>, created as needed. Every step from
+    WAREHOUSE_DIR is opened with O_NOFOLLOW (kernels can write in the artifact store and could plant a link). `folders` must already
+    be clean names (web/volumes.split_path). LookupError for an unknown run."""
+    from web.volumes import clean_component, open_warehouse_dir
+    with get_exp_db() as conn:
+        r = conn.execute("SELECT experiment_id FROM runs WHERE run_id = ?", (run_id,)).fetchone()
+    if not r:
+        raise LookupError(f"Run '{run_id}' not found")
+    base = os.path.join(_normalize_fs_path(ARTIFACTS_BASE_DIR), clean_component(str(r["experiment_id"])), clean_component(run_id))
+    return open_warehouse_dir(os.path.join(base, *folders), create=True)
+
+
+def record_uploaded_artifact(run_id: str, rel_path: str, size: int) -> Dict[str, Any]:
+    f_ext = os.path.splitext(rel_path)[1].lstrip(".").lower() or "file"
+    with get_exp_db() as conn:
+        conn.execute("DELETE FROM run_artifacts WHERE run_id = ? AND path = ?", (run_id, rel_path))
+        conn.execute("INSERT INTO run_artifacts (id, run_id, path, is_dir, file_size, file_type) VALUES (?, ?, ?, 0, ?, ?)",
+                     (uuid.uuid4().hex[:12], run_id, rel_path, int(size), f_ext))
+    return {"status": "SUCCESS", "path": rel_path, "file_size": int(size), "file_type": f_ext}
+
+
 def mlflow_get_artifact_path(run_id: str, artifact_path: Optional[str] = "") -> Optional[str]:
     """Absolute path of an existing run artifact inside the artifact store, not reached through a link; None otherwise."""
     rel = (artifact_path or "").replace("\\", "/").strip("/")

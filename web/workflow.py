@@ -426,6 +426,10 @@ def execute_task(task: Dict[str, Any], conn, principal=None) -> Dict[str, Any]:
             from web import kernel_isolation
             run_as = getattr(principal, "username", None) or "anonymous"
             kernel_name = kernel_isolation.kernelspec_for(run_as) if kernel_isolation.enabled() else "python3"
+            if kernel_isolation.enabled():
+                # The notebook's mlflow calls the studio as the owner (web/kernel_api_token.py): one token for the whole task.
+                from web import kernel_api_token
+                kernel_api_token.write_for(run_as, lifetime=int(task.get("timeout_seconds") or 0) or 6 * 3600)
             try:
                 pm.execute_notebook(input_path, output_path, kernel_name=kernel_name, language="python", parameters=pm_params)
             finally:

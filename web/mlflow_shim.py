@@ -10,6 +10,7 @@ import builtins
 import threading
 import functools
 from contextlib import contextmanager
+import urllib.error
 import urllib.request
 import urllib.parse
 from typing import Optional, Dict, Any, List, Union
@@ -19,6 +20,80 @@ logger = logging.getLogger("localspark.mlflow_shim")
 _active_run_stack = []
 _current_experiment_id = "0"
 _tracking_uri = os.getenv("MLFLOW_TRACKING_URI", "http://127.0.0.1:8000")
+
+# An isolated notebook kernel (web/kernel_isolation.py) cannot open the studio's databases: it calls the studio's MLflow API as its
+# owner with the token the studio writes to ~/.dkw_api_token before every cell (web/kernel_api_token.py). In that mode nothing is
+# done in-process and every refusal is raised, never turned into an empty answer.
+_KERNEL_API = (os.getenv("DKW_KERNEL_API_URL", "") or "").strip().rstrip("/")
+if _KERNEL_API:
+    _tracking_uri = _KERNEL_API
+
+
+class MlflowException(Exception):
+    """An MLflow call the studio refused or could not answer (the server's reason in the message)."""
+
+
+def _api_mode() -> bool:
+    return bool(_KERNEL_API)
+
+
+def _api_token() -> str:
+    try:
+        with open(os.path.join(os.path.expanduser("~"), ".dkw_api_token")) as f:
+            return f.read().strip()
+    except OSError:
+        raise MlflowException("No MLflow token for this notebook: run the cell again from the studio.")
+
+
+def _api_request(method: str, path: str, *, query: Optional[Dict[str, Any]] = None, body: Optional[bytes] = None,
+                 content_type: str = "application/json", timeout: float = 60.0) -> bytes:
+    """One authenticated call to the studio (API mode). Raises MlflowException with the server's detail on any error."""
+    url = f"{_tracking_uri}{path}"
+    if query:
+        url += ("&" if "?" in url else "?") + urllib.parse.urlencode(query)
+    req = urllib.request.Request(url, data=body, method=method,
+                                 headers={"Content-Type": content_type, "Authorization": f"Bearer {_api_token()}"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.read()
+    except urllib.error.HTTPError as e:
+        try:
+            detail = json.loads(e.read().decode("utf-8")).get("detail")
+        except Exception:
+            detail = None
+        raise MlflowException(f"MLflow {path} refused ({e.code}): {detail or e.reason}") from None
+    except urllib.error.URLError as e:
+        raise MlflowException(f"The studio's MLflow API is not reachable: {e.reason}") from None
+
+
+def _download_artifact(run_id: str, path: str, dst_path: Optional[str] = None) -> str:
+    """Fetches one artifact over the API into dst_path (or a temp folder); returns the local file (API mode)."""
+    import tempfile
+    data = _api_request("GET", "/api/2.0/mlflow/artifacts/get", query={"run_id": run_id, "path": path}, timeout=300.0)
+    target_dir = dst_path or tempfile.mkdtemp(prefix="mlflow_artifacts_")
+    os.makedirs(target_dir, exist_ok=True)
+    dest_file = os.path.join(target_dir, os.path.basename(path.rstrip("/")) or "artifact")
+    with open(dest_file, "wb") as f:
+        f.write(data)
+    return dest_file
+
+
+def _upload_artifact(run_id: str, local_path: str, artifact_path: Optional[str]) -> None:
+    """Sends a file (or every file of a folder) as bytes; the studio stores it in the run's folder (API mode)."""
+    prefix = (artifact_path or "").replace("\\", "/").strip("/")
+    if os.path.isdir(local_path):
+        base = os.path.basename(os.path.normpath(local_path))
+        for root, _dirs, files in os.walk(local_path):
+            for name in files:
+                full = os.path.join(root, name)
+                rel = os.path.relpath(full, local_path).replace(os.sep, "/")
+                _upload_artifact(run_id, full, "/".join(p for p in (prefix, base, os.path.dirname(rel)) if p))
+        return
+    name = os.path.basename(local_path)
+    with open(local_path, "rb") as f:
+        data = f.read()
+    _api_request("POST", "/api/2.0/mlflow/artifacts/upload", query={"run_id": run_id, "path": f"{prefix}/{name}" if prefix else name},
+                 body=data, content_type="application/octet-stream", timeout=300.0)
 
 # Autologging state
 _autolog_config = {
@@ -46,6 +121,12 @@ def get_tracking_uri() -> str:
 def _call_api(path: str, data: Optional[Dict[str, Any]] = None, method: str = "POST") -> Dict[str, Any]:
     """Helper to communicate with Localspark MLflow API or in-process web.experiments."""
     payload = data or {}
+    if _api_mode():
+        if method == "GET":
+            raw = _api_request("GET", path, query={k: v for k, v in payload.items() if v is not None})
+        else:
+            raw = _api_request(method, path, body=json.dumps(payload).encode("utf-8"))
+        return json.loads(raw.decode("utf-8")) if raw.strip() else {}
     # First attempt: in-process direct call if web.experiments is available
     try:
         from web import experiments as exp_mod
@@ -452,11 +533,12 @@ def end_run(status: str = "FINISHED"):
         "status": status.upper(),
         "end_time": int(time.time() * 1000)
     })
-    try:
-        from web.delta_lineage import sync_ml_models_to_lineage_graph
-        sync_ml_models_to_lineage_graph()
-    except Exception:
-        pass
+    if not _api_mode():          # in a kernel the studio's own lineage scan picks the run up
+        try:
+            from web.delta_lineage import sync_ml_models_to_lineage_graph
+            sync_ml_models_to_lineage_graph()
+        except Exception:
+            pass
 
 
 def active_run() -> Optional[ActiveRun]:
@@ -536,6 +618,9 @@ def log_artifact(local_path: str, artifact_path: Optional[str] = None):
     if not cur:
         start_run()
         cur = active_run()
+    if _api_mode():
+        _upload_artifact(cur.run_id, local_path, artifact_path)
+        return
     _call_api("/api/2.0/mlflow/artifacts/log", {
         "run_id": cur.run_id,
         "local_file": os.path.abspath(local_path),
@@ -846,8 +931,10 @@ def log_input(dataset: Any, context: str = "training", tags: Optional[Dict[str, 
     if context:
         tags_list.append({"key": "context", "value": context})
 
-    # Delta Lake Lineage Auto-Resolution
+    # Delta Lake Lineage Auto-Resolution (studio-side only: a kernel cannot write the lineage DB)
     try:
+        if _api_mode():
+            raise RuntimeError("API mode")
         from web.delta_lineage import record_run_delta_lineage, sync_ml_models_to_lineage_graph
         src = ds_obj.get("source", "")
         tbl_name = ds_obj.get("name", "")
@@ -981,6 +1068,9 @@ class MlflowClient:
 
     # Artifact methods
     def log_artifact(self, run_id: str, local_path: str, artifact_path: Optional[str] = None):
+        if _api_mode():
+            _upload_artifact(run_id, local_path, artifact_path)
+            return
         _call_api("/api/2.0/mlflow/artifacts/log", {"run_id": run_id, "local_file": os.path.abspath(local_path), "artifact_path": artifact_path})
 
     def list_artifacts(self, run_id: str, path: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -992,6 +1082,8 @@ class MlflowClient:
         return files
 
     def download_artifacts(self, run_id: str, path: str, dst_path: Optional[str] = None) -> str:
+        if _api_mode():
+            return _download_artifact(run_id, path, dst_path)
         from web import experiments as exp_mod
         src = exp_mod.mlflow_get_artifact_path(run_id, path)
         if not src or not os.path.exists(src):
@@ -1036,6 +1128,14 @@ class MlflowClient:
         })
 
     def get_registered_model(self, name: str) -> Dict[str, Any]:
+        if _api_mode():
+            try:
+                res = _call_api(f"/api/2.0/mlflow/registered-models/{urllib.parse.quote(name, safe='')}", method="GET")
+            except MlflowException as e:
+                if "(404)" in str(e):
+                    return {}
+                raise
+            return res.get("registered_model", {})
         res = _call_api(f"/api/2.0/mlflow/registered-models/{urllib.parse.quote(name, safe='')}", method="GET")
         if not res or not res.get("registered_model"):
             res = _call_api("/api/2.0/mlflow/registered-models/get", {"name": name}, method="GET")
@@ -1114,13 +1214,14 @@ def register_model(
         parts = model_uri[len("runs:/"):].split("/", 1)
         run_id = parts[0]
 
-    # Ensure registered model exists or create it
+    # Ensure registered model exists or create it (in a kernel a refusal, e.g. a plain user, is raised)
     try:
         reg = client.get_registered_model(name)
         if not reg:
             client.create_registered_model(name=name, tags=tags, description=description)
     except Exception:
-        pass
+        if _api_mode():
+            raise
 
     mv = client.create_model_version(
         name=name,
@@ -1132,6 +1233,8 @@ def register_model(
 
     # Sync to global lineage DAG
     try:
+        if _api_mode():
+            raise RuntimeError("API mode: the studio's lineage scan picks the model up")
         from web.delta_lineage import sync_ml_models_to_lineage_graph
         sync_ml_models_to_lineage_graph()
     except Exception as e:
@@ -1196,7 +1299,7 @@ def _log_dataset_lineage(estimator, X, y=None):
         if source_candidate:
             set_tag("mlflow.data.source", str(source_candidate))
             set_tag("spark.data.source", str(source_candidate))
-            if cur:
+            if cur and not _api_mode():
                 try:
                     from web.delta_lineage import record_run_delta_lineage, sync_ml_models_to_lineage_graph
                     record_run_delta_lineage(cur.run_id, str(source_candidate))
@@ -1205,7 +1308,7 @@ def _log_dataset_lineage(estimator, X, y=None):
                     pass
         elif hasattr(X, "_source_query"):
             set_tag("mlflow.data.query", str(X._source_query))
-        elif cur:
+        elif cur and not _api_mode():
             try:
                 from web.experiments import get_exp_db
                 with get_exp_db() as conn:
@@ -1413,8 +1516,12 @@ def _log_sklearn_model_artifact(estimator, X=None, artifact_path: str = "model",
                         name=registered_model_name
                     )
                 except Exception as ex:
+                    if _api_mode():
+                        raise
                     logger.warning(f"Error auto-registering model version: {ex}")
     except Exception as e:
+        if _api_mode():
+            raise          # a refusal in a kernel is shown in the cell, never only logged
         logger.warning(f"Error logging sklearn model artifact: {e}")
 
 
@@ -1620,6 +1727,8 @@ class _SklearnModule:
             parts = model_uri[len("runs:/"):].split("/", 1)
             rid = parts[0]
             subpath = parts[1] if len(parts) > 1 else "model"
+            if _api_mode():
+                return joblib.load(_download_artifact(rid, f"{subpath}/model.pkl"))
             from web import experiments as exp_mod
             p = exp_mod.mlflow_get_artifact_path(rid, os.path.join(subpath, "model.pkl"))
             if p and os.path.exists(p):
