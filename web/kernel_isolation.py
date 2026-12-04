@@ -92,6 +92,11 @@ def home_for(uid: int) -> str:
     return os.path.join(HOME_ROOT, str(uid))
 
 
+def _api_url() -> str:
+    from web import kernel_api_token
+    return kernel_api_token.api_url()
+
+
 def kernelspec_for(owner: str) -> str:
     """Name of the (created on demand) kernelspec that runs `owner`'s kernels under their own uid."""
     _require_root()
@@ -103,7 +108,8 @@ def kernelspec_for(owner: str) -> str:
         "display_name": f"Python 3 (Data Kiln Works, uid {uid})",
         "language": "python",
         "env": {"DKW_KERNEL_UID": str(uid), "DKW_KERNEL_GID": str(DATA_GID), "DKW_KERNEL_HOME": home_for(uid),
-                "DKW_KERNEL_SHIM": SHIM, "DKW_KERNEL_HISTORY_HOOK": HISTORY_HOOK, "DKW_KERNEL_DUCKDB_EXT": EXT_SHARED},
+                "DKW_KERNEL_SHIM": SHIM, "DKW_KERNEL_HISTORY_HOOK": HISTORY_HOOK, "DKW_KERNEL_DUCKDB_EXT": EXT_SHARED,
+                "DKW_KERNEL_API_URL": _api_url()},
     }
     path = os.path.join(spec_dir, "kernel.json")
     try:

@@ -783,6 +783,13 @@ async def get_current_user(request: Request) -> Dict[str, Any]:
         if user:
             return user
 
+    # A notebook kernel's own token (web/kernel_api_token.py): only on the MLflow routes, as its owner's live account.
+    if auth_header and auth_header.startswith("Bearer "):
+        from web import kernel_api_token
+        user = kernel_api_token.user_for(auth_header[7:].strip(), request.url.path)
+        if user:
+            return user
+
     # Fallback to X-User header if supplied. It carries no credential, so it is disabled once auth is required.
     x_user = request.headers.get("X-User")
     if x_user and not governance_require_auth():

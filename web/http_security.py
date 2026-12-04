@@ -66,6 +66,9 @@ def gate_session_user(request: Request, token: str) -> Optional[Dict[str, Any]]:
     if cached is not None and cached[0] == token:
         return cached[1]
     user = auth.session_user(token)
+    if user is None and (request.headers.get("Authorization") or "") == f"Bearer {token}":
+        from web import kernel_api_token          # a notebook kernel's token: MLflow routes only (web/kernel_api_token.py)
+        user = kernel_api_token.user_for(token, request.url.path)
     request.state._dkw_gate_user = (token, user)
     return user
 
