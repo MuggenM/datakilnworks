@@ -18,6 +18,8 @@ Sections:
               registered volume, no links, no hidden names, delete for admin / power user), size caps
   jobs        a non-admin's notebook task runs in the sandbox cell by cell (parameters injected), fails on the first error or the
               timeout and leaves no kernel behind; admin's runs through Papermill locally; a masked user's job runs (was refused)
+  review      the final review's findings: reserved warehouse folders, one route per request (no local fallback), governance on
+              DataFrame overwrites, the "tables read" record surviving shutdowns, busy kernels really stopped
 """
 
 import datetime
@@ -528,6 +530,97 @@ def test_jobs(c):
     policies.delete_policy(pol["id"]) if hasattr(policies, "delete_policy") else policies.update_policy(pol["id"], {"enabled": False})
 
 
+def test_review(c):
+    lead, bob = c["lead"], c["bob"]
+    if not os.path.isdir(os.path.join(WAREHOUSE, "catalogs", "sales")):
+        make_sales_catalog()
+    # C1: the warehouse's own top-level folders are never tables
+    out, _ = bob.run("spark.createDataFrame([(1,)], ['a']).write.mode('overwrite').saveAsTable('warehouse.catalogs.sales')")
+    check("C1 reserved_folders: a DataFrame write to warehouse.catalogs.<catalog> is refused",
+          "Error" in out and not os.path.isdir(os.path.join(WAREHOUSE, "catalogs", "sales", "_delta_log")), out)
+    out, _ = bob.run("spark.sql('create table warehouse.volumes.x as select 1 as a')")
+    check("C1 reserved_folders: CREATE TABLE warehouse.volumes.x from a notebook is refused",
+          "Error" in out and not os.path.isdir(os.path.join(WAREHOUSE, "volumes", "x", "_delta_log")), out)
+    code, res = admin_sql("create table mlflow.artifacts as select 1 as a")
+    check("C1 reserved_folders: ...and from the SQL editor, even for an admin", not res.get("success") and
+          not os.path.isdir(os.path.join(WAREHOUSE, "mlflow", "artifacts", "_delta_log")), res)
+
+    # I3: an overwrite needs what the editor's DROP / DELETE needs: a masked user cannot replace a masked table
+    out, _ = bob.run("spark.createDataFrame([(9, 'z', 'z@z.z', 'x')], ['id', 'name', 'email', 'dept']).write.mode('overwrite').saveAsTable('hr.employees')")
+    check("I3 overwrite_governed: a user a mask applies to cannot overwrite the masked table", "Error" in out and editor_count("hr.employees") == 3,
+          (out, editor_count("hr.employees")))
+
+    # I5: the record of tables read survives a kernel shutdown (a route change shuts the sandbox kernel down)
+    from web import sandbox_reads
+    nb_r = notebook("Users/lead_engineer/r.ipynb")
+    lead.run("print(spark.table('hr.employees').count())", nb=nb_r)
+    le = auth.get_user_by_username("lead_engineer")
+    auth.update_user(le["id"], role="admin")
+    for nb in (lead.nb, nb_r, "Users/lead_engineer/a.ipynb", "Users/lead_engineer/b.ipynb"):
+        lead.http.get("/api/workspace/notebook/kernel/status", params={"path": nb})
+        lead.run("print(1)", nb=nb)
+    auth.update_user(le["id"], role="power_user")
+    check("I5 reads_survive_shutdown: the record still holds what the shut-down kernels read",
+          "warehouse.hr.employees" in sandbox_reads.tables_for("lead_engineer"), sandbox_reads.tables_for("lead_engineer"))
+
+    # I6: a busy kernel is really stopped: a job whose cell keeps printing past the task timeout
+    lead.run("print(1)")                      # (after the role changes above the first cell answers KernelMoved)
+    out, _ = lead.run(PROCS)
+    base = int(out.split("KERNELS")[1].split()[0]) if "KERNELS" in out else -1
+    rel = job_notebook("lead_engineer", "job_chatty", ["import time\nfor i in range(120):\n    print(i, flush=True)\n    time.sleep(1)"])
+    res = run_job(lead, "sbx_job_chatty", rel, timeout=5)
+    check("I6 busy_kernel_stopped: the chatty job fails with a timeout", res.get("status") == "FAILED", run_text(res))
+    count = lambda text: int(text.split("KERNELS")[1].split()[0]) if "KERNELS" in text else -1
+    for _ in range(25):
+        out, _ = lead.run(PROCS)
+        if count(out) == base:
+            break
+        time.sleep(1)
+    check("I6 busy_kernel_stopped: its kernel process is gone within 25 s", base > 0 and count(out) == base, (base, out))
+
+    # I6: a role change does not wait for the old kernel's busy cell
+    import threading
+    admin3 = None
+    if not auth.get_user_by_username("admin3"):
+        auth.create_user("admin3", "adminpassword789", "Third Admin", role="admin")
+        with auth.get_db_connection() as _c:
+            _c.execute("UPDATE users SET must_change_password = 0 WHERE username = 'admin3'")
+    admin3 = Client("admin3")
+    admin3.run("print('warm')")
+    t = threading.Thread(target=lambda: admin3.run("import time\ntime.sleep(40)"), daemon=True)
+    t.start()
+    time.sleep(4)
+    a3 = auth.get_user_by_username("admin3")
+    auth.update_user(a3["id"], role="power_user")
+    t0 = time.time()
+    out, _ = admin3.run("print('next')")
+    took = time.time() - t0
+    check("I6 role_change_no_wait: the next cell answers KernelMoved without waiting for the busy cell", "KernelMoved" in out and took < 20,
+          (round(took, 1), out))
+
+
+def test_route_once():
+    """I1: the route is decided once per request; a sandbox that stops answering between two looks never yields a local kernel."""
+    os.environ["GOVERNANCE_REQUIRE_AUTH"] = "true"
+    from fastapi.testclient import TestClient
+    from web import app as A, notebook_access, notebook_runner
+    seq = iter(["sandbox"] + [None] * 20)
+    real = notebook_access.execution_route
+    notebook_access.execution_route = lambda user: next(seq)
+    started = []
+    real_local = notebook_runner.LocalKernelSession.execute_code
+    notebook_runner.LocalKernelSession.execute_code = lambda self, code, timeout=120: started.append(self.owner) or {
+        "status": "ok", "execution_count": 1, "duration_ms": 0, "outputs": []}
+    try:
+        client = TestClient(A.app)
+        r = client.post("/api/workspace/notebook/cell/run", cookies=cookie_for("analyst_bob"),
+                        json={"path": "Users/analyst_bob/doors.ipynb", "cell_index": 1, "source": "print(1)"})
+        check("I1 route_once: a route that changes mid-request never yields a local kernel", not started, (r.status_code, r.text[:200], started))
+    finally:
+        notebook_access.execution_route = real
+        notebook_runner.LocalKernelSession.execute_code = real_local
+
+
 def main():
     seed()
     studio = start_studio()
@@ -548,6 +641,9 @@ def main():
             test_files(c)
         if section("jobs"):
             test_jobs(c)
+        if section("review"):
+            test_review(c)
+            test_route_once()
     finally:
         studio.kill()
     if FAILURES:

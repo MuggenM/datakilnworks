@@ -89,6 +89,28 @@ class KernelSession:
                 self.km = None
             self.status = "stopped"
 
+    def kill(self):
+        """Stops the kernel process at once, without waiting for a running cell (shutdown() waits for the cell's lock, and a cell's
+        timeout is per output message, so a cell that keeps printing never lets go). The cell's own loop then ends with an error."""
+        import signal
+        km = self.km
+        process = getattr(getattr(km, "provisioner", None), "process", None) if km is not None else None
+        pid = getattr(process, "pid", None)
+        if pid:
+            try:
+                os.kill(pid, signal.SIGKILL)        # the kernel runs as its own uid: the caller needs CAP_KILL (root / the worker)
+            except ProcessLookupError:
+                pass
+            except OSError as exc:
+                logger.warning(f"could not stop the kernel of {self.notebook_rel_path}: {exc}")
+        self.status = "stopped"
+        if self.lock.acquire(blocking=False):     # idle: tidy up now; busy: the running cell's loop ends on its own (kernel gone)
+            try:
+                pass
+            finally:
+                self.lock.release()
+            self.shutdown()
+
     def restart(self, timeout: int = 15):
         self.shutdown()
         self.start(timeout=timeout)
@@ -270,16 +292,9 @@ class RemoteKernelSession:
         except Exception:
             pass
         self.status = "stopped"
-        if not self.job:                        # what a job's kernel read stays recorded for the user's open notebooks
-            with SESSIONS_LOCK:
-                others = any(isinstance(sess, RemoteKernelSession) and sess is not self and sess.owner == self.owner
-                             for sess in SESSIONS.values())
-            if not others:
-                try:
-                    from web import sandbox_reads
-                    sandbox_reads.clear(self.owner)
-                except Exception as exc:
-                    logger.warning(f"could not clear the sandbox reads of {self.owner}: {exc}")
+
+    def kill(self):
+        self.shutdown()                         # the worker's DELETE stops the process without waiting (sandbox/worker.py)
 
     def restart(self, timeout: int = 15):
         from web import sandbox_client
@@ -357,7 +372,7 @@ def _session_and_move(notebook_rel_path: str, owner: str, sandboxed: bool):
         session = SESSIONS[key]
     if stale is not None:
         try:
-            stale.shutdown()
+            stale.kill()                        # never wait for its busy cell: a demoted admin's kernel must stop now
         except Exception:
             pass
         return session, ("sandbox" if sandboxed else "studio")
@@ -684,6 +699,12 @@ def run_notebook_in_sandbox(owner: str, input_path: str, output_path: str, param
     session = RemoteKernelSession(rel, owner, kid_seed=kid_seed)
     deadline = time.time() + timeout if timeout else None
     number = 0
+    # A cell's timeout is per output message: one that keeps printing would outlive the task. At the deadline the kernel is
+    # stopped from here (the worker kills it at once), which also ends the cell that is waiting.
+    stopper = threading.Timer(timeout, session.kill) if timeout else None
+    if stopper is not None:
+        stopper.daemon = True
+        stopper.start()
     try:
         for cell in nb.cells:
             if cell.cell_type != "code":
@@ -709,4 +730,6 @@ def run_notebook_in_sandbox(owner: str, input_path: str, output_path: str, param
                 nbformat.write(nb, f)
         except Exception as exc:
             logger.warning(f"could not write the output notebook {output_path}: {exc}")
+        if stopper is not None:
+            stopper.cancel()
         session.shutdown()

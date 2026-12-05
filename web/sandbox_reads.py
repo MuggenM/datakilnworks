@@ -7,7 +7,9 @@ its user. A user no policy applies to can still read a tagged column and write i
 write; web/sandbox_writes.py therefore copies the tags of every table recorded here onto the written columns of the same
 name. The set is per USER, not per notebook: the sandbox writes one token file per uid, so the studio cannot tell which of
 a user's notebooks made a request (more tags copied, never fewer). It lives in SQLite because sandboxed kernels run in their
-own container and outlive a studio restart; it is cleared when the user's last interactive sandbox kernel is shut down.
+own container and outlive a studio restart. It is NOT cleared when kernels stop (a kernel may have saved what it read in its home
+or a volume, another kernel or a job of the user may still hold it): an entry counts for SANDBOX_READS_DAYS (default 30) after
+the last read.
 
     record(owner, tables)    remember `catalog.schema.table` names (lower case) for owner
     tables_for(owner)        sorted list
@@ -57,10 +59,18 @@ def record(owner: str, tables: Iterable[str]) -> None:
         conn.close()
 
 
+def keep_seconds() -> float:
+    try:
+        return max(1.0, float(os.getenv("SANDBOX_READS_DAYS", "30"))) * 86400
+    except ValueError:
+        return 30 * 86400.0
+
+
 def tables_for(owner: str) -> List[str]:
     conn = _conn()
     try:
-        return [r[0] for r in conn.execute("SELECT table_name FROM sandbox_reads WHERE owner = ? ORDER BY table_name", (owner,))]
+        return [r[0] for r in conn.execute("SELECT table_name FROM sandbox_reads WHERE owner = ? AND read_at >= ? ORDER BY table_name",
+                                           (owner, time.time() - keep_seconds()))]
     finally:
         conn.close()
 

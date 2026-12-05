@@ -9,8 +9,11 @@ and writes them as the kernel's user:
     version), no link on the way to the table folder;
   * permission: exactly the SQL editor's rule, by checking the statement the write stands for (`CREATE TABLE ... AS` for a new or
     overwritten table, `INSERT INTO` for an append) with permissions.enforce_sql_permissions;
-  * tags: every column tag of a same-named column, and every table-level tag, of the tables this user's sandboxed notebooks have
-    read (web/sandbox_reads.py) is set on the written table where missing (source `sandbox`). The rows arrived masked and
+  * governance: an overwrite of an existing table is governed like DROP TABLE (refused when a mask or row filter applies to the
+    user there), an append like the INSERT it stands for;
+  * tags: BEFORE the data is written, every column tag of a same-named column, and every table-level tag, of the tables this
+    user's sandboxed notebooks have read (web/sandbox_reads.py) is set on the target where missing (source `sandbox`); a failure
+    writes nothing. The rows arrived masked and
     filtered for this user, but an exempt user could otherwise copy a tagged column into an untagged table;
   * a history row (client NOTEBOOK_SANDBOX). No lineage edge: the studio cannot tell which of the tables read fed the DataFrame.
 """
@@ -60,6 +63,9 @@ def _local_catalog(catalog: str) -> Dict[str, Any]:
 
 
 def _target_path(cat: Dict[str, Any], schema: str, table: str) -> str:
+    from web.permissions import is_reserved_schema
+    if is_reserved_schema(cat["id"], schema):
+        raise HTTPException(status_code=403, detail=f"'{schema}' is one of the warehouse's own folders, not a schema: choose another schema name.")
     root = os.path.realpath(cat["path"])
     path = os.path.join(root, schema, table)
     for part in (os.path.join(root, schema), path):
@@ -124,6 +130,19 @@ def write_dataframe(user: Dict[str, Any], catalog: str, schema: str, table: str,
     q = f'"{catalog}"."{schema}"."{table}"'
     stands_for = f"INSERT INTO {q} SELECT 1" if exists and mode == "append" else f"CREATE TABLE {q} AS SELECT 1"
     permissions.enforce_sql_permissions(stands_for, user, default_catalog=catalog)   # the editor's rule: 403 with its text
+    # Governance too: an overwrite replaces every row (the editor's DROP / DELETE), which a user a mask or row filter applies to
+    # may not do to that table (rows they cannot see would go); an append is governed like the INSERT it stands for.
+    from web.governance import gateway
+    governed = f"DROP TABLE {q}" if exists and mode == "overwrite" else stands_for
+    gov = gateway.govern_sql(governed, user, catalog=catalog, client="notebook")
+    if gov.blocked:
+        raise HTTPException(status_code=403, detail=gov.blocked)
+    # Tags first, like a shallow clone: the copy is never readable untagged, and a failure writes nothing.
+    try:
+        copied = _copy_tags(owner, catalog, schema, table, list(data.column_names))
+    except Exception as exc:
+        logger.error(f"could not copy tags onto {catalog}.{schema}.{table} before a notebook write by {owner}: {exc}", exc_info=True)
+        raise HTTPException(status_code=500, detail="The tags of the tables you read could not be set on the target; nothing was written.")
 
     started = time.perf_counter()
     text = f"-- DataFrame write {mode} {catalog}.{schema}.{table} ({data.num_rows} rows)"
@@ -138,11 +157,6 @@ def write_dataframe(user: Dict[str, Any], catalog: str, schema: str, table: str,
         log_query(query_text=text, duration_ms=(time.perf_counter() - started) * 1000, status="FAILED", error_message=str(exc),
                   client="NOTEBOOK_SANDBOX", user=owner, catalog=catalog)
         raise HTTPException(status_code=400, detail=f"The write failed: {exc}")
-    copied = []
-    try:
-        copied = _copy_tags(owner, catalog, schema, table, list(data.column_names))
-    except Exception as exc:                 # logged loudly; the table exists, its tags are what an admin must look at
-        logger.error(f"could not copy tags onto {catalog}.{schema}.{table} after a notebook write by {owner}: {exc}", exc_info=True)
     log_query(query_text=text, duration_ms=(time.perf_counter() - started) * 1000, rows_produced=data.num_rows, status="SUCCESS",
               client="NOTEBOOK_SANDBOX", user=owner, catalog=catalog)
     return {"rows": data.num_rows, "table": f"{catalog}.{schema}.{table}", "tags_copied": copied}

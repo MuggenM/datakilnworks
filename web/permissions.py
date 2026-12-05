@@ -460,6 +460,25 @@ def _write_targets(sql_query: str, default_catalog: str, all_catalogs: Set[str])
     return out
 
 
+# The default catalog's tables live at <WAREHOUSE_DIR>/<schema>/<table>, next to the warehouse's own folders. A "table" in one of
+# those (warehouse.catalogs.<id>, warehouse.volumes.<cat>, warehouse.mlflow.artifacts ...) would be written into, and a DROP would
+# purge, another catalog's root, a catalog's volume files or the MLflow artifact store (final review of the sandbox branch, C1).
+RESERVED_WAREHOUSE_SCHEMAS = frozenset({"catalogs", "volumes", "mlflow", "exports", "widget_exports"})
+
+
+def is_reserved_schema(catalog: str, schema: str) -> bool:
+    return (catalog or "warehouse").lower() == "warehouse" and ((schema or "").lower() in RESERVED_WAREHOUSE_SCHEMAS
+                                                                 or (schema or "").startswith("."))
+
+
+def refuse_reserved_targets(sql_query: str, default_catalog: str = "warehouse") -> None:
+    targets = _write_targets(sql_query, default_catalog, get_all_catalog_ids()) or []
+    for cat, schema, _table in targets:
+        if is_reserved_schema(cat, schema):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                                detail=f"'{schema}' is one of the warehouse's own folders, not a schema: choose another schema name.")
+
+
 def _enforce_write(sql_query: str, user: Dict[str, Any], referenced: Set[str], default_catalog: str) -> None:
     """Changing something needs WRITE on the catalog (or MODIFY on the table); reading from another catalog in the same statement
     needs only READ. When the target cannot be told, every catalog the statement names counts."""
@@ -513,6 +532,8 @@ def enforce_sql_permissions(sql_query: str, user: Dict[str, Any], action: str = 
     if "portal" in referenced_catalogs and not _plain_query(sql_query):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                             detail="The portal catalog is read-only: its copies are written only by approved release builds.")
+    if not _plain_query(sql_query):
+        refuse_reserved_targets(sql_query, default_catalog)          # for admins too: these folders are never tables
     if user.get("role") == "admin":
         return
 

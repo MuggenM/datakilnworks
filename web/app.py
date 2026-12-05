@@ -3058,6 +3058,9 @@ def _purge_tables_dropped_by(sql: str, default_catalog: str, user: Dict[str, Any
                 cat, schema = schema.lower(), ""
             cat, schema = cat or default_catalog, schema or "dbo"
             _check_table_names(schema, t.name)
+            from web.permissions import is_reserved_schema
+            if is_reserved_schema(cat, schema):            # never a table: never purge a catalog root, volumes or artifacts
+                continue
             root = WAREHOUSE_DIR if cat == "warehouse" else (get_catalog(cat) or {}).get("path")
             if not root or not can_user_access_catalog(user, cat, action="WRITE"):
                 continue
@@ -7849,20 +7852,24 @@ async def _notebook_user(request: Request, path: str, *, write: bool = False, ex
     Every notebook endpoint: authenticated, restricted to the caller's own Users/<name> folder and Shared (admins see all),
     and code execution limited to principals that masking policies do not apply to (see web/notebook_access.py).
     """
-    from web.notebook_access import execution_allowed, execution_denied_message
+    from web.notebook_access import execution_denied_message, execution_route
     from web.workspace import can_access_workspace_path
     user = await resolve_principal(request)
     if not can_access_workspace_path(path, user, write=write or execute):
         raise HTTPException(status_code=403, detail="Access denied: you cannot access this notebook.")
-    if execute and not execution_allowed(user):
-        raise HTTPException(status_code=403, detail=execution_denied_message(user))
+    if execute:
+        # Decided ONCE per request, in a worker thread (the sandbox health probe is network I/O), and used for the kernel too:
+        # deciding again later could turn a sandbox that stopped answering into a local kernel with every catalog's files.
+        request.state.notebook_route = await asyncio.to_thread(execution_route, user)
+        if request.state.notebook_route is None:
+            raise HTTPException(status_code=403, detail=execution_denied_message(user))
     return user
 
 
-def _notebook_sandboxed(user: Dict[str, Any]) -> bool:
-    """True when this user's kernels must live in the notebook sandbox (web/notebook_access.py: every non-admin, and masked admins)."""
-    from web.notebook_access import SANDBOX, execution_route
-    return execution_route(user) == SANDBOX
+def _notebook_sandboxed(request: Request) -> bool:
+    """True when this request's kernel lives in the notebook sandbox: the route `_notebook_user(..., execute=True)` decided."""
+    from web.notebook_access import SANDBOX
+    return getattr(request.state, "notebook_route", None) == SANDBOX
 
 
 class NotebookCellRunPayload(BaseModel):
@@ -7876,7 +7883,7 @@ async def run_notebook_cell_endpoint(payload: NotebookCellRunPayload, request: R
     user = await _notebook_user(request, payload.path, execute=True)
     try:
         return await asyncio.to_thread(execute_single_cell, payload.path, payload.cell_index, payload.source,
-                                       user.get("username", "anonymous"), _notebook_sandboxed(user))
+                                       user.get("username", "anonymous"), _notebook_sandboxed(request))
     except Exception as e:
         logger.error(f"Error executing notebook cell: {e}")
         raise HTTPException(status_code=400, detail=str(e))
@@ -7889,7 +7896,7 @@ async def run_all_notebook_cells_endpoint(payload: NotebookRunAllPayload, reques
     from web.notebook_runner import execute_all_cells
     user = await _notebook_user(request, payload.path, execute=True)
     try:
-        return await asyncio.to_thread(execute_all_cells, payload.path, user.get("username", "anonymous"), _notebook_sandboxed(user))
+        return await asyncio.to_thread(execute_all_cells, payload.path, user.get("username", "anonymous"), _notebook_sandboxed(request))
     except Exception as e:
         logger.error(f"Error running all notebook cells: {e}")
         raise HTTPException(status_code=400, detail=str(e))
@@ -7902,7 +7909,7 @@ async def restart_notebook_kernel_endpoint(payload: NotebookKernelPayload, reque
     from web.notebook_runner import restart_notebook_kernel
     user = await _notebook_user(request, payload.path, execute=True)
     try:
-        return await asyncio.to_thread(restart_notebook_kernel, payload.path, user.get("username", "anonymous"), _notebook_sandboxed(user))
+        return await asyncio.to_thread(restart_notebook_kernel, payload.path, user.get("username", "anonymous"), _notebook_sandboxed(request))
     except Exception as e:
         logger.error(f"Error restarting notebook kernel: {e}")
         raise HTTPException(status_code=400, detail=str(e))
@@ -7910,9 +7917,13 @@ async def restart_notebook_kernel_endpoint(payload: NotebookKernelPayload, reque
 @app.get("/api/workspace/notebook/kernel/status")
 async def get_notebook_kernel_status_endpoint(path: str, request: Request):
     from web.notebook_runner import get_kernel_status
+    from web.notebook_access import SANDBOX, execution_route
     user = await _notebook_user(request, path)
+    route = await asyncio.to_thread(execution_route, user)
+    if route is None:                       # no kernel may run: report none, never create or move one
+        return {"status": "stopped", "is_alive": False, "execution_count": 0, "sandboxed": False}
     try:
-        return await asyncio.to_thread(get_kernel_status, path, user.get("username", "anonymous"), _notebook_sandboxed(user))
+        return await asyncio.to_thread(get_kernel_status, path, user.get("username", "anonymous"), route == SANDBOX)
     except Exception as e:
         logger.error(f"Error checking notebook kernel status: {e}")
         raise HTTPException(status_code=400, detail=str(e))

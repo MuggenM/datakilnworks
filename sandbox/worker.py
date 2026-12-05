@@ -261,7 +261,7 @@ def delete(kid: str):
     with KERNELS_LOCK:
         kernel = KERNELS.pop(kid, None) if KID_RE.match(kid) else None
     if kernel is not None:
-        kernel.shutdown()
+        kernel.kill()                           # at once, even while a cell runs (KernelSession.kill)
     return {"success": True}
 
 
