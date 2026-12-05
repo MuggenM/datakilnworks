@@ -162,6 +162,44 @@ def _pushable(sql):
     return bool(refs) and all(_is_remote(r) for r in refs)
 
 
+_WRITE_KINDS = (exp.Insert, exp.Update, exp.Delete, exp.Merge, exp.Drop, exp.Create, exp.Alter, exp.Copy, exp.TruncateTable)
+
+
+def _is_local_create(tree):
+    """CREATE TEMP ... and CREATE VIEW stay in the kernel (they were never warehouse objects)."""
+    if not isinstance(tree, (exp.Create, exp.Drop)):
+        return False
+    if str(tree.args.get("kind") or "").upper() == "VIEW":
+        return True
+    props = tree.args.get("properties")
+    return bool(tree.args.get("temporary")) or bool(props and any(isinstance(p, exp.TemporaryProperty) for p in props.expressions))
+
+
+def _warehouse_write(sql):
+    """True when `sql` is ONE statement that changes a warehouse table: it is sent to the studio (/api/sandbox/sql), which runs it
+    through the SQL editor's checks as this kernel's user. A write that also names a local DataFrame / temp table is refused:
+    such data goes with df.write.saveAsTable(...)."""
+    try:
+        trees = [t for t in sqlglot.parse(sql, dialect="duckdb") if t is not None]
+    except Exception:
+        return False
+    if len(trees) != 1 or not isinstance(trees[0], _WRITE_KINDS) or _is_local_create(trees[0]):
+        return False
+    local = [".".join(p for p in ref if p) for ref in _refs(sql) if not _is_remote(ref)]
+    if local:
+        raise RuntimeError("This statement writes a warehouse table from local data (" + ", ".join(local) + "): "
+                           "write a DataFrame with df.write.saveAsTable('schema.table') instead.")
+    return True
+
+
+def _remote_write(sql):
+    result = _remote(sql)
+    for ref in _refs(sql):                   # a pulled copy of a changed table is stale now: pull it again on next use
+        if _key(ref) in _loaded:
+            _loaded[_key(ref)] = 0.0
+    return result
+
+
 def _to_local(table):
     name = f"__dkw_result_{next(_result_ids)}"
     _local.register("__dkw_res_in", table)
@@ -177,6 +215,8 @@ class SandboxConnection:
 
     def sql(self, query, *args, **kwargs):
         query = query.strip().rstrip(";")
+        if not args and not kwargs and _warehouse_write(query):
+            return _local.sql(f'SELECT * FROM "{_to_local(_remote_write(query))}"')
         if _pushable(query):
             return _local.sql(f'SELECT * FROM "{_to_local(_remote(query))}"')
         _ensure_tables(query)
@@ -185,6 +225,8 @@ class SandboxConnection:
     query = sql
 
     def execute(self, query, *args, **kwargs):
+        if not args and not kwargs and _warehouse_write(query.strip().rstrip(";")):
+            return _local.execute(f'SELECT * FROM "{_to_local(_remote_write(query.strip().rstrip(";")))}"')
         _ensure_tables(query)
         return _local.execute(query, *args, **kwargs)
 
@@ -219,6 +261,8 @@ _spark_sql = spark.sql
 
 
 def _governed_spark_sql(query, *args, **kwargs):
+    if not args and not kwargs and _warehouse_write(query.strip().rstrip(";")):
+        return _spark_sql(f'SELECT * FROM "{_to_local(_remote_write(query.strip().rstrip(";")))}"')
     if not args and not kwargs and _pushable(query.strip().rstrip(";")):
         return _spark_sql(f'SELECT * FROM "{_to_local(_remote(query.strip().rstrip(";")))}"')
     return _spark_sql(query, *args, **kwargs)

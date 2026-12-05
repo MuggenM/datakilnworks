@@ -8,6 +8,8 @@ Run: scratch/sandbox_pair.sh scratch/test_sandbox_doors.py   (a throwaway studio
 Sections:
   routing     only admins run locally; power users and plain users in the sandbox; approvers cannot run; a role change
               moves the kernel; no fallback when the sandbox is down; GOVERNANCE_NOTEBOOK_EXECUTION=sandbox keeps its old meaning
+  sql_writes  SQL writes go through the SQL editor's checks (grants, tags, purge on DROP, history); no LLM from a notebook;
+              every table a kernel reads is recorded for its owner (web/sandbox_reads.py)
 """
 
 import datetime
@@ -38,6 +40,7 @@ from deltalake import write_deltalake
 from nbformat.v4 import new_code_cell, new_notebook
 
 from web import auth, sandbox_client
+from web.governance import tags
 
 auth.create_user("lead_engineer", "powerpassword123", "Lead Data Engineer", role="power_user")
 auth.create_user("analyst_bob", "userpassword123", "Bob the Analyst", role="user")
@@ -96,6 +99,31 @@ def seed():
     write_deltalake(os.path.join(WAREHOUSE, "hr", "employees"),
                     pa.table({"id": [1, 2, 3], "name": ["Ada", "Bob", "Cy"], "email": RAW, "dept": ["eng", "eng", "ops"]}),
                     mode="overwrite")
+    from web.governance import store
+    store.init_governance_db()
+    if "pii" not in [t["tag_key"] for t in tags.list_definitions()]:
+        tags.create_definition("pii", "personal", ["email"])
+    tags.set_tag(catalog="warehouse", schema_name="hr", table_name="employees", column_name="email", tag_key="pii", tag_value="email")
+    from web.governance import policies
+    # Power users are exempt: their reads of email are "exempt reads", which is what makes the SQL editor copy tags (propagate_tags).
+    policies.create_policy({"name": "Mask PII", "tag_key": "pii", "mask_type": "email", "except_roles": ["admin", "power_user"]})
+
+
+def admin_sql(sql):
+    """The SQL editor as admin: (status code, json)."""
+    r = httpx.post(BASE + "/api/sql/execute", json={"query": sql}, cookies=cookie_for("admin"), timeout=120)
+    return r.status_code, r.json()
+
+
+def make_sales_catalog():
+    """A second catalog `sales` with table dbo.t; analyst_bob gets READ only on it."""
+    from web import permissions
+    r = httpx.post(BASE + "/api/catalogs", json={"name": "sales", "id": "sales", "description": "test"}, cookies=cookie_for("admin"), timeout=60)
+    cat_id = "sales"
+    admin_sql(f"create table {cat_id}.dbo.t as select 1 as a")
+    bob = auth.get_user_by_username("analyst_bob")
+    permissions.grant_catalog_permission(cat_id, bob["id"], "READ", auth.get_user_by_username("admin"))
+    return cat_id, r.status_code
 
 
 def start_studio():
@@ -171,6 +199,54 @@ def test_routing(c):
     sandbox_client._health.update(at=0.0, ok=False)
 
 
+def test_sql_writes(c):
+    lead, bob = c["lead"], c["bob"]
+    out, _ = lead.run("print(spark.sql('create table hr.emp_copy as select id, email from hr.employees'))")
+    code, res = admin_sql("select count(*) as n from hr.emp_copy")
+    rows = res.get("rows") or []
+    check("ctas_allowed: a power user's CREATE TABLE AS from the sandbox writes the table", code == 200 and res.get("success") and
+          rows and list(rows[0].values())[0] == 3, (out, res))
+    col_tags = tags.effective_tags("warehouse", "hr", "emp_copy", ["email"]).get("email", {})
+    check("ctas_allowed: the copy's email column carries tag pii (propagation)", "pii" in col_tags, (out, col_tags))
+    code, hist = 0, None
+    r = httpx.get(BASE + "/api/history", params={"limit": 50}, cookies=cookie_for("admin"), timeout=60)
+    entries = r.json() if isinstance(r.json(), list) else (r.json().get("history") or r.json().get("items") or [])
+    hit = [e for e in entries if "emp_copy" in (e.get("query_text") or e.get("query") or "") and (e.get("client") or "") == "NOTEBOOK_SANDBOX"]
+    check("ctas_allowed: the history has the statement with client NOTEBOOK_SANDBOX", bool(hit), [(e.get("client"), (e.get("query_text") or "")[:60]) for e in entries[:8]])
+
+    cat_id, st = make_sales_catalog()
+    out, _ = bob.run(f"spark.sql('insert into {cat_id}.dbo.t select 2')")
+    code, res = admin_sql(f"select count(*) as n from {cat_id}.dbo.t")
+    rows = res.get("rows") or []
+    check("insert_refused: a plain user with READ only gets a refusal in the cell", ("403" in out or "ermission" in out or "denied" in out.lower()),
+          out)
+    check("insert_refused: ...and the table is unchanged", rows and list(rows[0].values())[0] == 1, (st, res))
+
+    out, _ = lead.run("spark.sql('drop table hr.emp_copy')")
+    check("drop_purges: DROP TABLE from the sandbox removes the folder", not os.path.exists(os.path.join(WAREHOUSE, "hr", "emp_copy")), out)
+
+    from web import llm_settings
+    try:
+        llm_settings.save_llm_config({"local_openai_base_url": "http://127.0.0.1:9/v1", "ai_query_models": ["m"]})
+    except Exception as exc:
+        print("  (could not save LLM settings:", exc, ")")
+    # Pushed to the studio (it names a warehouse table): the gateway's read path never calls an LLM (only run_sql_as does, and
+    # only for SQL_EDITOR); a write naming ai_query goes through run_sql_as and gets its explicit refusal.
+    out, _ = lead.run("print(spark.sql(\"select ai_query('m', name) as a from hr.employees\").toPandas())")
+    check("sbx_no_llm: ai_query in a notebook read is an error, no LLM answer", "ai_query" in out and ("Error" in out or "error" in out), out)
+    out, _ = lead.run("spark.sql(\"create table hr.llm_out as select ai_query('m', name) as a from hr.employees\")")
+    check("sbx_no_llm: ai_query in a notebook write is refused (SQL editor only)", "only available in the SQL editor" in out, out)
+    check("sbx_no_llm: ...and no table was written", not os.path.exists(os.path.join(WAREHOUSE, "hr", "llm_out")))
+
+    code, res = admin_sql("select 1 as one")
+    check("editor_unchanged: the SQL editor still answers success/rows/columns", code == 200 and res.get("success") and "columns" in res and res.get("rows") == [{"one": 1}], res)
+
+    lead.run("print(spark.sql('select count(*) from hr.employees').toPandas())")
+    from web import sandbox_reads
+    check("reads_recorded: tables a kernel read are recorded for its owner", "warehouse.hr.employees" in sandbox_reads.tables_for("lead_engineer"),
+          sandbox_reads.tables_for("lead_engineer"))
+
+
 def main():
     seed()
     studio = start_studio()
@@ -179,6 +255,8 @@ def main():
         check("the sandbox worker is reachable", sandbox_client.available())
         if section("routing"):
             test_routing(c)
+        if section("sql_writes"):
+            test_sql_writes(c)
     finally:
         studio.kill()
     if FAILURES:

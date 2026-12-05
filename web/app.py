@@ -3467,6 +3467,16 @@ async def execute_sql(payload: QueryRequest, request: Request):
         return {"success": False, "error": "Empty query"}
 
     current_user = await resolve_principal(request)
+    return await run_sql_as(payload, current_user)
+
+
+async def run_sql_as(payload: QueryRequest, current_user: Dict[str, Any], client: str = "SQL_EDITOR") -> Dict[str, Any]:
+    """The SQL editor's whole execution path (permissions, governance, DDL through duckrun, purge on DROP, tag propagation,
+    lineage, history) for `current_user`. `client` labels history, audit and lineage: SQL_EDITOR, or NOTEBOOK_SANDBOX for a
+    sandboxed notebook's write (web/sandbox_gateway.py). Only the SQL editor may call an LLM through ai_query."""
+    query = payload.query.strip()
+    if not query:
+        return {"success": False, "error": "Empty query"}
 
     from web import ai_sql, ai_llm
     if ai_sql.mentions_reserved(query):          # the target of the ai_query rewrite below, never a user's own call
@@ -3509,10 +3519,10 @@ async def execute_sql(payload: QueryRequest, request: Request):
     # Column masking / statement gating. `query` stays the user's text (history, lineage); `run_sql` is what executes,
     # and it is what every dispatch path below (worker, Ray, local) receives.
     fallback_note = "Studio (local DuckDB)"        # executed_by label when no worker/Ray pool ran the query
-    gov = await asyncio.to_thread(gov_gateway.govern_sql, query, current_user, catalog=payload.catalog, client="sql_editor")
+    gov = await asyncio.to_thread(gov_gateway.govern_sql, query, current_user, catalog=payload.catalog, client=client.lower())
     if gov.blocked:
         qid = log_query(query_text=query, duration_ms=0, rows_produced=0, status="FAILED", error_message=gov.blocked,
-                        client="SQL_EDITOR", warehouse_id=wh["id"] if wh else "wh_starter", catalog=payload.catalog or "warehouse",
+                        client=client, warehouse_id=wh["id"] if wh else "wh_starter", catalog=payload.catalog or "warehouse",
                         user=current_user.get("username", "admin"))
         return {"success": False, "query_id": qid, "error": gov.blocked, "governance_blocked": True, "elapsed_ms": 0,
                 "warehouse_id": wh["id"] if wh else "wh_starter"}
@@ -3527,7 +3537,9 @@ async def execute_sql(payload: QueryRequest, request: Request):
     # with the masked SQL's calls rewritten to ai_query_llm('<token>', ...): the token names this statement's budget.
     llm_budget, llm_token = None, None
     if await asyncio.to_thread(ai_sql.detect_llm_use, run_sql) or await asyncio.to_thread(ai_sql.detect_llm_use, query):
-        if current_user.get("role") not in ("admin", "power_user"):
+        if client != "SQL_EDITOR":
+            refusal = "ai_query with an LLM is only available in the SQL editor"
+        elif current_user.get("role") not in ("admin", "power_user"):
             refusal = "ai_query with an LLM is for administrators and power users"
         else:
             refusal = await asyncio.to_thread(ai_sql.llm_problem, run_sql)
@@ -3535,7 +3547,7 @@ async def execute_sql(payload: QueryRequest, request: Request):
                 refusal = "ai_query with an LLM cannot run in a statement that creates or changes a table: query the answers first"
         if refusal:
             qid = log_query(query_text=query, duration_ms=0, rows_produced=0, status="FAILED", error_message=refusal,
-                            client="SQL_EDITOR", warehouse_id=wh["id"] if wh else "wh_starter", catalog=payload.catalog or "warehouse",
+                            client=client, warehouse_id=wh["id"] if wh else "wh_starter", catalog=payload.catalog or "warehouse",
                             user=current_user.get("username", "admin"))
             return {"success": False, "query_id": qid, "error": refusal, "elapsed_ms": 0, "warehouse_id": wh["id"] if wh else "wh_starter"}
         llm_token = secrets.token_hex(16)
@@ -3709,7 +3721,7 @@ async def execute_sql(payload: QueryRequest, request: Request):
 
         try:
             from web.lineage import record_query_lineage
-            record_query_lineage(query, client="SQL_EDITOR", user=current_user.get("username"), catalog=payload.catalog)
+            record_query_lineage(query, client=client, user=current_user.get("username"), catalog=payload.catalog)
         except Exception:
             pass
 
@@ -3722,7 +3734,7 @@ async def execute_sql(payload: QueryRequest, request: Request):
                     rows_produced=0,
                     status="CANCELLED",
                     error_message=res_data.get("error", "Query execution was cancelled by user."),
-                    client="SQL_EDITOR",
+                    client=client,
                     warehouse_id=wh["id"] if wh else "wh_starter",
                     catalog=payload.catalog or "warehouse",
                     user=current_user.get("username", "admin"),
@@ -3738,7 +3750,7 @@ async def execute_sql(payload: QueryRequest, request: Request):
                     duration_ms=elapsed_ms,
                     rows_produced=res_data.get("row_count", 0),
                     status="SUCCESS",
-                    client="SQL_EDITOR",
+                    client=client,
                     is_mutation=res_data.get("is_mutation", False),
                     warehouse_id=wh["id"] if wh else "wh_starter",
                     catalog=payload.catalog or "warehouse",
@@ -3759,7 +3771,7 @@ async def execute_sql(payload: QueryRequest, request: Request):
                     rows_produced=0,
                     status="FAILED",
                     error_message=res_data.get("error", "Worker execution error"),
-                    client="SQL_EDITOR",
+                    client=client,
                     warehouse_id=wh["id"] if wh else "wh_starter",
                     catalog=payload.catalog or "warehouse",
                     user=current_user.get("username", "admin"),
@@ -3775,7 +3787,7 @@ async def execute_sql(payload: QueryRequest, request: Request):
                 duration_ms=elapsed_ms,
                 rows_produced=res_data["row_count"],
                 status="SUCCESS",
-                client="SQL_EDITOR",
+                client=client,
                 is_mutation=False,
                 warehouse_id=wh["id"] if wh else "wh_starter",
                 catalog=payload.catalog or "warehouse",
@@ -3810,7 +3822,7 @@ async def execute_sql(payload: QueryRequest, request: Request):
                 duration_ms=elapsed_ms,
                 rows_produced=0,
                 status="SUCCESS",
-                client="SQL_EDITOR",
+                client=client,
                 is_mutation=True,
                 warehouse_id=wh["id"] if wh else "wh_starter",
                 catalog=payload.catalog or "warehouse",
@@ -3847,7 +3859,7 @@ async def execute_sql(payload: QueryRequest, request: Request):
                 rows_produced=0,
                 status="CANCELLED",
                 error_message="Query execution was cancelled by user.",
-                client="SQL_EDITOR",
+                client=client,
                 warehouse_id=wh["id"] if 'wh' in locals() and wh else "wh_starter",
                 catalog=payload.catalog or "warehouse",
                 user=current_user.get("username", "admin"),
@@ -3871,7 +3883,7 @@ async def execute_sql(payload: QueryRequest, request: Request):
                 rows_produced=0,
                 status="FAILED",
                 error_message=str(e),
-                client="SQL_EDITOR",
+                client=client,
                 warehouse_id=wh["id"] if 'wh' in locals() and wh else "wh_starter",
                 catalog=payload.catalog or "warehouse",
                 user=current_user.get("username", "admin"),

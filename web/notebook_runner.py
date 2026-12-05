@@ -230,12 +230,14 @@ class RemoteKernelSession:
     that is bound to that user. Same interface as KernelSession, so the notebook endpoints do not care which they get.
     """
 
-    def __init__(self, notebook_rel_path: str, owner: str):
+    def __init__(self, notebook_rel_path: str, owner: str, kid_seed: Optional[str] = None):
         self.notebook_rel_path = notebook_rel_path
         self.owner = owner
         self.status = "stopped"
         self.execution_count = 0
-        self.kid = hashlib.sha256(f"{owner}\0{notebook_rel_path}".encode()).hexdigest()[:32]
+        self.job = kid_seed is not None         # a scheduled task's kernel (notebook_runner.run_notebook_in_sandbox), not a user's
+        seed = kid_seed if kid_seed is not None else f"{owner}\0{notebook_rel_path}"
+        self.kid = hashlib.sha256(seed.encode()).hexdigest()[:32]
         self._alive = False
 
     def _call(self, method: str, suffix: str = "", body: Optional[dict] = None, timeout: float = 30.0):
@@ -258,6 +260,16 @@ class RemoteKernelSession:
         except Exception:
             pass
         self.status = "stopped"
+        if not self.job:                        # what a job's kernel read stays recorded for the user's open notebooks
+            with SESSIONS_LOCK:
+                others = any(isinstance(sess, RemoteKernelSession) and sess is not self and sess.owner == self.owner
+                             for sess in SESSIONS.values())
+            if not others:
+                try:
+                    from web import sandbox_reads
+                    sandbox_reads.clear(self.owner)
+                except Exception as exc:
+                    logger.warning(f"could not clear the sandbox reads of {self.owner}: {exc}")
 
     def restart(self, timeout: int = 15):
         from web import sandbox_client

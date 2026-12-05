@@ -45,8 +45,11 @@ def _user_from_request(request: Request) -> dict:
         raise HTTPException(status_code=401, detail="Invalid or expired sandbox token. Re-run the cell.")
     from web.auth import get_user_by_username
     user = get_user_by_username(username)
-    if not user or user.get("is_active", 1) != 1:
+    if not user or user.get("is_active", 1) != 1 or user.get("deleted_at"):
         raise HTTPException(status_code=401, detail="This account is not active.")
+    from web import auth, notebook_access
+    if not notebook_access.may_run_notebooks(user) or auth.account_expired(user):
+        raise HTTPException(status_code=401, detail="This account cannot run notebook code.")
     return dict(user)
 
 
@@ -96,14 +99,42 @@ def _run(sql: str, user: dict, max_rows: int):
         cur.close()
     log_query(query_text=sql, duration_ms=(time.perf_counter() - started) * 1000, rows_produced=table.num_rows,
               status="SUCCESS", client="NOTEBOOK_SANDBOX", user=username, masked_columns=len(masked))
+    try:
+        from web import sandbox_reads
+        sandbox_reads.record(username, set(gov.tables or []) | set(sandbox_reads.tables_in(sql)))
+    except Exception as exc:                  # never fail a read over the record; a missing record copies fewer tags (logged)
+        logger.warning(f"could not record the tables read by {username}'s notebook: {exc}")
     return table, masked
+
+
+_DENIED_WORDS = ("denied", "permission", "not allowed", "no access", "cannot write", "read-only", "requires write")
+
+
+async def _write(sql: str, user: dict) -> pa.Table:
+    """A statement that is not a plain query: the SQL editor's own path (web/app.py run_sql_as), as this user, labelled
+    NOTEBOOK_SANDBOX. Returns a one-row table (rows_affected, message); refusals and errors become 403 / 400."""
+    from web import app as app_module
+    res = await app_module.run_sql_as(app_module.QueryRequest(query=sql, catalog="warehouse"), user, client="NOTEBOOK_SANDBOX")
+    if not res.get("success"):
+        detail = str(res.get("error") or "The statement failed.")
+        status = 403 if res.get("governance_blocked") or any(w in detail.lower() for w in _DENIED_WORDS) else 400
+        raise HTTPException(status_code=status, detail=detail)
+    rows = res.get("row_count")
+    if rows is None:
+        rows = len(res.get("data") or res.get("rows") or [])
+    return pa.table({"rows_affected": pa.array([int(rows or 0)], pa.int64()),
+                     "message": pa.array([str(res.get("message") or "OK")], pa.string())})
 
 
 @router.post("/sql")
 async def sandbox_sql(payload: SandboxSql, request: Request):
     user = _user_from_request(request)
     max_rows = min(payload.max_rows or MAX_ROWS_CEILING, MAX_ROWS_CEILING)
-    table, masked = await asyncio.to_thread(_run, payload.sql, user, max_rows)
+    from web.permissions import _plain_query
+    if not _plain_query(payload.sql):
+        table, masked = await _write(payload.sql, user), []
+    else:
+        table, masked = await asyncio.to_thread(_run, payload.sql, user, max_rows)
     sink = io.BytesIO()
     with pa.ipc.new_stream(sink, table.schema) as writer:
         writer.write_table(table)
