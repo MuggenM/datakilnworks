@@ -405,7 +405,7 @@ docker compose exec datakilnworks-studio python scratch/test_sql_native_inferenc
   `llm_calls`; history is unchanged. Test: `scratch/test_ai_query_llm.py` (fake OpenAI server, a recording "compute node"; it ends with
   `os._exit`, Ray would decide the exit code otherwise).
 
-- **Platform Settings**: `POST /api/email/config` takes JSON; an empty or all-`*` password keeps the stored one, the file is 0600.
+- **Platform Settings**: `POST /api/email/config` takes JSON; an empty or all-`*` password keeps the stored one, the file is 0600. **SMTP** (`web/email_reports.py`, `_connect` is the only way to open a connection): `security` starttls | ssl | none (older files: `use_tls`), the certificate is ALWAYS verified (`ssl.create_default_context`, or only the pasted `ca_cert_pem`; smtplib's own default verified nothing), `smtp_login` optional (older files: login whenever a password is stored; off clears the password), `smtp_username` (default the sender), a login with `none` is refused on save (400) and on send (`config_problem`), `SMTP_TIMEOUT` (30 s). Tests: `scratch/test_email_smtp_tls.py` (in-process SMTP server with a throwaway CA), `scratch/verify_email_settings_ui.py` (throwaway studio `emui` on 8131); `test_notifications_delivery.py` sends to Mailpit without a login.
   Branding is rendered into `index.html` by the server (`brand_customization.page_brand`, escaped by Jinja; old default texts count as
   unset). The General and Governance tabs and the theme colours were removed: nothing read them. Refused passkeys are logged as
   warnings (quoted, one line), because the portal process shows nothing below that.

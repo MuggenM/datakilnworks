@@ -8,6 +8,7 @@ Integrates with scheduled exports for automated email delivery.
 import os
 import json
 import smtplib
+import ssl
 import time
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
@@ -88,6 +89,86 @@ def save_email_history():
         print(f"Error saving email history: {e}")
 
 
+SECURITY_MODES = ("starttls", "ssl", "none")
+CA_PEM_MAX = 64 * 1024
+
+
+def _security(cfg: Dict[str, Any]) -> str:
+    """starttls | ssl | none. Settings from before `security` existed carry `use_tls` (true = STARTTLS)."""
+    s = cfg.get("security")
+    if s in SECURITY_MODES:
+        return s
+    return "starttls" if cfg.get("use_tls", True) else "none"
+
+
+def _login(cfg: Dict[str, Any]) -> bool:
+    """Log in? Older settings always logged in, so there: whenever a password is stored."""
+    v = cfg.get("smtp_login")
+    return bool(cfg.get("sender_password")) if v is None else bool(v)
+
+
+def _timeout() -> float:
+    try:
+        return max(1.0, float(os.getenv("SMTP_TIMEOUT", "30")))
+    except ValueError:
+        return 30.0
+
+
+def _check_ca_pem(pem: str) -> None:
+    if len(pem) > CA_PEM_MAX:
+        raise ValueError("The CA certificate is too long (64 KB at most)")
+    if "-----BEGIN CERTIFICATE-----" not in pem:
+        raise ValueError("The CA certificate must be PEM text (-----BEGIN CERTIFICATE-----)")
+    try:
+        ssl.create_default_context(cadata=pem)
+    except (ssl.SSLError, ValueError) as e:
+        raise ValueError(f"The CA certificate cannot be read: {e}") from None
+
+
+def _tls_context(cfg: Dict[str, Any]) -> ssl.SSLContext:
+    """Always verified (certificate chain and host name): the system's roots, or only the pasted CA."""
+    pem = (cfg.get("ca_cert_pem") or "").strip()
+    return ssl.create_default_context(cadata=pem) if pem else ssl.create_default_context()
+
+
+def config_problem(cfg: Dict[str, Any]) -> Optional[str]:
+    """Why these settings cannot send, or None."""
+    if not (cfg.get("smtp_server") or "").strip():
+        return "No SMTP server configured"
+    if not cfg.get("sender_email"):
+        return "No sender address configured"
+    if _login(cfg):
+        if _security(cfg) == "none":
+            return ("A login needs STARTTLS or SSL: the password would cross the network unencrypted. "
+                    "Choose STARTTLS or SSL, or switch the login off")
+        if not cfg.get("sender_password"):
+            return "Email credentials not configured"
+    return None
+
+
+def _connect(cfg: Dict[str, Any]) -> smtplib.SMTP:
+    """An open, (when configured) encrypted and logged-in connection, or an exception. Never sends a password unencrypted."""
+    problem = config_problem(cfg)
+    if problem:
+        raise ValueError(problem)
+    host, port, security = cfg["smtp_server"].strip(), int(cfg.get("smtp_port") or 587), _security(cfg)
+    if security == "ssl":
+        server = smtplib.SMTP_SSL(host, port, timeout=_timeout(), context=_tls_context(cfg))
+    else:
+        server = smtplib.SMTP(host, port, timeout=_timeout())
+    try:
+        server.ehlo()
+        if security == "starttls":
+            server.starttls(context=_tls_context(cfg))      # refuses when the server does not offer it: never falls back
+            server.ehlo()
+        if _login(cfg):
+            server.login(cfg.get("smtp_username") or cfg["sender_email"], cfg["sender_password"])
+    except BaseException:
+        server.close()
+        raise
+    return server
+
+
 def update_email_config(
     smtp_server: Optional[str] = None,
     smtp_port: Optional[int] = None,
@@ -95,26 +176,53 @@ def update_email_config(
     sender_email: Optional[str] = None,
     sender_password: Optional[str] = None,
     sender_name: Optional[str] = None,
-    enabled: Optional[bool] = None
+    enabled: Optional[bool] = None,
+    security: Optional[str] = None,
+    smtp_login: Optional[bool] = None,
+    smtp_username: Optional[str] = None,
+    ca_cert_pem: Optional[str] = None,
 ) -> bool:
-    """Update email configuration."""
+    """Update email configuration. Raises ValueError (nothing saved) for a bad value or a login without encryption."""
     load_email_config()
+    cfg = dict(EMAIL_CONFIG)
+    cfg["security"] = _security(cfg)                                # settle older files before changing them
+    cfg["smtp_login"] = _login(cfg)
 
+    if security is not None:
+        if security not in SECURITY_MODES:
+            raise ValueError(f"security must be one of {', '.join(SECURITY_MODES)}")
+        cfg["security"] = security
+    elif use_tls is not None:
+        cfg["security"] = "starttls" if use_tls else "none"
+    cfg["use_tls"] = cfg["security"] != "none"                      # kept for older readers
     if smtp_server is not None:
-        EMAIL_CONFIG["smtp_server"] = smtp_server
+        cfg["smtp_server"] = smtp_server.strip()
     if smtp_port is not None:
-        EMAIL_CONFIG["smtp_port"] = smtp_port
-    if use_tls is not None:
-        EMAIL_CONFIG["use_tls"] = use_tls
+        cfg["smtp_port"] = smtp_port
     if sender_email is not None:
-        EMAIL_CONFIG["sender_email"] = sender_email
+        cfg["sender_email"] = sender_email.strip()
+    if smtp_username is not None:
+        cfg["smtp_username"] = smtp_username.strip()
     if sender_password and set(sender_password) != {"*"}:         # empty or the mask the page got: keep the stored one
-        EMAIL_CONFIG["sender_password"] = sender_password
+        cfg["sender_password"] = sender_password
+    if smtp_login is not None:
+        cfg["smtp_login"] = bool(smtp_login)
+    if not cfg["smtp_login"]:
+        cfg["sender_password"] = ""                                 # no login: no stored password either
+    if ca_cert_pem is not None:
+        pem = ca_cert_pem.strip()
+        if pem:
+            _check_ca_pem(pem)
+        cfg["ca_cert_pem"] = pem
     if sender_name is not None:
-        EMAIL_CONFIG["sender_name"] = sender_name
+        cfg["sender_name"] = sender_name
     if enabled is not None:
-        EMAIL_CONFIG["enabled"] = enabled
+        cfg["enabled"] = enabled
+    if cfg["smtp_login"] and cfg["security"] == "none":
+        raise ValueError(config_problem({**cfg, "smtp_server": "x", "sender_email": "x"}))
 
+    EMAIL_CONFIG.clear()
+    EMAIL_CONFIG.update(cfg)
     save_email_config()
     return True
 
@@ -123,6 +231,10 @@ def get_email_config() -> Dict[str, Any]:
     """Get current email configuration (without password)."""
     load_email_config()
     config = EMAIL_CONFIG.copy()
+    config["security"] = _security(config)
+    config["smtp_login"] = _login(config)
+    config.setdefault("smtp_username", "")
+    config.setdefault("ca_cert_pem", "")
     # Don't expose password
     if "sender_password" in config:
         config["sender_password"] = "***" if config["sender_password"] else ""
@@ -130,27 +242,20 @@ def get_email_config() -> Dict[str, Any]:
 
 
 def test_email_connection() -> Dict[str, Any]:
-    """Test SMTP connection and authentication."""
+    """Test SMTP connection (encryption, certificate, login)."""
     load_email_config()
 
     if not EMAIL_CONFIG.get("enabled"):
         return {"success": False, "error": "Email is not enabled"}
-
-    if not EMAIL_CONFIG.get("sender_email") or not EMAIL_CONFIG.get("sender_password"):
-        return {"success": False, "error": "Email credentials not configured"}
-
     try:
-        server = smtplib.SMTP(EMAIL_CONFIG["smtp_server"], EMAIL_CONFIG["smtp_port"])
-
-        if EMAIL_CONFIG.get("use_tls", True):
-            server.starttls()
-
-        server.login(EMAIL_CONFIG["sender_email"], EMAIL_CONFIG["sender_password"])
-        server.quit()
-
+        server = _connect(EMAIL_CONFIG)
+        try:
+            server.noop()
+        finally:
+            server.quit()
         return {"success": True, "message": "Email connection successful"}
     except Exception as e:
-        return {"success": False, "error": str(e)}
+        return {"success": False, "error": str(e) or type(e).__name__}
 
 
 def send_email(
@@ -168,8 +273,9 @@ def send_email(
     if not EMAIL_CONFIG.get("enabled"):
         return {"success": False, "error": "Email is not enabled"}
 
-    if not EMAIL_CONFIG.get("sender_email") or not EMAIL_CONFIG.get("sender_password"):
-        return {"success": False, "error": "Email credentials not configured"}
+    problem = config_problem(EMAIL_CONFIG)
+    if problem:
+        return {"success": False, "error": problem}
 
     if not recipients:
         return {"success": False, "error": "No recipients specified"}
@@ -203,16 +309,15 @@ def send_email(
                         msg.attach(part)
 
         # Send email
-        server = smtplib.SMTP(EMAIL_CONFIG["smtp_server"], EMAIL_CONFIG["smtp_port"])
-
-        if EMAIL_CONFIG.get("use_tls", True):
-            server.starttls()
-
-        server.login(EMAIL_CONFIG["sender_email"], EMAIL_CONFIG["sender_password"])
-
         all_recipients = recipients + (cc or []) + (bcc or [])
-        server.sendmail(EMAIL_CONFIG["sender_email"], all_recipients, msg.as_string())
-        server.quit()
+        server = _connect(EMAIL_CONFIG)
+        try:
+            server.sendmail(EMAIL_CONFIG["sender_email"], all_recipients, msg.as_string())
+        finally:
+            try:
+                server.quit()
+            except Exception:  # noqa: BLE001
+                server.close()
 
         # Record in history
         load_email_history()
@@ -237,11 +342,11 @@ def send_email(
             "recipients": recipients,
             "subject": subject,
             "status": "failed",
-            "error": str(e)
+            "error": str(e) or type(e).__name__
         })
         save_email_history()
 
-        return {"success": False, "error": str(e)}
+        return {"success": False, "error": str(e) or type(e).__name__}
 
 
 def send_dashboard_report(

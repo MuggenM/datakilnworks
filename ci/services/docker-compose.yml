@@ -310,8 +310,8 @@ services:
     profiles: [mail]
     <<: *no-search
     environment:
-      MP_SMTP_AUTH_ACCEPT_ANY: "1"             # the studio always logs in (sender_password is required); any login is fine here
-      MP_SMTP_AUTH_ALLOW_INSECURE: "1"         # ...without TLS, on this network only
+      MP_SMTP_AUTH_ACCEPT_ANY: "1"             # any login is fine here (the delivery test sends without one: the studio
+      MP_SMTP_AUTH_ALLOW_INSECURE: "1"         # refuses a login without TLS; scratch/test_email_smtp_tls.py covers TLS)
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8025/livez"]
       interval: 2s

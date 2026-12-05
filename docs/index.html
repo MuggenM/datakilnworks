@@ -813,7 +813,7 @@ SELECT name, region FROM warehouse.hr.employees;
         <ul>
           <li><strong>Slack</strong> (<em>Integrations</em>): add one or more Slack webhooks, choose a default and test them.</li>
           <li><strong>Webhooks</strong> (<em>Integrations</em>): generic JSON, Discord, Microsoft Teams or PagerDuty. You can set the number of attempts, the delay and the timeout, and see what was sent.</li>
-          <li><strong>Email</strong> (<em>Email</em>): an SMTP server with a sender address and password. The password is never shown again; leave it empty to keep the stored one.</li>
+          <li><strong>Email</strong> (<em>Email</em>): an SMTP server and a sender address. <em>Encryption</em> is STARTTLS (usually port 587), SSL/TLS from the start (usually port 465) or none; the server's certificate is always checked, against the public authorities or, when you paste one, only against your own CA certificate (for a private or self-signed mail server). <em>Log in to the server</em> is optional (a relay that accepts the studio by its address needs none), the login name defaults to the sender address, and a login is refused without encryption. The password is never shown again; leave it empty to keep the stored one. A connection that does not answer gives up after 30 seconds (<code>SMTP_TIMEOUT</code>).</li>
         </ul>
         <div class="table-wrapper">
           <table>

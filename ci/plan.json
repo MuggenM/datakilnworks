@@ -403,6 +403,10 @@
   {
    "name": "local_dbutils_volumes",
    "extras": ""
+  },
+  {
+   "name": "email_smtp_tls",
+   "extras": ""
   }
  ],
  "ui": [
@@ -435,6 +439,9 @@
   },
   {
    "name": "alert_access_ui"
+  },
+  {
+   "name": "email_settings_ui"
   },
   {
    "name": "csp_ui"
