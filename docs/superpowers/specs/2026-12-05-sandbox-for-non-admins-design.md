@@ -91,7 +91,8 @@ functionality for power users ... in a secure form".
   local DataFrame / temp view goes the DataFrame way below. A statement that mixes is refused with a message.
 - **DataFrame writes:** `POST /api/sandbox/tables/write` with an Arrow stream body and `{catalog, schema, table, mode}`
   (`append` | `overwrite` | `error_if_exists`). The studio checks WRITE like a `CREATE TABLE AS` / `INSERT` on that
-  target, writes the Delta table with duckrun, records history and lineage (source = "notebook <path>"), and refuses
+  target, writes the Delta table with duckrun, records history (no lineage: the studio cannot tell which of the tables read fed the DataFrame; accepted by the user
+  2026-12-05), and refuses
   bodies over `SANDBOX_WRITE_MAX_MB` (default 512; checked from Content-Length and while streaming).
 - **Tags on DataFrame writes** (Claude's call, the user should check this one): the rows came through the SQL door, so
   they are already masked and filtered for this user; nothing unmasked can be written. But a user no policy applies to
