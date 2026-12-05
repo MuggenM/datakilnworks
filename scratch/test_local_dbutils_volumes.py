@@ -186,6 +186,26 @@ def kernel_checks():
                 "dbutils.fs.mv('/Volumes/warehouse/raw/iot_stream/p.csv', '/Volumes/warehouse/raw/iot_stream/old/p.csv'); "
                 "print(spark.read.csv('/Volumes/warehouse/raw/iot_stream/old/p.csv', header=True).collect()[0]['h'])")
         check("put + mv + read in a kernel", r == "5", r)
+        # Writes: df.write to /Volumes paths lands in the volume's folder (a missing sub folder is made), reads back.
+        r = run("spark.createDataFrame([(1, 'a'), (2, 'b')], ['n', 's']).write.csv('/Volumes/warehouse/raw/iot_stream/out/w.csv', header=True); "
+                "print(spark.read.csv('/Volumes/warehouse/raw/iot_stream/out/w.csv', header=True).count())")
+        check("df.write.csv to a /Volumes path", r == "2" and os.path.isfile(os.path.join(vol, "out", "w.csv")), r)
+        r = run("spark.createDataFrame([(1, 'a')], ['n', 's']).write.csv('/Volumes/warehouse/raw/iot_stream/out/w.csv')")
+        check("df.write.csv refuses an existing file without a mode", r.startswith("ERROR"), r)
+        r = run("spark.createDataFrame([(7, 'z')], ['n', 's']).write.mode('overwrite').csv('/Volumes/warehouse/raw/iot_stream/out/w.csv', header=True); "
+                "print(spark.read.csv('/Volumes/warehouse/raw/iot_stream/out/w.csv', header=True).collect()[0]['n'])")
+        check("df.write.mode('overwrite').csv replaces it", r == "7", r)
+        r = run("spark.createDataFrame([(3,)], ['n']).write.parquet('dbfs:/Volumes/warehouse/raw/iot_stream/pq/w.parquet'); "
+                "print(spark.read.parquet('/Volumes/warehouse/raw/iot_stream/pq/w.parquet').collect()[0]['n'])")
+        check("df.write.parquet to a dbfs:/Volumes path", r == "3" and os.path.isfile(os.path.join(vol, "pq", "w.parquet")), r)
+        r = run("spark.createDataFrame([(4,)], ['n']).write.format('json').save('/Volumes/warehouse/raw/iot_stream/j/w.json'); "
+                "print(spark.read.json('/Volumes/warehouse/raw/iot_stream/j/w.json').collect()[0]['n'])")
+        check("df.write.format('json').save to a /Volumes path", r == "4", r)
+        r = run("spark.createDataFrame([(1,)], ['n']).write.csv('/Volumes/warehouse/raw/../../x.csv')")
+        check("df.write to a /Volumes path with '..' is refused", "not allowed" in r, r)
+        plain = os.path.join(wh, "plain_w.csv")
+        r = run(f"spark.createDataFrame([(5,)], ['n']).write.csv('{plain}', header=True); print('ok')")
+        check("df.write.csv to a plain path still works", r == "ok" and os.path.isfile(plain), r)
     finally:
         km.shutdown_kernel(now=True)
         shutil.rmtree(wh, ignore_errors=True)
