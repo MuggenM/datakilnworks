@@ -113,8 +113,29 @@ def display(obj, limit=50):
 
 # 5. Mock Databricks dbutils (Filesystem and Notebook context)
 class DBUtilsFS:
+    """dbutils.fs for local kernels. `/Volumes/<catalog>/<schema>/<volume>/<path>` (or `dbfs:/Volumes/...`) is the volume's
+    managed folder `WAREHOUSE_DIR/volumes/<catalog>/<schema>/<volume>/<path>`, as in the studio and the notebook sandbox;
+    any other path is relative to WAREHOUSE_DIR (with the old `dbo/` fallback)."""
+
     @staticmethod
-    def _resolve_path(path: str) -> str:
+    def _volume_path(path: str):
+        p = path.strip()
+        if p.startswith("dbfs:"):
+            p = p[len("dbfs:"):]
+        if not p.startswith("/Volumes/"):
+            return None
+        bits = [b for b in p[len("/Volumes/"):].split("/") if b not in ("", ".")]
+        if len(bits) < 3:
+            raise ValueError("Name the volume: /Volumes/<catalog>/<schema>/<volume>/...")
+        if ".." in bits:
+            raise ValueError(f"'..' is not allowed in a volume path: {path}")
+        return os.path.join(WAREHOUSE_DIR, "volumes", *bits)
+
+    @classmethod
+    def _resolve_path(cls, path: str) -> str:
+        vol = cls._volume_path(path)
+        if vol is not None:
+            return vol
         clean = path.replace("dbfs:/", "").lstrip("/")
         direct = os.path.join(WAREHOUSE_DIR, clean)
         # Check direct path first
@@ -126,6 +147,13 @@ class DBUtilsFS:
             return dbo_path
         return direct
 
+    @staticmethod
+    def _shown_path(full_path: str) -> str:
+        rel = os.path.relpath(full_path, WAREHOUSE_DIR)
+        if rel.startswith("volumes" + os.sep):
+            return "/Volumes/" + rel[len("volumes") + 1:].replace(os.sep, "/")
+        return f"dbfs:/{rel}"
+
     @classmethod
     def ls(cls, path: str):
         resolved = cls._resolve_path(path)
@@ -135,7 +163,7 @@ class DBUtilsFS:
         for name in os.listdir(resolved):
             full_path = os.path.join(resolved, name)
             items.append({
-                "path": f"dbfs:/{os.path.relpath(full_path, WAREHOUSE_DIR)}",
+                "path": cls._shown_path(full_path),
                 "name": name,
                 "size": os.path.getsize(full_path),
                 "isDir": os.path.isdir(full_path)
@@ -143,17 +171,23 @@ class DBUtilsFS:
         return items
 
     @classmethod
-    def rm(cls, path: str, recurse: bool = False):
+    def rm(cls, path: str, recurse: bool = False) -> bool:
+        """True when something was removed, False when nothing was there (as Databricks); a folder needs recurse=True."""
         resolved = cls._resolve_path(path)
-        if os.path.isdir(resolved) and recurse:
+        if os.path.isdir(resolved) and not os.path.islink(resolved):
+            if not recurse:
+                raise IsADirectoryError(f"{path} is a folder: use dbutils.fs.rm(path, recurse=True)")
             shutil.rmtree(resolved)
-        elif os.path.exists(resolved):
+            return True
+        if os.path.lexists(resolved):
             os.remove(resolved)
+            return True
+        return False
 
     @classmethod
     def mkdirs(cls, path: str):
-        clean = path.replace("dbfs:/", "").lstrip("/")
-        target = os.path.join(WAREHOUSE_DIR, clean)
+        vol = cls._volume_path(path)
+        target = vol if vol is not None else os.path.join(WAREHOUSE_DIR, path.replace("dbfs:/", "").lstrip("/"))
         os.makedirs(target, exist_ok=True)
 
     @classmethod
