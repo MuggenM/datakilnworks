@@ -32,6 +32,8 @@ services:
       # true (default): a request without credentials is the least-privilege `anonymous` user. false = the old single-user mode, in which
       # such a request runs as the local admin (anyone who can reach the port is admin): only for a studio nobody else can reach.
       - GOVERNANCE_REQUIRE_AUTH=${GOVERNANCE_REQUIRE_AUTH:-true}
+      # Who runs notebook code where (web/notebook_access.py): admin_local = only admins locally, everyone else in notebook-sandbox.
+      - GOVERNANCE_NOTEBOOK_EXECUTION=${GOVERNANCE_NOTEBOOK_EXECUTION:-admin_local}
       - WH_STARTER_ENDPOINT=http://compute-node-01:8001
       - WH_ANALYTICS_ENDPOINT=http://compute-node-02:8002
       - WH_ETL_ENDPOINT=http://compute-node-03:8003

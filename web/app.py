@@ -7837,12 +7837,12 @@ async def _notebook_user(request: Request, path: str, *, write: bool = False, ex
     if not can_access_workspace_path(path, user, write=write or execute):
         raise HTTPException(status_code=403, detail="Access denied: you cannot access this notebook.")
     if execute and not execution_allowed(user):
-        raise HTTPException(status_code=403, detail=execution_denied_message())
+        raise HTTPException(status_code=403, detail=execution_denied_message(user))
     return user
 
 
 def _notebook_sandboxed(user: Dict[str, Any]) -> bool:
-    """True when this user's kernels must live in the notebook sandbox (a masking policy applies to them)."""
+    """True when this user's kernels must live in the notebook sandbox (web/notebook_access.py: every non-admin, and masked admins)."""
     from web.notebook_access import SANDBOX, execution_route
     return execution_route(user) == SANDBOX
 
@@ -7956,7 +7956,7 @@ async def get_notebook_access(request: Request):
     from web.notebook_access import SANDBOX, execution_mode, execution_route
     user = await resolve_principal(request)
     route = await asyncio.to_thread(execution_route, user)
-    return {"execution_allowed": route is not None, "mode": execution_mode(), "sandboxed": route == SANDBOX}
+    return {"execution_allowed": route is not None, "mode": execution_mode(), "sandboxed": route == SANDBOX, "route": route}
 
 
 # ==================== RECENTS APIS (MULTI-USER TRACKING) ====================

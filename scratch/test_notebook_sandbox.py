@@ -265,10 +265,11 @@ def main():
         check("run_all works in the sandbox", r.status_code == 200, r.text[:200])
         policies.update_policy(policy["id"], {"enabled": False})
         out, _ = bob.run("import os\nprint('local', os.path.isdir('/workspace/warehouse/hr'))")
-        check("when no policy applies any more the user gets the local kernel", "local True" in out, out)
+        # Since admin_local (2026-12-05) a plain user stays in the sandbox whether or not a policy applies to them.
+        check("when no policy applies any more a plain user still runs in the sandbox", "local False" in out, out)
         policies.update_policy(policy["id"], {"enabled": True})
         out, _ = bob.run("import os\nprint('uid', os.getuid())")
-        check("when a policy applies again the kernel moves back into the sandbox", f"uid {uid_b}" in out, out)
+        check("when a policy applies again the kernel is still the sandbox one", f"uid {uid_b}" in out, out)
         bob.run("kept = 1")
         out, _ = bob.run("print(kept)")
         check("...and keeps state there", "1" in out, out)

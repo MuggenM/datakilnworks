@@ -217,6 +217,10 @@ class KernelSession:
             }
 
 
+class KernelMovedError(RuntimeError):
+    """The notebook's kernel was on the other route (local / sandbox) and has been shut down; run again."""
+
+
 class RemoteKernelSession:
     """
     A kernel that lives in the notebook sandbox container (see sandbox/worker.py) instead of in this process.
@@ -311,20 +315,19 @@ class LocalKernelSession(KernelSession):
 
 
 # Registry of active kernel sessions: { (owner, rel_path, sandboxed): session }. Kernels are per user: two users who open
-# the same Shared notebook get separate kernels, so one cannot read or alter the other's variables. A user who becomes
-# subject to a masking policy stops using their unrestricted local kernel: it is shut down and a sandboxed one replaces it.
+# the same Shared notebook get separate kernels, so one cannot read or alter the other's variables. A notebook has at most one
+# kernel: when the owner's route changes (web/notebook_access.py: a role change, a masking policy that starts or stops
+# applying) the kernel on the other side is shut down and the cell is answered with KernelMoved instead of being run.
 SESSIONS: Dict[tuple, Any] = {}
 SESSIONS_LOCK = threading.Lock()
 
 
-def get_kernel_session(notebook_rel_path: str, owner: str = "anonymous", sandboxed: bool = False):
-    """Retrieve or create the session of `owner` for the given notebook (in the sandbox container when `sandboxed`)."""
+def _session_and_move(notebook_rel_path: str, owner: str, sandboxed: bool):
+    """(session for the current route, "sandbox" | "studio" when a kernel of the other route was shut down, else None)."""
     norm_path = notebook_rel_path.strip().replace("\\", "/").lstrip("/")
     key = (owner, norm_path, bool(sandboxed))
-    stale = None
     with SESSIONS_LOCK:
-        if sandboxed:
-            stale = SESSIONS.pop((owner, norm_path, False), None)
+        stale = SESSIONS.pop((owner, norm_path, not bool(sandboxed)), None)
         if key not in SESSIONS:
             SESSIONS[key] = RemoteKernelSession(norm_path, owner) if sandboxed else LocalKernelSession(norm_path, owner)
         session = SESSIONS[key]
@@ -333,7 +336,19 @@ def get_kernel_session(notebook_rel_path: str, owner: str = "anonymous", sandbox
             stale.shutdown()
         except Exception:
             pass
-    return session
+        return session, ("sandbox" if sandboxed else "studio")
+    return session, None
+
+
+def get_kernel_session(notebook_rel_path: str, owner: str = "anonymous", sandboxed: bool = False):
+    """Retrieve or create the session of `owner` for the given notebook (in the sandbox container when `sandboxed`)."""
+    return _session_and_move(notebook_rel_path, owner, sandboxed)[0]
+
+
+def _kernel_moved_result(where: str) -> Dict[str, Any]:
+    text = f"The kernel was restarted in the {where}: run the cell again."
+    return {"status": "error", "execution_count": None, "duration_ms": 0, "outputs": [{
+        "output_type": "error", "ename": "KernelMoved", "evalue": text, "traceback": [f"KernelMoved: {text}"]}]}
 
 
 def restart_notebook_kernel(notebook_rel_path: str, owner: str = "anonymous", sandboxed: bool = False) -> Dict[str, Any]:
@@ -465,8 +480,8 @@ def execute_single_cell(
             "duration_ms": 0
         }
 
-    session = get_kernel_session(notebook_rel_path, owner, sandboxed)
-    result = session.execute_code(cell.source)
+    session, moved = _session_and_move(notebook_rel_path, owner, sandboxed)
+    result = _kernel_moved_result(moved) if moved else session.execute_code(cell.source)
 
     cell.execution_count = result["execution_count"]
     cell.outputs = _convert_raw_outputs_to_nb_outputs(result["outputs"])
@@ -496,7 +511,10 @@ def execute_all_cells(notebook_rel_path: str, owner: str = "anonymous", sandboxe
         raise FileNotFoundError(f"Notebook not found: {notebook_rel_path}")
 
     nb = nbformat.read(full_path, as_version=4)
-    session = get_kernel_session(notebook_rel_path, owner, sandboxed)
+    session, moved = _session_and_move(notebook_rel_path, owner, sandboxed)
+    if moved:
+        # Only tell: running every cell in a kernel that just lost all state would surprise.
+        raise KernelMovedError(_kernel_moved_result(moved)["outputs"][0]["evalue"])
 
     total_start = time.perf_counter()
     executed_count = 0
