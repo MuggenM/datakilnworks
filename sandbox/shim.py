@@ -44,6 +44,12 @@ _notified = set()
 _SYSTEM_SCHEMAS = {"information_schema", "pg_catalog"}
 
 
+def _run_local(sql):
+    """Runs one of the shim's own statements and reads its whole result: under DuckDB 2.0 an unread execute() result makes
+    the next .sql() on the connection fail ("connection has an unfinished result"), e.g. a join after a table pull."""
+    return _local.execute(sql).fetchall()
+
+
 def _quote(part):
     return '"' + part.replace('"', '""') + '"'
 
@@ -111,8 +117,8 @@ def _exists_locally(ref):
     cat, db, name = ref
     row = _local.execute(
         "SELECT 1 FROM information_schema.tables WHERE lower(table_name) = ? AND (? = '' OR lower(table_schema) = ?) "
-        "AND (? = '' OR lower(table_catalog) = ?) LIMIT 1", [name.lower(), db.lower(), db.lower(), cat.lower(), cat.lower()]).fetchone()
-    return row is not None
+        "AND (? = '' OR lower(table_catalog) = ?) LIMIT 1", [name.lower(), db.lower(), db.lower(), cat.lower(), cat.lower()]).fetchall()     # fetchall: fetchone would leave the result unfinished
+    return bool(row)
 
 
 def _is_remote(ref):
@@ -124,12 +130,12 @@ def _pull(ref):
     cat, db, name = ref
     table = _remote("SELECT * FROM " + ".".join(_quote(p) for p in ref if p))
     if cat:
-        _local.execute(f"ATTACH IF NOT EXISTS ':memory:' AS {_quote(cat)}")
+        _run_local(f"ATTACH IF NOT EXISTS ':memory:' AS {_quote(cat)}")
     if db:
-        _local.execute(f"CREATE SCHEMA IF NOT EXISTS {(_quote(cat) + '.') if cat else ''}{_quote(db)}")
+        _run_local(f"CREATE SCHEMA IF NOT EXISTS {(_quote(cat) + '.') if cat else ''}{_quote(db)}")
     _local.register("__dkw_pull", table)
     try:
-        _local.execute("CREATE OR REPLACE TABLE " + ".".join(_quote(p) for p in ref if p) + " AS SELECT * FROM __dkw_pull")
+        _run_local("CREATE OR REPLACE TABLE " + ".".join(_quote(p) for p in ref if p) + " AS SELECT * FROM __dkw_pull")
     finally:
         _local.unregister("__dkw_pull")
     _loaded[_key(ref)] = time.time()
@@ -160,7 +166,7 @@ def _to_local(table):
     name = f"__dkw_result_{next(_result_ids)}"
     _local.register("__dkw_res_in", table)
     try:
-        _local.execute(f'CREATE TABLE "{name}" AS SELECT * FROM __dkw_res_in')
+        _run_local(f'CREATE TABLE "{name}" AS SELECT * FROM __dkw_res_in')
     finally:
         _local.unregister("__dkw_res_in")
     return name

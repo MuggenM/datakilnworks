@@ -2,9 +2,9 @@
 """
 Verification of sandboxed notebook execution for users a masking policy applies to.
 
-Needs the real topology, so it does not run standalone: scratchpad script `sbx_run.sh` starts a throwaway *sandbox* container
-(no warehouse mount, internal network, same flags as docker-compose.yml) and a throwaway *studio* container, and runs this file
-in the studio container. Everything uses a throwaway warehouse and notebooks folder (marker file `.throwaway` is required).
+Needs the real topology, so it does not run standalone: `scratch/sandbox_pair.sh scratch/test_notebook_sandbox.py` starts a
+throwaway *sandbox* container (no warehouse mount, internal network, same flags as docker-compose.yml) and a throwaway *studio*
+container, and runs this file in the studio container. Everything uses a throwaway warehouse and notebooks folder (marker file `.throwaway` is required).
 
 Tests:
 1. Routing: masked users get a sandboxed kernel, exempt users the local one; the access endpoint reports it.
@@ -114,7 +114,7 @@ def start_studio():
                             cwd=BASE_DIR, env=env, stdout=open("/tmp/studio.log", "w"), stderr=subprocess.STDOUT)
     for _ in range(120):
         try:
-            if httpx.get(BASE + "/api/status", timeout=2).status_code == 200:
+            if httpx.get(BASE + "/readyz", timeout=2).status_code == 200:
                 return proc
         except Exception:
             time.sleep(1)
@@ -137,8 +137,8 @@ def main():
         out, _ = bob.run("import os\nprint('uid', os.getuid())")
         uid_b = int(out.split("uid")[1].split()[0]) if "uid" in out else -1
         check("the masked user's code runs as an unprivileged sandbox uid", uid_b >= 20000, out)
-        out, _ = admin.run("import os\nprint('uid', os.getuid())")
-        check("the admin's code runs in the studio kernel", "uid 0" in out, out)
+        out, _ = admin.run("import os\nprint('local', os.path.isdir('/workspace/warehouse/hr'))")
+        check("the admin's code runs in a local kernel (it sees the warehouse)", "local True" in out, out)
 
         print("\n2. Masking inside the sandboxed kernel")
         out, _ = bob.run("print(conn.sql('select name, email from hr.employees order by id').df().to_dict('records'))")
@@ -201,7 +201,11 @@ def main():
                   "print('R', hit('/api/workspace/files'), hit('/api/sql/execute', b'{\"query\": \"select 1\"}'), hit('/api/governance/tags'), hit('/api/status'), hit('/api/sandbox/sql', b'{\"sql\": \"select 1\"}'))\n")
         out, _ = bob.run(script)
         codes = out.split("R")[1].split()[:5] if " R " in " " + out else []
-        check("every studio route except /api/sandbox/* answers 403 to the sandbox", codes[:4] == ["403"] * 4, out)
+        # The login gate answers before the sandbox gate (401: a kernel has no session); with or without, nothing is served.
+        check("every studio route except /api/sandbox/* is refused to the sandbox", len(codes) >= 4 and all(c in ("401", "403") for c in codes[:4]), out)
+        import socket as _socket
+        sbx_ip = _socket.getaddrinfo("notebook-sandbox", None)[0][4][0]
+        check("the studio recognises the sandbox's address", sandbox_client.is_sandbox_peer(sbx_ip), sbx_ip)
         check("/api/sandbox/sql without a token is 401", codes[4:5] == ["401"], out)
         out, _ = bob.run("import socket\ntry:\n    socket.create_connection(('1.1.1.1', 53), timeout=4); print('NET open')\nexcept OSError as e:\n    print('NET closed')")
         check("no internet from the sandbox", "NET closed" in out, out)
@@ -260,8 +264,8 @@ def main():
         r = bob.http.post("/api/workspace/notebook/run_all", json={"path": bob.nb})
         check("run_all works in the sandbox", r.status_code == 200, r.text[:200])
         policies.update_policy(policy["id"], {"enabled": False})
-        out, _ = bob.run("import os\nprint('uid', os.getuid())")
-        check("when no policy applies any more the user gets the local kernel", "uid 0" in out, out)
+        out, _ = bob.run("import os\nprint('local', os.path.isdir('/workspace/warehouse/hr'))")
+        check("when no policy applies any more the user gets the local kernel", "local True" in out, out)
         policies.update_policy(policy["id"], {"enabled": True})
         out, _ = bob.run("import os\nprint('uid', os.getuid())")
         check("when a policy applies again the kernel moves back into the sandbox", f"uid {uid_b}" in out, out)
