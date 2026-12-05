@@ -14,6 +14,8 @@ Sections:
               of every table the user's notebooks read copied onto same-named columns
   mlflow      the J1 cell in the sandbox: runs owned by the kernel's user, model, registration, load_model; refusals reach the cell;
               each token works only on its own routes; links planted in the kernel's home are never followed by the root side
+  files       dbutils.fs and spark.read on /Volumes/... through /api/sandbox/files: the volume routes' rules (catalog READ / WRITE,
+              registered volume, no links, no hidden names, delete for admin / power user), size caps
 """
 
 import datetime
@@ -31,6 +33,7 @@ os.environ["INIT_ADMIN_USERNAME"] = "admin"     # precomputed hash for "adminpas
 os.environ["INIT_ADMIN_PASSWORD_HASH"] = "pbkdf2_sha256$100000$d08ef6c2826b1edc9dc90b321eea092d$e5fe10db63818165f3fef39c3d8bfb37a2ad54a29c96b4de42ca5605f964d73d"
 os.environ["INIT_ADMIN_DISPLAY_NAME"] = "System Administrator"
 os.environ["SANDBOX_WRITE_MAX_MB"] = "1"          # df_write_too_big
+os.environ["SANDBOX_FILE_MAX_MB"] = "1"           # volume_read_cap
 for var in ("GOVERNANCE_REQUIRE_AUTH", "GOVERNANCE_NOTEBOOK_EXECUTION", "JWT_SECRET_KEY", "COMPUTE_TOKEN", "GOVERNANCE_ENFORCEMENT"):
     os.environ.pop(var, None)
 
@@ -367,6 +370,64 @@ def test_mlflow(c):
     check("sbx_home_links: after a restart the kernel works and the tokens folder is not the kernel's", "TOK 0o0 " in out, (r.status_code, out))
 
 
+VOL = "/Volumes/warehouse/raw/iot_stream"
+
+
+def test_files(c):
+    from web import volumes
+    lead, bob = c["lead"], c["bob"]
+    volumes.ensure_default_volumes()
+    out, _ = lead.run(f"dbutils.fs.put('{VOL}/a.csv', 'x\\n1\\n')\n"
+                      f"print('LS', [f.name for f in dbutils.fs.ls('{VOL}')])\n"
+                      f"print('COUNT', spark.read.csv('{VOL}/a.csv', header=True).count())\n"
+                      f"print('HEAD', repr(dbutils.fs.head('{VOL}/a.csv')))")
+    on_disk = os.path.join(WAREHOUSE, "volumes", "warehouse", "raw", "iot_stream", "a.csv")
+    check("volume_roundtrip: put writes the file in the volume", os.path.isfile(on_disk) and open(on_disk).read() == "x\n1\n", out)
+    check("volume_roundtrip: ls lists it", "'a.csv'" in out, out)
+    check("volume_roundtrip: spark.read.csv reads it", "COUNT 1" in out, out)
+    check("volume_roundtrip: head returns the text", "HEAD 'x\\n1\\n'" in out, out)
+    out, _ = lead.run(f"dbutils.fs.put('{VOL}/a.csv', 'y')")
+    check("volume_overwrite: a second put without overwrite is refused (409)", "409" in out or "exists" in out.lower(), out)
+    out, _ = lead.run(f"dbutils.fs.put('{VOL}/a.csv', 'y\\n2\\n', overwrite=True)")
+    check("volume_overwrite: with overwrite=True it is replaced", os.path.isfile(on_disk) and open(on_disk).read() == "y\n2\n", out)
+    out, _ = lead.run(f"dbutils.fs.cp('{VOL}/a.csv', 'file:/tmp/a_local.csv')\nprint('LOCAL', open('/tmp/a_local.csv').read())")
+    check("volume_cp: cp to the kernel's own files works", "LOCAL y" in out, out)
+
+    for bad, why in ((f"{VOL}/../x.csv", ".."), (f"{VOL}/.hidden", "hidden"), ("/workspace/warehouse/hr/employees", "outside /Volumes"),
+                     ("/Volumes/warehouse/raw/nosuchvol/a.csv", "unknown volume")):
+        out, _ = lead.run(f"dbutils.fs.put('{bad}', 'z')")
+        check(f"volume_paths_refused: {why} -> refused", "Error" in out and "Traceback" in out or "Error" in out, out)
+    check("volume_paths_refused: nothing written outside the volume", not os.path.exists(os.path.join(WAREHOUSE, "volumes", "warehouse", "raw", "x.csv")))
+    out, _ = lead.run("print(dbutils.fs.ls('/workspace/warehouse'))")
+    check("volume_paths_refused: a warehouse path names the /Volumes rule", "Only /Volumes/" in out, out)
+
+    # a catalog bob cannot read, with a volume
+    httpx.post(BASE + "/api/catalogs", json={"name": "secret", "id": "secret", "description": "t"}, cookies=cookie_for("admin"), timeout=60)
+    volumes.create_volume(catalog="secret", schema="s", name="v", owner="admin")
+    os.makedirs(os.path.join(WAREHOUSE, "volumes", "secret", "s", "v"), exist_ok=True)
+    open(os.path.join(WAREHOUSE, "volumes", "secret", "s", "v", "s.txt"), "w").write("secret")
+    out, _ = bob.run("print(dbutils.fs.head('/Volumes/secret/s/v/s.txt'))")
+    check("volume_paths_refused: another catalog's volume (no READ) -> not found / refused", "secret" not in out.replace("/Volumes/secret", "") and "Error" in out, out)
+
+    vol_dir = os.path.join(WAREHOUSE, "volumes", "warehouse", "raw", "iot_stream")
+    if not os.path.lexists(os.path.join(vol_dir, "l")):
+        os.symlink("/etc", os.path.join(vol_dir, "l"))
+    out, _ = lead.run(f"print(dbutils.fs.head('{VOL}/l/passwd'))")
+    check("volume_link_refused: a link in the volume is not followed", "root:" not in out and "Error" in out, out)
+
+    with open(os.path.join(vol_dir, "big.bin"), "wb") as f:
+        f.write(b"x" * (2 * 1024 * 1024))
+    out, _ = lead.run(f"print(len(dbutils.fs.head('{VOL}/big.bin', 10)))")
+    check("volume_read_cap: head reads only what it needs (10 bytes of a 2 MB file)", "10" in out.split(), out)
+    out, _ = lead.run(f"dbutils.fs.cp('{VOL}/big.bin', 'file:/tmp/big.bin')")
+    check("volume_read_cap: reading 2 MB over SANDBOX_FILE_MAX_MB=1 -> 413", "413" in out or "too large" in out.lower(), out)
+
+    out, _ = bob.run(f"dbutils.fs.rm('{VOL}/a.csv')")
+    check("plain_user_no_delete: a plain user cannot delete (403)", "403" in out and os.path.exists(on_disk), out)
+    out, _ = lead.run(f"dbutils.fs.rm('{VOL}/a.csv')")
+    check("volume_roundtrip: rm by a power user removes it", not os.path.exists(on_disk), out)
+
+
 def main():
     seed()
     studio = start_studio()
@@ -383,6 +444,8 @@ def main():
             test_df_writes(c)
         if section("mlflow"):
             test_mlflow(c)
+        if section("files"):
+            test_files(c)
     finally:
         studio.kill()
     if FAILURES:

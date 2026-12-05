@@ -151,8 +151,25 @@ def _pull(ref):
     _loaded[_key(ref)] = time.time()
 
 
+def _created(sql):
+    """Keys of the objects CREATE statements in `sql` make (a reader's temp view, a local table): never fetched from the studio."""
+    out = set()
+    try:
+        for tree in sqlglot.parse(sql, dialect="duckdb"):
+            if isinstance(tree, exp.Create):
+                target = tree.this.this if isinstance(tree.this, exp.Schema) else tree.this
+                if isinstance(target, exp.Table):
+                    out.add(_key((target.catalog, target.db, target.name)))
+    except Exception:
+        pass
+    return out
+
+
 def _ensure_tables(sql):
+    created = _created(sql)
     for ref in _refs(sql):
+        if _key(ref) in created:
+            continue
         stamp = _loaded.get(_key(ref))
         if stamp is not None and time.time() - stamp < TABLE_TTL:
             continue
@@ -247,10 +264,32 @@ class SandboxConnection:
         return getattr(_local, name)
 
 
+def _localize(path):
+    """A /Volumes (or dbfs:/Volumes) path is downloaded first; other paths are this kernel's own files."""
+    if isinstance(path, (list, tuple)):
+        return [_localize(p) for p in path]
+    p = str(path)
+    if p.startswith(_VOLUMES) or p.startswith("dbfs:"):
+        return _download(p)
+    return _local_path(p) or p
+
+
 class _GovernedReader(DuckDBDataFrameReader):
     def table(self, tableName):
         _ensure_tables(f"SELECT * FROM {tableName}")
         return super().table(tableName)
+
+    def load(self, path=None, format=None, schema=None, **options):
+        return super().load(_localize(path) if path is not None else None, format=format, schema=schema, **options)
+
+    def csv(self, path, *args, **kwargs):
+        return super().csv(_localize(path), *args, **kwargs)
+
+    def json(self, path, *args, **kwargs):
+        return super().json(_localize(path), *args, **kwargs)
+
+    def parquet(self, *paths, **options):
+        return super().parquet(*[_localize(p) for p in paths], **options)
 
 
 class _GovernedSession(DuckDBSession):
@@ -387,12 +426,116 @@ def display(obj, limit=50):
         ipy_display(obj)
 
 
-class _NoDbutils:
-    """dbutils.fs reads the warehouse directory, which does not exist in the sandbox."""
+_VOLUMES = "/Volumes/"
+
+
+def _volume_path(path):
+    p = str(path)
+    if p.startswith("dbfs:"):
+        p = p[len("dbfs:"):]
+    if not p.startswith(_VOLUMES):
+        raise PermissionError("Only /Volumes/<catalog>/<schema>/<volume>/... paths are available in the notebook sandbox "
+                              f"(got {str(path)[:120]!r}); 'file:/...' names this kernel's own files.")
+    return p
+
+
+def _local_path(path):
+    """`file:/x` -> /x (this kernel's own files); anything else is not local."""
+    p = str(path)
+    return p[len("file:"):] if p.startswith("file:") else None
+
+
+def _files(method, route, path, data=None, **params):
+    query = urllib.parse.urlencode({"path": _volume_path(path), **{k: v for k, v in params.items() if v is not None}})
+    body, _ = _call(method, f"/api/sandbox/files/{route}?{query}", data, "application/octet-stream")
+    return body
+
+
+def _download(path):
+    """A /Volumes file copied into this kernel's temp folder; returns the local path."""
+    import tempfile
+    data = _files("GET", "read", path)
+    folder = tempfile.mkdtemp(prefix="dkw_vol_")
+    local = os.path.join(folder, os.path.basename(_volume_path(path).rstrip("/")) or "file")
+    with open(local, "wb") as f:
+        f.write(data)
+    return local
+
+
+class _FileInfo(tuple):
+    __slots__ = ()
+    _fields = ("path", "name", "size", "modificationTime")
+
+    def __new__(cls, path, name, size, modificationTime):
+        return tuple.__new__(cls, (path, name, size, modificationTime))
+
+    path = property(lambda self: self[0])
+    name = property(lambda self: self[1])
+    size = property(lambda self: self[2])
+    modificationTime = property(lambda self: self[3])
+
+    def isDir(self):
+        return self[1].endswith("/")
+
+    def isFile(self):
+        return not self.isDir()
+
+    def __repr__(self):
+        return f"FileInfo(path={self[0]!r}, name={self[1]!r}, size={self[2]!r}, modificationTime={self[3]!r})"
+
+
+class _SandboxFs:
+    """dbutils.fs for the sandbox: /Volumes/... through the studio's checked file routes (web/sandbox_files.py, your own catalog
+    rights), file:/... for this kernel's own files. The warehouse's table files are not reachable."""
+
+    def ls(self, path):
+        body = _files("GET", "list", path)
+        out = []
+        for item in json.loads(body):
+            name = item["name"] + ("/" if item["is_dir"] else "")
+            mtime = int(time.mktime(time.strptime(item["modified"], "%Y-%m-%d %H:%M:%S")) * 1000) if item.get("modified") else 0
+            out.append(_FileInfo(item["path"] + ("/" if item["is_dir"] else ""), name, item["size"], mtime))
+        return out
+
+    def head(self, file, maxBytes=65536):
+        return _files("GET", "read", file, limit=int(maxBytes)).decode("utf-8", errors="replace")
+
+    def put(self, file, contents, overwrite=False):
+        _files("PUT", "write", file, contents.encode("utf-8") if isinstance(contents, str) else bytes(contents),
+               overwrite="true" if overwrite else "false")
+        return True
+
+    def rm(self, dir, recurse=False):
+        _files("DELETE", "delete", dir)
+        return True
+
+    def cp(self, from_, to, recurse=False):
+        src_local, dst_local = _local_path(from_), _local_path(to)
+        data = open(src_local, "rb").read() if src_local is not None else _files("GET", "read", from_)
+        if dst_local is not None:
+            with open(dst_local, "wb") as f:
+                f.write(data)
+        else:
+            _files("PUT", "write", to, data, overwrite="true")
+        return True
+
+    def mv(self, from_, to, recurse=False):
+        self.cp(from_, to)
+        if _local_path(from_) is not None:
+            os.remove(_local_path(from_))
+        else:
+            self.rm(from_)
+        return True
 
     def __getattr__(self, name):
-        raise PermissionError("dbutils is not available in the notebook sandbox: it works on warehouse files, which are "
-                              "not accessible while masking policies apply. Use spark.sql(...) / %sql instead.")
+        raise PermissionError(f"dbutils.fs.{name} is not available in the notebook sandbox; use ls, head, put, cp, mv or rm on /Volumes/... paths.")
+
+
+class _SandboxDbutils:
+    fs = _SandboxFs()
+
+    def __getattr__(self, name):
+        raise PermissionError(f"dbutils.{name} is not available in the notebook sandbox (dbutils.fs works on /Volumes/... paths).")
 
 
 @register_line_cell_magic
@@ -408,7 +551,7 @@ def sql(line, cell=None):
 
 ipy = get_ipython()
 if ipy is not None:
-    ipy.user_ns.update({"spark": spark, "conn": conn, "duckrun_conn": conn, "display": display, "dbutils": _NoDbutils()})
+    ipy.user_ns.update({"spark": spark, "conn": conn, "duckrun_conn": conn, "display": display, "dbutils": _SandboxDbutils()})
 
 
 def _load_mlflow():

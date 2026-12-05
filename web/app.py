@@ -215,6 +215,8 @@ from web import http_security
 from web.governance import routes as governance_routes
 app.include_router(governance_routes.router)
 app.include_router(sandbox_gateway.router)
+from web import sandbox_files as sandbox_files_module
+app.include_router(sandbox_files_module.router)           # /api/sandbox/files/* : volume files for sandboxed notebooks (web/sandbox_files.py)
 from web import s3_events as s3_events_module
 from web import delta_sharing as delta_sharing_module
 app.include_router(delta_sharing_module.router)             # /delta-sharing/* : the Delta Sharing protocol for outside recipients (web/delta_sharing.py)
@@ -264,11 +266,12 @@ _PUBLIC_API = {
     ("GET", "/api/auth/me"), ("POST", "/api/auth/logout"),
     ("POST", "/api/csp-report"), ("GET", "/api/brand/css"),
     ("GET", "/api/docs"), ("GET", "/api/docs/oauth2-redirect"), ("GET", "/api/redoc"),
-    ("POST", "/api/sandbox/sql"), ("POST", "/api/sandbox/tables/write"),
+    ("POST", "/api/sandbox/sql"), ("POST", "/api/sandbox/tables/write"),          # these carry their own token (sandbox_gateway)
 }
 _PUBLIC_API_PATTERNS = (
     (("GET",), re.compile(r"/api/brand/assets/[^/]+")),
     (("POST",), re.compile(r"/api/apps/[^/]+/query")),
+    (("GET", "PUT", "DELETE"), re.compile(r"/api/sandbox/files/(list|read|write|delete)")),   # sandbox token (web/sandbox_files.py)
 )
 
 
