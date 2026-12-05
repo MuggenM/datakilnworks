@@ -9,7 +9,7 @@ import inspect
 import duckdb
 import duckrun
 from sqlframe.duckdb import DuckDBSession
-from sqlframe.duckdb.readwriter import DuckDBDataFrameReader
+from sqlframe.duckdb.readwriter import DuckDBDataFrameReader, DuckDBDataFrameWriter
 from sqlframe.duckdb.catalog import DuckDBCatalog
 from sqlglot import exp
 from sqlframe.duckdb.dataframe import DuckDBDataFrame
@@ -286,6 +286,17 @@ class _VolumesReader(DuckDBDataFrameReader):
         return super().parquet(*[_spark_path(p) for p in paths], **options)
 
 
+class _VolumesWriter(DuckDBDataFrameWriter):
+    # df.write.csv / parquet / json / save all end in _write(path, ...): map /Volumes paths there and make missing parent
+    # folders (as dbutils.fs.put does). DuckDB's COPY writes one file at the path.
+    def _write(self, path, mode, **options):
+        vol = DBUtilsFS._volume_path(str(path)) if path is not None else None
+        if vol is not None:
+            os.makedirs(os.path.dirname(vol), exist_ok=True)
+            path = vol
+        return super()._write(path, mode, **options)
+
+
 class _LocalCatalog(DuckDBCatalog):
     # SQLFrame finds a DataFrame's columns through a temporary view, filtered by the CURRENT schema. duckrun's connection sits
     # in `dbo`, DuckDB keeps temporary views in `temp.main`: without this every schema was empty and spark.read looped
@@ -295,6 +306,7 @@ class _LocalCatalog(DuckDBCatalog):
 
 class _LocalSession(DuckDBSession):
     _reader = _VolumesReader
+    _writer = _VolumesWriter
     _catalog = _LocalCatalog
 
 
