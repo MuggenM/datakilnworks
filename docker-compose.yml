@@ -229,6 +229,7 @@ services:
     volumes:
       - ./sandbox:/opt/sandbox:ro
       - ./web/notebook_runner.py:/opt/runner/notebook_runner.py:ro
+      - ./web/mlflow_shim.py:/opt/runner/mlflow_shim.py:ro   # mlflow in sandboxed kernels (API mode, sandbox/shim.py)
       - sandbox-secret:/run/sandbox
       - sandbox-state:/sandbox/state
     tmpfs:

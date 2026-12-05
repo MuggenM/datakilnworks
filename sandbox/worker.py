@@ -47,6 +47,7 @@ UID_BASE = 20000
 MAX_KERNELS = int(os.getenv("SANDBOX_MAX_KERNELS", "32"))
 IDLE_SECONDS = int(os.getenv("SANDBOX_IDLE_SECONDS", "3600"))
 GATEWAY_URL = os.getenv("SANDBOX_GATEWAY_URL", "http://datakilnworks-studio:8000").rstrip("/")
+MLFLOW_SHIM = os.getenv("SANDBOX_MLFLOW_SHIM", "/opt/runner/mlflow_shim.py")   # web/mlflow_shim.py, mounted read-only
 MAX_ROWS = os.getenv("SANDBOX_MAX_ROWS", "1000000")
 
 logger = logging.getLogger("sandbox")
@@ -121,6 +122,54 @@ def write_token(uid: int, token: str) -> str:
     return path
 
 
+_D = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+API_TOKEN_NAME = ".dkw_api_token"          # read by the mlflow shim (web/mlflow_shim.py, API mode)
+
+
+def write_api_token(uid: int, token: str) -> bool:
+    """Puts the kernel's MLflow API token (web/kernel_api_token.py, minted by the studio) in <home>/.dkw_api_token, 0600, owned by
+    the uid. The home is a direct child of the root-owned HOMES, so it cannot be swapped; inside it the user may have planted
+    anything, so a temp file is created exclusively without following links and renamed over the name."""
+    if not token:
+        return False
+    homes_fd = os.open(HOMES, _D)
+    try:
+        name = str(uid)
+        try:
+            os.mkdir(name, 0o700, dir_fd=homes_fd)
+            os.chown(name, uid, uid, dir_fd=homes_fd, follow_symlinks=False)
+        except FileExistsError:
+            pass
+        try:
+            home_fd = os.open(name, _D, dir_fd=homes_fd)
+        except OSError:
+            logger.warning(f"home of uid {uid} is not a directory; no API token written")
+            return False
+    finally:
+        os.close(homes_fd)
+    try:
+        if os.fstat(home_fd).st_uid != uid:
+            logger.warning(f"home of uid {uid} is not owned by it; no API token written")
+            return False
+        tmp = f".dkw_api_token.{secrets.token_hex(6)}.tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0), 0o600, dir_fd=home_fd)
+        try:
+            with os.fdopen(fd, "w") as f:
+                f.write(token)
+                os.fchown(f.fileno(), uid, uid)
+            os.rename(tmp, API_TOKEN_NAME, src_dir_fd=home_fd, dst_dir_fd=home_fd)   # a directory planted there: rename fails
+            return True
+        except OSError as exc:
+            logger.warning(f"could not write the API token of uid {uid}: {exc}")
+            try:
+                os.unlink(tmp, dir_fd=home_fd)
+            except OSError:
+                pass
+            return False
+    finally:
+        os.close(home_fd)
+
+
 class SandboxKernel(KernelSession):
     kernel_name = "sandbox"
 
@@ -136,6 +185,7 @@ class SandboxKernel(KernelSession):
             "MPLCONFIGDIR": os.path.join(self.home, ".mpl"), "IPYTHONDIR": os.path.join(self.home, ".ipython"),
             "SANDBOX_UID": str(self.uid), "SANDBOX_SHIM": os.path.join(HERE, "shim.py"),
             "DKW_GATEWAY_URL": GATEWAY_URL, "DKW_TOKEN_FILE": os.path.join(TOKENS, str(self.uid)), "DKW_MAX_ROWS": MAX_ROWS,
+            "DKW_KERNEL_API_URL": GATEWAY_URL, "DKW_MLFLOW_SHIM": MLFLOW_SHIM,
             "PYTHONUNBUFFERED": "1",
         }
         return {"env": env}
@@ -174,6 +224,7 @@ class ExecBody(BaseModel):
     code: str = ""
     timeout: int = 120
     token: str
+    api_token: str = ""                     # the MLflow API token (web/kernel_api_token.py); empty = none
 
 
 @app.get("/health")
@@ -185,6 +236,7 @@ def health():
 def execute(kid: str, body: ExecBody):
     kernel = _kernel(kid, body.owner, body.notebook, create=True)
     write_token(kernel.uid, body.token)
+    write_api_token(kernel.uid, body.api_token)
     return kernel.execute_code(body.code, timeout=min(max(body.timeout, 1), 3600))
 
 
@@ -192,6 +244,7 @@ def execute(kid: str, body: ExecBody):
 def restart(kid: str, body: ExecBody):
     kernel = _kernel(kid, body.owner, body.notebook, create=True)
     write_token(kernel.uid, body.token)
+    write_api_token(kernel.uid, body.api_token)
     kernel.restart()
     return {"success": True, "status": kernel.status}
 

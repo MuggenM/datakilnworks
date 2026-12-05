@@ -410,5 +410,31 @@ ipy = get_ipython()
 if ipy is not None:
     ipy.user_ns.update({"spark": spark, "conn": conn, "duckrun_conn": conn, "display": display, "dbutils": _NoDbutils()})
 
+
+def _load_mlflow():
+    """web/mlflow_shim.py (mounted read-only, DKW_MLFLOW_SHIM) as module `mlflow`: in API mode (DKW_KERNEL_API_URL) it logs runs,
+    models and artifacts through the studio's MLflow API as this kernel's user, with the token in ~/.dkw_api_token."""
+    path = os.environ.get("DKW_MLFLOW_SHIM", "")
+    if not path or not os.path.isfile(path) or not os.environ.get("DKW_KERNEL_API_URL"):
+        return None
+    import importlib.util
+    import sys
+    spec = importlib.util.spec_from_file_location("mlflow", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["mlflow"] = module
+    try:
+        spec.loader.exec_module(module)
+    except Exception as exc:
+        sys.modules.pop("mlflow", None)
+        print(f"⚠️ mlflow is not available in this notebook: {exc}")
+        return None
+    return module
+
+
+_mlflow = _load_mlflow()
+if _mlflow is not None and ipy is not None:
+    ipy.user_ns.update({"mlflow": _mlflow, "MlflowClient": _mlflow.MlflowClient})
+
 print("🔒 Sandboxed environment: data is read through the governance gateway (masking policies apply).")
-print("🔧 Preloaded globals: 'spark', 'conn', 'display()', '%sql' / '%%sql'. Files in the warehouse are not accessible.")
+print("🔧 Preloaded globals: 'spark', 'conn', 'display()', 'mlflow', '%sql' / '%%sql'. Table files are not accessible: use "
+      "spark.table / spark.sql / df.write.saveAsTable.")

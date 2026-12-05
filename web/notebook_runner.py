@@ -217,6 +217,16 @@ class KernelSession:
             }
 
 
+def _sandbox_api_token(owner: str, timeout: int) -> str:
+    """The MLflow API token for a sandboxed kernel (web/kernel_api_token.py: MLflow routes only, owner = subject)."""
+    try:
+        from web import kernel_api_token
+        return kernel_api_token.mint(owner, lifetime=max(kernel_api_token.ttl(), int(timeout) + 60))
+    except Exception as exc:
+        logger.warning(f"could not mint the MLflow API token of {owner}: {exc}")
+        return ""
+
+
 class KernelMovedError(RuntimeError):
     """The notebook's kernel was on the other route (local / sandbox) and has been shut down; run again."""
 
@@ -274,7 +284,8 @@ class RemoteKernelSession:
     def restart(self, timeout: int = 15):
         from web import sandbox_client
         self._call("POST", "/restart", {"owner": self.owner, "notebook": self.notebook_rel_path,
-                                        "token": sandbox_client.mint_kernel_token(self.owner)}, timeout=60)
+                                        "token": sandbox_client.mint_kernel_token(self.owner),
+                                        "api_token": _sandbox_api_token(self.owner, 60)}, timeout=60)
         self.status = "idle"
 
     def execute_code(self, code: str, timeout: int = 120) -> Dict[str, Any]:
@@ -283,7 +294,8 @@ class RemoteKernelSession:
         try:
             result = self._call("POST", "/execute", {
                 "owner": self.owner, "notebook": self.notebook_rel_path, "code": code, "timeout": timeout,
-                "token": sandbox_client.mint_kernel_token(self.owner)}, timeout=timeout + 45)
+                "token": sandbox_client.mint_kernel_token(self.owner),
+                "api_token": _sandbox_api_token(self.owner, timeout)}, timeout=timeout + 45)
         except Exception as exc:
             return {"status": "error", "execution_count": self.execution_count, "duration_ms": 0, "outputs": [{
                 "output_type": "error", "ename": "SandboxError", "evalue": str(exc), "traceback": [f"SandboxError: {exc}"]}]}

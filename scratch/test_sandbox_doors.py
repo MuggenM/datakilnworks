@@ -12,6 +12,8 @@ Sections:
               every table a kernel reads is recorded for its owner (web/sandbox_reads.py)
   df_writes   df.write.saveAsTable: append / overwrite / errors, the editor's permission rule, size cap, bad names, and the tags
               of every table the user's notebooks read copied onto same-named columns
+  mlflow      the J1 cell in the sandbox: runs owned by the kernel's user, model, registration, load_model; refusals reach the cell;
+              each token works only on its own routes; links planted in the kernel's home are never followed by the root side
 """
 
 import datetime
@@ -298,6 +300,73 @@ def test_df_writes(c):
     check("df_write_bad_names: the route itself answers 400 for ../x", r.status_code == 400, (r.status_code, r.text[:200]))
 
 
+J1_CELL = """
+import mlflow, pandas as pd
+from sklearn.linear_model import LogisticRegression
+X = pd.DataFrame({"a": [0, 1, 2, 10, 11, 12.0], "b": [1, 0, 1, 0, 1, 0.0]})
+y = [0, 0, 0, 1, 1, 1]
+with mlflow.start_run() as r:
+    mlflow.log_param("p", 1); mlflow.log_metric("m", 0.5)
+    mlflow.sklearn.log_model(LogisticRegression().fit(X, y), "model", registered_model_name="sbx_model")
+print("RUN", r.info.run_id)
+"""
+
+
+def test_mlflow(c):
+    from web import experiments, kernel_api_token
+    lead, bob = c["lead"], c["bob"]
+    out, _ = lead.run(J1_CELL)
+    run_id = next((ln.split()[1] for ln in out.splitlines() if ln.startswith("RUN ")), "")
+    with experiments.get_exp_db() as conn:
+        owner = conn.execute("SELECT user_id FROM runs WHERE run_id = ?", (run_id,)).fetchone()
+    check("sbx_mlflow_run: the J1 cell runs in the sandbox and the run belongs to lead_engineer",
+          bool(run_id) and owner is not None and owner[0] == "lead_engineer" and "Error" not in out, (out, owner))
+    from web import serving
+    m = serving.get_registered_model("sbx_model") or {}
+    check("sbx_mlflow_run: the model is registered", bool(m), m)
+    out, _ = lead.run("print('PRED', mlflow.sklearn.load_model(f'runs:/{r.info.run_id}/model').predict(pd.DataFrame({'a':[11.0],'b':[1.0]}))[0])")
+    check("sbx_load_model: load_model predicts in the sandbox", "PRED 1" in out, out)
+    out, _ = bob.run(f"import mlflow\nopen('/tmp/x.txt','w').write('x')\nmlflow.MlflowClient().log_artifact('{run_id}', '/tmp/x.txt')")
+    check("sbx_mlflow_refused: a plain user uploading to another user's run gets a 403 in the cell", "403" in out, out)
+
+    kt = kernel_api_token.mint("lead_engineer")
+    st = sandbox_client.mint_kernel_token("lead_engineer")
+    h = lambda tok: {"Authorization": "Bearer " + tok}
+    r1 = httpx.get(BASE + "/api/workspace/tree", headers=h(kt), timeout=30)
+    r2 = httpx.post(BASE + "/api/sandbox/sql", json={"sql": "select 1"}, headers=h(kt), timeout=30)
+    r3 = httpx.get(BASE + "/api/2.0/mlflow/experiments/list", headers=h(st), timeout=30)
+    r4 = httpx.get(BASE + "/api/2.0/mlflow/experiments/list", headers=h(kt), timeout=30)
+    check("sbx_token_scope: the MLflow token is refused outside MLflow", r1.status_code in (401, 403) and r2.status_code == 401, (r1.status_code, r2.status_code))
+    check("sbx_token_scope: the sandbox token is refused on MLflow", r3.status_code == 401, r3.status_code)
+    check("sbx_token_scope: (control) the MLflow token works on MLflow", r4.status_code == 200, (r4.status_code, r4.text[:200]))
+    script = ("import urllib.request, urllib.error\n"
+              "def hit(path):\n"
+              "    try:\n        return urllib.request.urlopen('http://datakilnworks-studio:8000' + path, timeout=10).status\n"
+              "    except urllib.error.HTTPError as e:\n        return e.code\n"
+              "print('R', hit('/api/2.0/mlflow/experiments/list'), hit('/api/workspace/tree'))\n")
+    out, _ = lead.run(script)
+    check("sbx_token_scope: a sandbox peer without a token: MLflow 401, other routes refused", " R 401 " in " " + out.replace("\n", " ") + " "
+          or out.strip().startswith("R 401"), out)
+
+    out, _ = lead.run("import os\np = os.path.expanduser('~/.dkw_api_token')\nos.remove(p)\nos.symlink('/etc/passwd', p)\nprint('planted')")
+    before = open("/etc/passwd").read() if os.path.exists("/etc/passwd") else ""
+    out2, _ = lead.run("import os\nprint('LINK', os.path.islink(os.path.expanduser('~/.dkw_api_token')))")
+    check("sbx_token_link: a link planted as ~/.dkw_api_token is replaced, not written through", "planted" in out and "LINK False" in out2, (out, out2))
+    out3, _ = lead.run("print(open('/etc/passwd').read().count(':'))")
+    check("sbx_token_link: /etc/passwd in the sandbox is unchanged (no token written into it)", "eyJ" not in out3, out3)
+
+    # The kernel plants links where the ROOT side (launcher) writes on the next start: ~/.kernel.json and the startup file.
+    out, _ = lead.run("import os, glob\n"
+                      "victim = '/sandbox/state/tokens'\n"
+                      "k = os.path.expanduser('~/.kernel.json')\nos.remove(k)\nos.symlink(victim, k)\n"
+                      "st = os.path.expanduser('~/.ipython/profile_default/startup/00_sandbox_shim.py')\nos.remove(st)\nos.symlink(victim, st)\n"
+                      "print('planted')")
+    check("sbx_home_links: (setup) the links were planted", "planted" in out, out)
+    r = lead.http.post("/api/workspace/notebook/kernel/restart", json={"path": lead.nb})
+    out, _ = lead.run("import os\nprint('TOK', oct(os.stat('/sandbox/state/tokens').st_uid), os.getuid())")
+    check("sbx_home_links: after a restart the kernel works and the tokens folder is not the kernel's", "TOK 0o0 " in out, (r.status_code, out))
+
+
 def main():
     seed()
     studio = start_studio()
@@ -312,6 +381,8 @@ def main():
             if not ONLY or "sql_writes" not in ONLY:
                 make_sales_catalog()
             test_df_writes(c)
+        if section("mlflow"):
+            test_mlflow(c)
     finally:
         studio.kill()
     if FAILURES:

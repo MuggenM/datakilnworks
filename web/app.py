@@ -232,11 +232,14 @@ app.include_router(portal_admin_module.router)            # /api/portal/* : audi
 @app.middleware("http")
 async def _sandbox_isolation(request: Request, call_next):
     """
-    Kernels in the notebook sandbox may only call /api/sandbox/*. Without this, a credential-less request from a kernel
+    Kernels in the notebook sandbox may only call /api/sandbox/* and /api/2.0/mlflow/* (with the kernel API token: MLflow routes
+    only, web/kernel_api_token.py). Without this, a credential-less request from a kernel
     would be the local admin in the default single-user mode and could read unmasked data through any other route.
     """
-    if not request.url.path.startswith("/api/sandbox/") and sandbox_client.is_sandbox_peer(request.client.host if request.client else None):
-        return JSONResponse(status_code=403, content={"detail": "Notebook sandboxes may only use /api/sandbox/*."})
+    path = request.url.path
+    if not (path.startswith("/api/sandbox/") or path.startswith("/api/2.0/mlflow/")) \
+            and sandbox_client.is_sandbox_peer(request.client.host if request.client else None):
+        return JSONResponse(status_code=403, content={"detail": "Notebook sandboxes may only use /api/sandbox/* and the MLflow API."})
     return await call_next(request)
 
 
