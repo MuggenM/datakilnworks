@@ -5886,13 +5886,20 @@ class EmailConfigPayload(BaseModel):
     sender_password: Optional[str] = None
     sender_name: Optional[str] = None
     enabled: Optional[bool] = None
+    security: Optional[str] = None            # starttls | ssl | none (wins over use_tls)
+    smtp_login: Optional[bool] = None
+    smtp_username: Optional[str] = Field(default=None, max_length=320)
+    ca_cert_pem: Optional[str] = None
 
 
 @app.post("/api/email/config")
 async def update_email_config(payload: EmailConfigPayload, current_user: dict = Depends(require_role("admin"))):
     """Update email configuration (admin only). An empty or masked password keeps the stored one."""
     from web.email_reports import update_email_config
-    success = update_email_config(**payload.dict())
+    try:
+        success = update_email_config(**payload.dict())
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     return {"success": success, "message": "Email configuration updated"}
 
 @app.post("/api/email/test")

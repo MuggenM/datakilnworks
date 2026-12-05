@@ -40,8 +40,11 @@ def check(name, cond, detail=""):
 
 print("mail through Mailpit")
 requests.delete(f"{API}/messages", timeout=10)                       # an empty mailbox
-email_reports.update_email_config(smtp_server=SMTP_HOST, smtp_port=SMTP_PORT, use_tls=False, sender_email="studio@example.org",
-                                  sender_password="any-login-works-here", sender_name="DKW CI", enabled=True)
+email_reports.update_email_config(smtp_server=SMTP_HOST, smtp_port=SMTP_PORT, security="none", smtp_login=False,
+                                  sender_email="studio@example.org", sender_name="DKW CI", enabled=True)   # a login needs TLS
+check("a login over this unencrypted connection is refused",
+      "unencrypted" in (email_reports.config_problem({"smtp_server": SMTP_HOST, "sender_email": "s@example.org", "security": "none",
+                                                      "smtp_login": True, "sender_password": "pw"}) or ""))
 att = os.path.join(TMP, "report.csv")
 open(att, "w").write("id,amount\n1,10\n2,20\n")
 r = email_reports.send_email(["analyst@example.org"], "Weekly kiln report", "<p>Hello <b>analyst</b></p>", "Hello analyst", attachments=[att])

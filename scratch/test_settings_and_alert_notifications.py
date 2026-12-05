@@ -29,7 +29,7 @@ with auth.get_db_connection() as c: c.execute("UPDATE users SET must_change_pass
 ADMIN, ALICE, PAULA = (client(n) for n in ("admin", "alice", "paula"))
 
 print("e-mail settings")
-CFG = {"smtp_server": "mail.example.org", "smtp_port": 2525, "use_tls": False, "sender_email": "s@example.org", "sender_password": "pw'1", "sender_name": "Kiln", "enabled": True}
+CFG = {"smtp_server": "mail.example.org", "smtp_port": 2525, "security": "starttls", "smtp_login": True, "sender_email": "s@example.org", "sender_password": "pw'1", "sender_name": "Kiln", "enabled": True}
 r = ADMIN.post("/api/email/config", json=CFG)
 stored = email_reports.load_email_config()
 check("what the page sends is saved", r.status_code == 200 and all(stored.get(k) == v for k, v in CFG.items()), stored)
