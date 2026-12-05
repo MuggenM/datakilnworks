@@ -10,6 +10,8 @@ Sections:
               moves the kernel; no fallback when the sandbox is down; GOVERNANCE_NOTEBOOK_EXECUTION=sandbox keeps its old meaning
   sql_writes  SQL writes go through the SQL editor's checks (grants, tags, purge on DROP, history); no LLM from a notebook;
               every table a kernel reads is recorded for its owner (web/sandbox_reads.py)
+  df_writes   df.write.saveAsTable: append / overwrite / errors, the editor's permission rule, size cap, bad names, and the tags
+              of every table the user's notebooks read copied onto same-named columns
 """
 
 import datetime
@@ -26,6 +28,7 @@ os.environ["WAREHOUSE_DIR"], os.environ["NOTEBOOKS_DIR"] = WAREHOUSE, NOTEBOOKS
 os.environ["INIT_ADMIN_USERNAME"] = "admin"     # precomputed hash for "adminpassword123"
 os.environ["INIT_ADMIN_PASSWORD_HASH"] = "pbkdf2_sha256$100000$d08ef6c2826b1edc9dc90b321eea092d$e5fe10db63818165f3fef39c3d8bfb37a2ad54a29c96b4de42ca5605f964d73d"
 os.environ["INIT_ADMIN_DISPLAY_NAME"] = "System Administrator"
+os.environ["SANDBOX_WRITE_MAX_MB"] = "1"          # df_write_too_big
 for var in ("GOVERNANCE_REQUIRE_AUTH", "GOVERNANCE_NOTEBOOK_EXECUTION", "JWT_SECRET_KEY", "COMPUTE_TOKEN", "GOVERNANCE_ENFORCEMENT"):
     os.environ.pop(var, None)
 
@@ -247,6 +250,54 @@ def test_sql_writes(c):
           sandbox_reads.tables_for("lead_engineer"))
 
 
+def editor_count(table):
+    code, res = admin_sql(f"select count(*) as n from {table}")
+    rows = res.get("rows") or []
+    return list(rows[0].values())[0] if code == 200 and res.get("success") and rows else res
+
+
+def test_df_writes(c):
+    lead, bob = c["lead"], c["bob"]
+    code = ("df = spark.createDataFrame([(4, 'Dee')], ['id', 'name'])\n"
+            "df.write.mode('append').saveAsTable('hr.people')\n"
+            "df.write.mode('append').saveAsTable('hr.people')\nprint('written')")
+    out, _ = lead.run(code)
+    check("df_write_append: two appends give 2 rows", editor_count("hr.people") == 2, (out, editor_count("hr.people")))
+    out, _ = lead.run("spark.createDataFrame([(5, 'Eve')], ['id', 'name']).write.mode('overwrite').saveAsTable('hr.people')")
+    check("df_write_overwrite: overwrite leaves 1 row", editor_count("hr.people") == 1, (out, editor_count("hr.people")))
+    out, _ = lead.run("spark.createDataFrame([(6, 'F')], ['id', 'name']).write.saveAsTable('hr.people')")
+    check("df_write_error_if_exists: the default mode refuses an existing table", "exists" in out.lower() and editor_count("hr.people") == 1, out)
+
+    nb_a, nb_b = notebook("Users/lead_engineer/a.ipynb"), notebook("Users/lead_engineer/b.ipynb")
+    from web import sandbox_reads
+    sandbox_reads.clear("lead_engineer")
+    lead.run("print(spark.table('hr.employees').count())", nb=nb_a)
+    out, _ = lead.run("spark.createDataFrame([('x@y.z', 1)], ['email', 'n']).write.mode('overwrite').saveAsTable('hr.mail_list')", nb=nb_b)
+    col_tags = tags.effective_tags("warehouse", "hr", "mail_list", ["email", "n"])
+    check("df_tags_copied / two_notebooks_tags: email gets pii from a table read in another notebook", "pii" in col_tags.get("email", {}), (out, col_tags))
+    check("df_tags_copied: a column with another name gets no column tag", "pii" not in col_tags.get("n", {}), col_tags)
+    check("df_tags_copied: the cell says which tags were copied", "Tags copied" in out and "pii" in out, out)
+
+    cat_id = "sales"
+    out, _ = bob.run(f"spark.createDataFrame([(9,)], ['a']).write.mode('append').saveAsTable('{cat_id}.dbo.t')")
+    check("df_write_refused: READ-only catalog -> refused in the cell", "403" in out or "ermission" in out or "denied" in out.lower(), out)
+    check("df_write_refused: ...table unchanged", editor_count(f"{cat_id}.dbo.t") == 1, editor_count(f"{cat_id}.dbo.t"))
+    out, _ = bob.run("spark.createDataFrame([(9,)], ['a']).write.mode('overwrite').saveAsTable('nosuchcat.dbo.t')")
+    check("df_write_refused: an unknown catalog -> refused, nothing created",
+          ("not found" in out.lower() or "denied" in out.lower() or "403" in out or "404" in out) and not os.path.exists(os.path.join(WAREHOUSE, "catalogs", "nosuchcat")), out)
+
+    out, _ = lead.run("import pyarrow as pa\nbig = spark.createDataFrame(pa.table({'s': ['x' * 1000] * 3000}).to_pandas())\n"
+                      "big.write.mode('overwrite').saveAsTable('hr.big')")
+    check("df_write_too_big: over SANDBOX_WRITE_MAX_MB (1 in this test) -> 413 message", "413" in out or "too large" in out.lower(), out)
+    check("df_write_too_big: ...nothing written", not os.path.exists(os.path.join(WAREHOUSE, "hr", "big")))
+    for bad in ("hr.`../x`", 'hr."a\\"b"'):
+        out, _ = lead.run(f"spark.createDataFrame([(1,)], ['a']).write.mode('overwrite').saveAsTable('{bad}')")
+        check(f"df_write_bad_names: {bad} -> refused", "invalid" in out.lower() or "name" in out.lower() and "Error" in out, out)
+    r = httpx.post(BASE + "/api/sandbox/tables/write", params={"catalog": "warehouse", "schema": "hr", "table": "../x", "mode": "append"},
+                   content=b"", headers={"Authorization": "Bearer " + sandbox_client.mint_kernel_token("lead_engineer")}, timeout=60)
+    check("df_write_bad_names: the route itself answers 400 for ../x", r.status_code == 400, (r.status_code, r.text[:200]))
+
+
 def main():
     seed()
     studio = start_studio()
@@ -257,6 +308,10 @@ def main():
             test_routing(c)
         if section("sql_writes"):
             test_sql_writes(c)
+        if section("df_writes"):
+            if not ONLY or "sql_writes" not in ONLY:
+                make_sales_catalog()
+            test_df_writes(c)
     finally:
         studio.kill()
     if FAILURES:

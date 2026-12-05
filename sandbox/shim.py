@@ -17,6 +17,7 @@ import json
 import os
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 import duckdb
@@ -28,7 +29,7 @@ from IPython.display import display as ipy_display
 from sqlglot import exp
 from sqlframe.duckdb import DuckDBSession
 from sqlframe.duckdb.dataframe import DuckDBDataFrame
-from sqlframe.duckdb.readwriter import DuckDBDataFrameReader
+from sqlframe.duckdb.readwriter import DuckDBDataFrameReader, DuckDBDataFrameWriter
 
 GATEWAY = os.environ["DKW_GATEWAY_URL"].rstrip("/")
 TOKEN_FILE = os.environ["DKW_TOKEN_FILE"]
@@ -54,28 +55,37 @@ def _quote(part):
     return '"' + part.replace('"', '""') + '"'
 
 
-def _remote(sql):
-    """Runs `sql` in the studio as this kernel's user; returns an Arrow table (masked)."""
+def _token():
     try:
         with open(TOKEN_FILE) as f:
-            token = f.read().strip()
+            return f.read().strip()
     except OSError:
         raise RuntimeError("No sandbox token: run the cell again from the Studio.")
-    request = urllib.request.Request(
-        GATEWAY + "/api/sandbox/sql", data=json.dumps({"sql": sql, "max_rows": MAX_ROWS}).encode(),
-        headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
+
+
+def _call(method, path, data=None, content_type="application/json", timeout=600):
+    """One request to the studio's sandbox routes as this kernel's user: (body bytes, response headers). A refusal raises
+    PermissionError (401/403) or RuntimeError with the studio's own message, never an empty answer."""
+    request = urllib.request.Request(GATEWAY + path, data=data, method=method,
+                                     headers={"Authorization": "Bearer " + _token(), "Content-Type": content_type})
     try:
-        with urllib.request.urlopen(request, timeout=600) as response:
-            body, masked = response.read(), response.headers.get("X-Masked-Columns")
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return response.read(), response.headers
     except urllib.error.HTTPError as exc:
         try:
             detail = json.loads(exc.read()).get("detail", "")
         except Exception:
             detail = ""
         detail = detail if isinstance(detail, str) and detail else f"HTTP {exc.code}"
-        raise (PermissionError if exc.code in (401, 403) else RuntimeError)(detail) from None
+        raise (PermissionError if exc.code in (401, 403) else RuntimeError)(f"{detail} (HTTP {exc.code})") from None
     except urllib.error.URLError as exc:
         raise RuntimeError(f"Cannot reach the Studio: {exc.reason}") from None
+
+
+def _remote(sql):
+    """Runs `sql` in the studio as this kernel's user; returns an Arrow table (masked)."""
+    body, headers = _call("POST", "/api/sandbox/sql", json.dumps({"sql": sql, "max_rows": MAX_ROWS}).encode())
+    masked = headers.get("X-Masked-Columns")
     if masked and masked not in _notified:
         _notified.add(masked)
         try:
@@ -278,6 +288,72 @@ def _register_dataframes(query):
         if isinstance(value, DuckDBDataFrame) and re.search(r"\b" + re.escape(name) + r"\b", query):
             _local.register(name, value.toArrow())
 
+
+_WRITE_MODES = {None: "error_if_exists", "error": "error_if_exists", "errorifexists": "error_if_exists",
+                "error_if_exists": "error_if_exists", "default": "error_if_exists", "append": "append", "overwrite": "overwrite",
+                "ignore": "ignore"}
+
+
+def _table_parts(name):
+    """(catalog, schema, table) as written; the studio validates the names. A table without a schema is refused here."""
+    try:
+        tbl = sqlglot.parse_one(f"SELECT * FROM {name}", dialect="duckdb").find(exp.Table)
+        parts = (tbl.catalog, tbl.db, tbl.name) if tbl is not None else None
+    except Exception:
+        parts = None
+    if parts is None:
+        bits = [b.strip('`"') for b in str(name).split(".")]
+        parts = tuple([""] * (3 - len(bits)) + bits) if len(bits) <= 3 else ("", "", str(name))
+    if not parts[1]:
+        raise ValueError(f"Name the schema: saveAsTable('schema.table') or 'catalog.schema.table' (got {name!r}).")
+    return parts
+
+
+def _save_as_table(df, name, mode):
+    """Sends the DataFrame's rows to the studio, which writes catalog.schema.table as this kernel's user
+    (web/sandbox_writes.py: the SQL editor's permission rule, tags of the tables this user read copied, a history row)."""
+    key = str(mode).lower() if mode is not None else None
+    if key not in _WRITE_MODES:
+        raise ValueError(f"Unknown save mode {mode!r}: use append, overwrite, error / errorifexists or ignore.")
+    want = _WRITE_MODES[key]
+    cat, db, table = _table_parts(name)
+    sink = pa.BufferOutputStream()
+    data = df.toArrow()
+    with pa.ipc.new_stream(sink, data.schema) as writer:
+        writer.write_table(data)
+    query = urllib.parse.urlencode({"catalog": cat or "warehouse", "schema": db, "table": table,
+                                    "mode": "error_if_exists" if want == "ignore" else want})
+    try:
+        body, _ = _call("POST", "/api/sandbox/tables/write?" + query, sink.getvalue().to_pybytes(), "application/vnd.apache.arrow.stream")
+    except RuntimeError as exc:
+        if want == "ignore" and "already exists" in str(exc):
+            return None
+        raise
+    result = json.loads(body)
+    ref_key = ".".join(p.lower() for p in (cat, db, table) if p)
+    for k in list(_loaded):
+        if k == ref_key or k.endswith("." + ref_key) or ref_key.endswith("." + k):
+            _loaded[k] = 0.0                    # a pulled copy is stale now
+    copied = result.get("tags_copied") or []
+    if copied:
+        print("🏷️ Tags copied: " + ", ".join(f"{t['tag']}={t['value']}" + (f" on {t['column']}" if t.get("column") else " on the table")
+                                             for t in copied))
+    print(f"Wrote {result.get('rows', 0)} rows to {result.get('table')}.")
+    return None
+
+
+def _writer_save_as_table(self, name, format=None, mode=None):
+    _save_as_table(self._df, name, mode if mode is not None else self._mode)
+    return self
+
+
+def _writer_insert_into(self, tableName, overwrite=None):
+    _save_as_table(self._df, tableName, "overwrite" if overwrite else "append")
+    return self
+
+
+DuckDBDataFrameWriter.saveAsTable = _writer_save_as_table
+DuckDBDataFrameWriter.insertInto = _writer_insert_into
 
 _orig_create_temp_view = DuckDBDataFrame.createOrReplaceTempView
 

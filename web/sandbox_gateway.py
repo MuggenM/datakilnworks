@@ -142,3 +142,44 @@ async def sandbox_sql(payload: SandboxSql, request: Request):
     header = json.dumps([f"{m['table']}.{m['column']}:{m['mask']}" for m in masked], ensure_ascii=True)[:4000]
     return Response(content=sink.getvalue(), media_type="application/vnd.apache.arrow.stream",
                     headers={"X-Masked-Columns": header})
+
+
+@router.post("/tables/write")
+async def sandbox_table_write(request: Request, catalog: str = "warehouse", schema: str = "", table: str = "", mode: str = "error_if_exists"):
+    """A DataFrame from a sandboxed kernel (Arrow IPC stream body) written to catalog.schema.table as the kernel's user
+    (web/sandbox_writes.py). 413 over SANDBOX_WRITE_MAX_MB, checked from Content-Length first and again while reading."""
+    from web import sandbox_writes
+    user = _user_from_request(request)
+    limit = sandbox_writes.max_bytes()
+    try:
+        declared = int(request.headers.get("content-length") or 0)
+    except ValueError:
+        declared = 0
+    too_big = HTTPException(status_code=413, detail=f"The DataFrame is too large to write from a notebook (over {limit // (1024 * 1024)} MB): "
+                                                    "write it in parts with mode('append'), or with SQL.")
+    # An oversized body is read to its end and dropped before the 413: answering while the kernel is still sending resets the
+    # connection, and the cell would show "Connection reset" instead of the reason. Nothing above the limit is kept.
+    chunks, size = [], 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size <= limit and declared <= limit:
+            chunks.append(chunk)
+        else:
+            chunks = []
+    if size > limit or declared > limit:
+        raise too_big
+    for value, what in ((schema, "schema"), (table, "table")):
+        if not value:
+            raise HTTPException(status_code=400, detail=f"Invalid {what} name: it is empty.")
+    sandbox_writes._clean(catalog or "warehouse", "catalog"), sandbox_writes._clean(schema, "schema"), sandbox_writes._clean(table, "table")
+    try:
+        data = pa.ipc.open_stream(b"".join(chunks)).read_all()
+    except Exception:
+        raise HTTPException(status_code=400, detail="The body is not an Arrow IPC stream.")
+    result = await asyncio.to_thread(sandbox_writes.write_dataframe, user, catalog, schema, table, mode, data)
+    try:
+        from web import app as app_module
+        app_module.get_duckrun_conn().refresh()           # on the event loop, never from a worker thread: the editor sees it at once
+    except Exception:
+        pass
+    return result

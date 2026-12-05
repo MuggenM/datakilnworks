@@ -261,7 +261,7 @@ _PUBLIC_API = {
     ("GET", "/api/auth/me"), ("POST", "/api/auth/logout"),
     ("POST", "/api/csp-report"), ("GET", "/api/brand/css"),
     ("GET", "/api/docs"), ("GET", "/api/docs/oauth2-redirect"), ("GET", "/api/redoc"),
-    ("POST", "/api/sandbox/sql"),
+    ("POST", "/api/sandbox/sql"), ("POST", "/api/sandbox/tables/write"),
 }
 _PUBLIC_API_PATTERNS = (
     (("GET",), re.compile(r"/api/brand/assets/[^/]+")),
