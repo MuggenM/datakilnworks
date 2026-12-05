@@ -471,6 +471,7 @@ def test_jobs(c):
     admin, lead = c["admin"], c["lead"]
     out, _ = lead.run(PROCS)          # lead's interactive kernels before the jobs (this one included)
     base = int(out.split("KERNELS")[1].split()[0]) if "KERNELS" in out else -1
+    c["_baseline_kernels"] = sandbox_client.call("GET", "/health").get("kernels", 0)   # the worker's count, lead's kernel included
     rel = job_notebook("lead_engineer", "job_ok", ["import os\nprint('WH', os.path.isdir('/workspace/warehouse/hr'))",
                                                    "print('X', x)"])
     res = run_job(lead, "sbx_job_ok", rel)
@@ -546,7 +547,6 @@ def main():
         if section("files"):
             test_files(c)
         if section("jobs"):
-            c["_baseline_kernels"] = sandbox_client.call("GET", "/health").get("kernels", 0)
             test_jobs(c)
     finally:
         studio.kill()
