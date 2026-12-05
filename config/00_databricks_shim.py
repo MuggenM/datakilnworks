@@ -9,6 +9,9 @@ import inspect
 import duckdb
 import duckrun
 from sqlframe.duckdb import DuckDBSession
+from sqlframe.duckdb.readwriter import DuckDBDataFrameReader
+from sqlframe.duckdb.catalog import DuckDBCatalog
+from sqlglot import exp
 from sqlframe.duckdb.dataframe import DuckDBDataFrame
 from IPython import get_ipython
 from IPython.core.magic import register_line_cell_magic
@@ -21,8 +24,8 @@ os.makedirs(WAREHOUSE_DIR, exist_ok=True)
 # 1. Initialize duckrun connection mapped to the local Delta Lake warehouse
 duckrun_conn = duckrun.connect(WAREHOUSE_DIR, read_only=False)
 
-# 2. Attach SQLFrame session to use the shared underlying DuckDB instance (duckrun_conn.con)
-spark = DuckDBSession(conn=duckrun_conn.con)
+# 2. The SQLFrame session `spark` shares the underlying DuckDB instance (duckrun_conn.con); it is created in section 5
+#    (_LocalSession), whose reader maps /Volumes paths.
 
 # 3. Helper to auto-register SQLFrame DataFrames referenced in SQL queries
 def _auto_register_df_from_query(query: str):
@@ -131,11 +134,22 @@ class DBUtilsFS:
             raise ValueError(f"'..' is not allowed in a volume path: {path}")
         return os.path.join(WAREHOUSE_DIR, "volumes", *bits)
 
+    @staticmethod
+    def _file_path(path: str):
+        """`file:/x`, `file:///x` = this kernel's own file /x."""
+        p = path.strip()
+        if not p.startswith("file:"):
+            return None
+        return "/" + p[len("file:"):].lstrip("/")
+
     @classmethod
     def _resolve_path(cls, path: str) -> str:
         vol = cls._volume_path(path)
         if vol is not None:
             return vol
+        own = cls._file_path(path)
+        if own is not None:
+            return own
         clean = path.replace("dbfs:/", "").lstrip("/")
         direct = os.path.join(WAREHOUSE_DIR, clean)
         # Check direct path first
@@ -150,6 +164,8 @@ class DBUtilsFS:
     @staticmethod
     def _shown_path(full_path: str) -> str:
         rel = os.path.relpath(full_path, WAREHOUSE_DIR)
+        if rel == ".." or rel.startswith(".." + os.sep):
+            return "file:" + full_path
         if rel.startswith("volumes" + os.sep):
             return "/Volumes/" + rel[len("volumes") + 1:].replace(os.sep, "/")
         return f"dbfs:/{rel}"
@@ -185,16 +201,105 @@ class DBUtilsFS:
         return False
 
     @classmethod
-    def mkdirs(cls, path: str):
+    def _target_path(cls, path: str) -> str:
+        """Where a NEW file or folder goes (no dbo/ fallback: that is for finding existing tables)."""
         vol = cls._volume_path(path)
-        target = vol if vol is not None else os.path.join(WAREHOUSE_DIR, path.replace("dbfs:/", "").lstrip("/"))
-        os.makedirs(target, exist_ok=True)
+        if vol is not None:
+            return vol
+        own = cls._file_path(path)
+        if own is not None:
+            return own
+        return os.path.join(WAREHOUSE_DIR, path.replace("dbfs:/", "").lstrip("/"))
+
+    @classmethod
+    def mkdirs(cls, path: str):
+        os.makedirs(cls._target_path(path), exist_ok=True)
+        return True
+
+    @classmethod
+    def put(cls, file: str, contents, overwrite: bool = False) -> bool:
+        """Writes text (UTF-8) or bytes; an existing file is replaced only with overwrite=True (as Databricks)."""
+        target = cls._target_path(file)
+        if os.path.lexists(target) and not overwrite:
+            raise FileExistsError(f"{file} already exists: use dbutils.fs.put(path, contents, overwrite=True)")
+        if os.path.isdir(target):
+            raise IsADirectoryError(f"{file} is a folder")
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with open(target, "wb") as f:
+            f.write(contents.encode("utf-8") if isinstance(contents, str) else bytes(contents))
+        return True
+
+    @classmethod
+    def cp(cls, from_: str, to: str, recurse: bool = False) -> bool:
+        """Copies a file to the path `to`; a folder needs recurse=True."""
+        src, dst = cls._resolve_path(from_), cls._target_path(to)
+        if os.path.isdir(src):
+            if not recurse:
+                raise IsADirectoryError(f"{from_} is a folder: use dbutils.fs.cp(from_, to, recurse=True)")
+            shutil.copytree(src, dst, dirs_exist_ok=True)
+            return True
+        if not os.path.exists(src):
+            raise FileNotFoundError(f"No such file: {from_}")
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.copy2(src, dst)
+        return True
+
+    @classmethod
+    def mv(cls, from_: str, to: str, recurse: bool = False) -> bool:
+        """Moves a file to the path `to`; a folder needs recurse=True."""
+        src, dst = cls._resolve_path(from_), cls._target_path(to)
+        if os.path.isdir(src) and not recurse:
+            raise IsADirectoryError(f"{from_} is a folder: use dbutils.fs.mv(from_, to, recurse=True)")
+        if not os.path.lexists(src):
+            raise FileNotFoundError(f"No such file: {from_}")
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.move(src, dst)
+        return True
 
     @classmethod
     def head(cls, path: str, max_bytes: int = 65536):
         resolved = cls._resolve_path(path)
         with open(resolved, "rb") as f:
             return f.read(max_bytes).decode("utf-8", errors="replace")
+
+def _spark_path(path):
+    """spark.read path: `/Volumes/...` (and `dbfs:/Volumes/...`) = the volume's folder; anything else unchanged."""
+    if path is None:
+        return None
+    if isinstance(path, (list, tuple)):
+        return [_spark_path(p) for p in path]
+    vol = DBUtilsFS._volume_path(str(path))
+    return vol if vol is not None else path
+
+
+class _VolumesReader(DuckDBDataFrameReader):
+    def load(self, path=None, format=None, schema=None, **options):
+        return super().load(_spark_path(path), format=format, schema=schema, **options)
+
+    def csv(self, path, *args, **kwargs):
+        return super().csv(_spark_path(path), *args, **kwargs)
+
+    def json(self, path, *args, **kwargs):
+        return super().json(_spark_path(path), *args, **kwargs)
+
+    def parquet(self, *paths, **options):
+        return super().parquet(*[_spark_path(p) for p in paths], **options)
+
+
+class _LocalCatalog(DuckDBCatalog):
+    # SQLFrame finds a DataFrame's columns through a temporary view, filtered by the CURRENT schema. duckrun's connection sits
+    # in `dbo`, DuckDB keeps temporary views in `temp.main`: without this every schema was empty and spark.read looped
+    # (it re-reads until it knows the columns) until RecursionError.
+    TEMP_SCHEMA_FILTER = exp.column("table_schema").eq("main")
+
+
+class _LocalSession(DuckDBSession):
+    _reader = _VolumesReader
+    _catalog = _LocalCatalog
+
+
+spark = _LocalSession(conn=duckrun_conn.con)   # the notebook's Spark session (see section 2)
+
 
 class DBUtilsNotebook:
     @staticmethod
