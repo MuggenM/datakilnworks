@@ -6,8 +6,10 @@ ENV PYTHONUNBUFFERED=1 \
 WORKDIR /workspace
 
 # Install system dependencies. `upgrade` pulls the security fixes Debian published since the base image was built (CI scans the
-# image with Trivy, see .github/workflows/supply-chain.yml).
-RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
+# image with Trivy, see .github/workflows/supply-chain.yml). A cached build keeps the packages of the day the layer was made: change
+# OS_PACKAGES_AS_OF when Trivy reports an OS-package fix, so every build (CI on push, a server's own cache) fetches it again.
+ARG OS_PACKAGES_AS_OF=2026-12-05
+RUN echo "OS packages as of ${OS_PACKAGES_AS_OF}" && apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
     build-essential \
     curl \
     git \

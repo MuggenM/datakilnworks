@@ -26,6 +26,7 @@ reason it does not need to. `file.py::*` covers every function in a file.
 | portal_build.py::audience_state_hash | sqlite | Reads the audience group's grants (auth.db) and principal attributes (governance.db) to detect stale copies; no user SQL |
 | portal_release.py::_transition | sqlite | One conditional UPDATE of a release's state in portal.db (four-eyes: the first decision wins); no user SQL |
 | portal_store.py::* | sqlite | Supplier-portal store (portal.db: audiences, dataset definitions, builds, the append-only audit trail); runs no user SQL, the copies are built in web/portal_build.py |
+| sandbox_reads.py::* | sqlite | Which warehouse tables each user's sandboxed notebooks read (sandbox_reads.db), for copying tags on DataFrame writes; runs no user SQL |
 | permissions.py::* | sqlite | Catalog ACL store (auth.db, SQLite); the SQL fence itself only parses text with sqlglot and executes nothing |
 | app.py::search_principals_endpoint | sqlite | Looks up users in the SQLite account store for the share dialog |
 | autoloader_s3.py::configure_duckdb | system | Only installs httpfs and an S3 secret on the ingestion's private in-memory connection; runs no data query |

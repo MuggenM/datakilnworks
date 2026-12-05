@@ -120,7 +120,8 @@ def _database_steps() -> List[tuple]:
             ("job runs", "web.workflow:init_runs_db"), ("MFA policy", "web.mfa_policy:init_policy_db"), ("IP allowlist", "web.ip_allowlist:init_db"),
             ("connections", "web.connections:_db"), ("streams", "web.streaming:_db"), ("groups", "web.groups:_conn"), ("SCIM", "web.scim:_conn"),
             ("Auto-Loader", "web.autoloader:init_autoloader_db"), ("FIDO metadata cache", "web.fido_mds:init_db"), ("embedded apps", "web.apps:_conn"),
-            ("supplier portal", "web.portal_store:init_portal_db"), ("supplier portal catalog", "web.portal_store:ensure_portal_catalog")]
+            ("supplier portal", "web.portal_store:init_portal_db"), ("supplier portal catalog", "web.portal_store:ensure_portal_catalog"),
+            ("sandbox reads", "web.sandbox_reads:init_sandbox_reads_db")]
 
 
 def _resolve(path: str) -> Callable[[], Any]:

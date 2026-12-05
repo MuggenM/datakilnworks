@@ -30,6 +30,9 @@ os.environ["INIT_ADMIN_DISPLAY_NAME"] = "System Administrator"
 os.environ["NOTEBOOKS_DIR"] = TMP_NOTEBOOKS
 for var in ("GOVERNANCE_REQUIRE_AUTH", "GOVERNANCE_NOTEBOOK_EXECUTION", "JWT_SECRET_KEY", "COMPUTE_TOKEN", "GOVERNANCE_ENFORCEMENT"):
     os.environ.pop(var, None)
+# This test is about LOCAL kernels (no sandbox container here). The default mode admin_local sends every non-admin to the
+# notebook sandbox (covered by scratch/test_sandbox_doors.py); "exempt" keeps policy-free users local.
+os.environ["GOVERNANCE_NOTEBOOK_EXECUTION"] = "exempt"
 
 BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if BASE_DIR not in sys.path:
@@ -134,7 +137,7 @@ def main():
         check("kernel status is per user", client.get("/api/workspace/notebook/kernel/status", params={"path": SHARED_NB}, cookies=bob).json()["is_alive"] is False)
 
         print("\n4. Masked users: read and edit, but no execution")
-        # Forced to "exempt" for this section: the default "sandbox" mode would route a masked user to a real
+        # "exempt" (set at the top) for this section: the "sandbox" / "admin_local" modes would route a masked user to a real
         # notebook-sandbox container if one happens to be reachable on the network (as it is here, since this
         # container sits on the same compose network as the actual notebook-sandbox service) -- that positive
         # path is covered in depth by scratch/test_notebook_sandbox.py. This section tests the denial path.
@@ -153,9 +156,9 @@ def main():
         os.environ["GOVERNANCE_NOTEBOOK_EXECUTION"] = "all"
         try:
             check("GOVERNANCE_NOTEBOOK_EXECUTION=all lets a masked user run", hit(client, "run", BOB_NB, bob).status_code == 200)
-            check("...and the access endpoint agrees", client.get("/api/notebooks/access", cookies=bob).json() == {"execution_allowed": True, "mode": "all", "sandboxed": False})
+            check("...and the access endpoint agrees", client.get("/api/notebooks/access", cookies=bob).json() == {"execution_allowed": True, "mode": "all", "sandboxed": False, "route": "local"})
         finally:
-            os.environ.pop("GOVERNANCE_NOTEBOOK_EXECUTION")
+            os.environ["GOVERNANCE_NOTEBOOK_EXECUTION"] = "exempt"
 
         print("\n5. No Jupyter server, token or URL anywhere")
         page = client.get("/").text

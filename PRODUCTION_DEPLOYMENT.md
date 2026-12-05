@@ -12,9 +12,12 @@ Traefik proxy in [`deploy/traefik/README.md`](deploy/traefik/README.md), and eve
 - **Put the metadata on a disk with reliable file locking.** SQLite does not work safely on most network file systems (NFS, SMB) or on an
   object store mounted as a folder. Tables themselves can also be in S3-compatible storage, through a mount.
 - **Administrators and power users are trusted with the data platform.** dbt runs as the system, so whoever may change dbt models can read
-  every table dbt can. Notebook kernels that are not sandboxed run as their own Linux user without access to keys or settings, but they
-  can read and change the table files of every catalog, also ones the user has no access to; only masking and row policies send a user
-  to the sandbox. Give studio accounts only to people you trust with that.
+  every table dbt can. Only admins' notebook kernels run in the studio container (as their own Linux user, without access to keys or settings);
+  they can read and change the table files of every catalog. Everyone else's notebooks, scheduled notebook jobs included, run in the
+  notebook sandbox and reach tables, MLflow and `/Volumes` files only through the studio with their own rights
+  (`GOVERNANCE_NOTEBOOK_EXECUTION=admin_local`, the default). When the `notebook-sandbox` service is not running, non-admins cannot run
+  notebook code at all; the Helm chart has no sandbox, so there only admins run notebooks unless you set the variable to `exempt`
+  (which gives every user without a masking policy a kernel that can read every catalog's files).
 - What CI tests: the image, the Compose services' tests and the Helm chart on a single-node kind cluster (install, sign-in, a query, a pod
   restart, an upgrade, an uninstall). Larger clusters, other storage classes and Let's Encrypt are not tested. Measure with your own data
   before you choose sizes.

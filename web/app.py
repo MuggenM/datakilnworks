@@ -215,6 +215,8 @@ from web import http_security
 from web.governance import routes as governance_routes
 app.include_router(governance_routes.router)
 app.include_router(sandbox_gateway.router)
+from web import sandbox_files as sandbox_files_module
+app.include_router(sandbox_files_module.router)           # /api/sandbox/files/* : volume files for sandboxed notebooks (web/sandbox_files.py)
 from web import s3_events as s3_events_module
 from web import delta_sharing as delta_sharing_module
 app.include_router(delta_sharing_module.router)             # /delta-sharing/* : the Delta Sharing protocol for outside recipients (web/delta_sharing.py)
@@ -232,11 +234,14 @@ app.include_router(portal_admin_module.router)            # /api/portal/* : audi
 @app.middleware("http")
 async def _sandbox_isolation(request: Request, call_next):
     """
-    Kernels in the notebook sandbox may only call /api/sandbox/*. Without this, a credential-less request from a kernel
+    Kernels in the notebook sandbox may only call /api/sandbox/* and /api/2.0/mlflow/* (with the kernel API token: MLflow routes
+    only, web/kernel_api_token.py). Without this, a credential-less request from a kernel
     would be the local admin in the default single-user mode and could read unmasked data through any other route.
     """
-    if not request.url.path.startswith("/api/sandbox/") and sandbox_client.is_sandbox_peer(request.client.host if request.client else None):
-        return JSONResponse(status_code=403, content={"detail": "Notebook sandboxes may only use /api/sandbox/*."})
+    path = request.url.path
+    if not (path.startswith("/api/sandbox/") or path.startswith("/api/2.0/mlflow/")) \
+            and sandbox_client.is_sandbox_peer(request.client.host if request.client else None):
+        return JSONResponse(status_code=403, content={"detail": "Notebook sandboxes may only use /api/sandbox/* and the MLflow API."})
     return await call_next(request)
 
 
@@ -261,11 +266,12 @@ _PUBLIC_API = {
     ("GET", "/api/auth/me"), ("POST", "/api/auth/logout"),
     ("POST", "/api/csp-report"), ("GET", "/api/brand/css"),
     ("GET", "/api/docs"), ("GET", "/api/docs/oauth2-redirect"), ("GET", "/api/redoc"),
-    ("POST", "/api/sandbox/sql"),
+    ("POST", "/api/sandbox/sql"), ("POST", "/api/sandbox/tables/write"),          # these carry their own token (sandbox_gateway)
 }
 _PUBLIC_API_PATTERNS = (
     (("GET",), re.compile(r"/api/brand/assets/[^/]+")),
     (("POST",), re.compile(r"/api/apps/[^/]+/query")),
+    (("GET", "PUT", "DELETE"), re.compile(r"/api/sandbox/files/(list|read|write|delete)")),   # sandbox token (web/sandbox_files.py)
 )
 
 
@@ -3052,6 +3058,9 @@ def _purge_tables_dropped_by(sql: str, default_catalog: str, user: Dict[str, Any
                 cat, schema = schema.lower(), ""
             cat, schema = cat or default_catalog, schema or "dbo"
             _check_table_names(schema, t.name)
+            from web.permissions import is_reserved_schema
+            if is_reserved_schema(cat, schema):            # never a table: never purge a catalog root, volumes or artifacts
+                continue
             root = WAREHOUSE_DIR if cat == "warehouse" else (get_catalog(cat) or {}).get("path")
             if not root or not can_user_access_catalog(user, cat, action="WRITE"):
                 continue
@@ -3467,6 +3476,16 @@ async def execute_sql(payload: QueryRequest, request: Request):
         return {"success": False, "error": "Empty query"}
 
     current_user = await resolve_principal(request)
+    return await run_sql_as(payload, current_user)
+
+
+async def run_sql_as(payload: QueryRequest, current_user: Dict[str, Any], client: str = "SQL_EDITOR") -> Dict[str, Any]:
+    """The SQL editor's whole execution path (permissions, governance, DDL through duckrun, purge on DROP, tag propagation,
+    lineage, history) for `current_user`. `client` labels history, audit and lineage: SQL_EDITOR, or NOTEBOOK_SANDBOX for a
+    sandboxed notebook's write (web/sandbox_gateway.py). Only the SQL editor may call an LLM through ai_query."""
+    query = payload.query.strip()
+    if not query:
+        return {"success": False, "error": "Empty query"}
 
     from web import ai_sql, ai_llm
     if ai_sql.mentions_reserved(query):          # the target of the ai_query rewrite below, never a user's own call
@@ -3509,10 +3528,10 @@ async def execute_sql(payload: QueryRequest, request: Request):
     # Column masking / statement gating. `query` stays the user's text (history, lineage); `run_sql` is what executes,
     # and it is what every dispatch path below (worker, Ray, local) receives.
     fallback_note = "Studio (local DuckDB)"        # executed_by label when no worker/Ray pool ran the query
-    gov = await asyncio.to_thread(gov_gateway.govern_sql, query, current_user, catalog=payload.catalog, client="sql_editor")
+    gov = await asyncio.to_thread(gov_gateway.govern_sql, query, current_user, catalog=payload.catalog, client=client.lower())
     if gov.blocked:
         qid = log_query(query_text=query, duration_ms=0, rows_produced=0, status="FAILED", error_message=gov.blocked,
-                        client="SQL_EDITOR", warehouse_id=wh["id"] if wh else "wh_starter", catalog=payload.catalog or "warehouse",
+                        client=client, warehouse_id=wh["id"] if wh else "wh_starter", catalog=payload.catalog or "warehouse",
                         user=current_user.get("username", "admin"))
         return {"success": False, "query_id": qid, "error": gov.blocked, "governance_blocked": True, "elapsed_ms": 0,
                 "warehouse_id": wh["id"] if wh else "wh_starter"}
@@ -3527,7 +3546,9 @@ async def execute_sql(payload: QueryRequest, request: Request):
     # with the masked SQL's calls rewritten to ai_query_llm('<token>', ...): the token names this statement's budget.
     llm_budget, llm_token = None, None
     if await asyncio.to_thread(ai_sql.detect_llm_use, run_sql) or await asyncio.to_thread(ai_sql.detect_llm_use, query):
-        if current_user.get("role") not in ("admin", "power_user"):
+        if client != "SQL_EDITOR":
+            refusal = "ai_query with an LLM is only available in the SQL editor"
+        elif current_user.get("role") not in ("admin", "power_user"):
             refusal = "ai_query with an LLM is for administrators and power users"
         else:
             refusal = await asyncio.to_thread(ai_sql.llm_problem, run_sql)
@@ -3535,7 +3556,7 @@ async def execute_sql(payload: QueryRequest, request: Request):
                 refusal = "ai_query with an LLM cannot run in a statement that creates or changes a table: query the answers first"
         if refusal:
             qid = log_query(query_text=query, duration_ms=0, rows_produced=0, status="FAILED", error_message=refusal,
-                            client="SQL_EDITOR", warehouse_id=wh["id"] if wh else "wh_starter", catalog=payload.catalog or "warehouse",
+                            client=client, warehouse_id=wh["id"] if wh else "wh_starter", catalog=payload.catalog or "warehouse",
                             user=current_user.get("username", "admin"))
             return {"success": False, "query_id": qid, "error": refusal, "elapsed_ms": 0, "warehouse_id": wh["id"] if wh else "wh_starter"}
         llm_token = secrets.token_hex(16)
@@ -3709,7 +3730,7 @@ async def execute_sql(payload: QueryRequest, request: Request):
 
         try:
             from web.lineage import record_query_lineage
-            record_query_lineage(query, client="SQL_EDITOR", user=current_user.get("username"), catalog=payload.catalog)
+            record_query_lineage(query, client=client, user=current_user.get("username"), catalog=payload.catalog)
         except Exception:
             pass
 
@@ -3722,7 +3743,7 @@ async def execute_sql(payload: QueryRequest, request: Request):
                     rows_produced=0,
                     status="CANCELLED",
                     error_message=res_data.get("error", "Query execution was cancelled by user."),
-                    client="SQL_EDITOR",
+                    client=client,
                     warehouse_id=wh["id"] if wh else "wh_starter",
                     catalog=payload.catalog or "warehouse",
                     user=current_user.get("username", "admin"),
@@ -3738,7 +3759,7 @@ async def execute_sql(payload: QueryRequest, request: Request):
                     duration_ms=elapsed_ms,
                     rows_produced=res_data.get("row_count", 0),
                     status="SUCCESS",
-                    client="SQL_EDITOR",
+                    client=client,
                     is_mutation=res_data.get("is_mutation", False),
                     warehouse_id=wh["id"] if wh else "wh_starter",
                     catalog=payload.catalog or "warehouse",
@@ -3759,7 +3780,7 @@ async def execute_sql(payload: QueryRequest, request: Request):
                     rows_produced=0,
                     status="FAILED",
                     error_message=res_data.get("error", "Worker execution error"),
-                    client="SQL_EDITOR",
+                    client=client,
                     warehouse_id=wh["id"] if wh else "wh_starter",
                     catalog=payload.catalog or "warehouse",
                     user=current_user.get("username", "admin"),
@@ -3775,7 +3796,7 @@ async def execute_sql(payload: QueryRequest, request: Request):
                 duration_ms=elapsed_ms,
                 rows_produced=res_data["row_count"],
                 status="SUCCESS",
-                client="SQL_EDITOR",
+                client=client,
                 is_mutation=False,
                 warehouse_id=wh["id"] if wh else "wh_starter",
                 catalog=payload.catalog or "warehouse",
@@ -3810,7 +3831,7 @@ async def execute_sql(payload: QueryRequest, request: Request):
                 duration_ms=elapsed_ms,
                 rows_produced=0,
                 status="SUCCESS",
-                client="SQL_EDITOR",
+                client=client,
                 is_mutation=True,
                 warehouse_id=wh["id"] if wh else "wh_starter",
                 catalog=payload.catalog or "warehouse",
@@ -3847,7 +3868,7 @@ async def execute_sql(payload: QueryRequest, request: Request):
                 rows_produced=0,
                 status="CANCELLED",
                 error_message="Query execution was cancelled by user.",
-                client="SQL_EDITOR",
+                client=client,
                 warehouse_id=wh["id"] if 'wh' in locals() and wh else "wh_starter",
                 catalog=payload.catalog or "warehouse",
                 user=current_user.get("username", "admin"),
@@ -3871,7 +3892,7 @@ async def execute_sql(payload: QueryRequest, request: Request):
                 rows_produced=0,
                 status="FAILED",
                 error_message=str(e),
-                client="SQL_EDITOR",
+                client=client,
                 warehouse_id=wh["id"] if 'wh' in locals() and wh else "wh_starter",
                 catalog=payload.catalog or "warehouse",
                 user=current_user.get("username", "admin"),
@@ -7831,20 +7852,24 @@ async def _notebook_user(request: Request, path: str, *, write: bool = False, ex
     Every notebook endpoint: authenticated, restricted to the caller's own Users/<name> folder and Shared (admins see all),
     and code execution limited to principals that masking policies do not apply to (see web/notebook_access.py).
     """
-    from web.notebook_access import execution_allowed, execution_denied_message
+    from web.notebook_access import execution_denied_message, execution_route
     from web.workspace import can_access_workspace_path
     user = await resolve_principal(request)
     if not can_access_workspace_path(path, user, write=write or execute):
         raise HTTPException(status_code=403, detail="Access denied: you cannot access this notebook.")
-    if execute and not execution_allowed(user):
-        raise HTTPException(status_code=403, detail=execution_denied_message())
+    if execute:
+        # Decided ONCE per request, in a worker thread (the sandbox health probe is network I/O), and used for the kernel too:
+        # deciding again later could turn a sandbox that stopped answering into a local kernel with every catalog's files.
+        request.state.notebook_route = await asyncio.to_thread(execution_route, user)
+        if request.state.notebook_route is None:
+            raise HTTPException(status_code=403, detail=execution_denied_message(user))
     return user
 
 
-def _notebook_sandboxed(user: Dict[str, Any]) -> bool:
-    """True when this user's kernels must live in the notebook sandbox (a masking policy applies to them)."""
-    from web.notebook_access import SANDBOX, execution_route
-    return execution_route(user) == SANDBOX
+def _notebook_sandboxed(request: Request) -> bool:
+    """True when this request's kernel lives in the notebook sandbox: the route `_notebook_user(..., execute=True)` decided."""
+    from web.notebook_access import SANDBOX
+    return getattr(request.state, "notebook_route", None) == SANDBOX
 
 
 class NotebookCellRunPayload(BaseModel):
@@ -7858,7 +7883,7 @@ async def run_notebook_cell_endpoint(payload: NotebookCellRunPayload, request: R
     user = await _notebook_user(request, payload.path, execute=True)
     try:
         return await asyncio.to_thread(execute_single_cell, payload.path, payload.cell_index, payload.source,
-                                       user.get("username", "anonymous"), _notebook_sandboxed(user))
+                                       user.get("username", "anonymous"), _notebook_sandboxed(request))
     except Exception as e:
         logger.error(f"Error executing notebook cell: {e}")
         raise HTTPException(status_code=400, detail=str(e))
@@ -7871,7 +7896,7 @@ async def run_all_notebook_cells_endpoint(payload: NotebookRunAllPayload, reques
     from web.notebook_runner import execute_all_cells
     user = await _notebook_user(request, payload.path, execute=True)
     try:
-        return await asyncio.to_thread(execute_all_cells, payload.path, user.get("username", "anonymous"), _notebook_sandboxed(user))
+        return await asyncio.to_thread(execute_all_cells, payload.path, user.get("username", "anonymous"), _notebook_sandboxed(request))
     except Exception as e:
         logger.error(f"Error running all notebook cells: {e}")
         raise HTTPException(status_code=400, detail=str(e))
@@ -7884,7 +7909,7 @@ async def restart_notebook_kernel_endpoint(payload: NotebookKernelPayload, reque
     from web.notebook_runner import restart_notebook_kernel
     user = await _notebook_user(request, payload.path, execute=True)
     try:
-        return await asyncio.to_thread(restart_notebook_kernel, payload.path, user.get("username", "anonymous"), _notebook_sandboxed(user))
+        return await asyncio.to_thread(restart_notebook_kernel, payload.path, user.get("username", "anonymous"), _notebook_sandboxed(request))
     except Exception as e:
         logger.error(f"Error restarting notebook kernel: {e}")
         raise HTTPException(status_code=400, detail=str(e))
@@ -7892,9 +7917,13 @@ async def restart_notebook_kernel_endpoint(payload: NotebookKernelPayload, reque
 @app.get("/api/workspace/notebook/kernel/status")
 async def get_notebook_kernel_status_endpoint(path: str, request: Request):
     from web.notebook_runner import get_kernel_status
+    from web.notebook_access import SANDBOX, execution_route
     user = await _notebook_user(request, path)
+    route = await asyncio.to_thread(execution_route, user)
+    if route is None:                       # no kernel may run: report none, never create or move one
+        return {"status": "stopped", "is_alive": False, "execution_count": 0, "sandboxed": False}
     try:
-        return await asyncio.to_thread(get_kernel_status, path, user.get("username", "anonymous"), _notebook_sandboxed(user))
+        return await asyncio.to_thread(get_kernel_status, path, user.get("username", "anonymous"), route == SANDBOX)
     except Exception as e:
         logger.error(f"Error checking notebook kernel status: {e}")
         raise HTTPException(status_code=400, detail=str(e))
@@ -7956,7 +7985,7 @@ async def get_notebook_access(request: Request):
     from web.notebook_access import SANDBOX, execution_mode, execution_route
     user = await resolve_principal(request)
     route = await asyncio.to_thread(execution_route, user)
-    return {"execution_allowed": route is not None, "mode": execution_mode(), "sandboxed": route == SANDBOX}
+    return {"execution_allowed": route is not None, "mode": execution_mode(), "sandboxed": route == SANDBOX, "route": route}
 
 
 # ==================== RECENTS APIS (MULTI-USER TRACKING) ====================

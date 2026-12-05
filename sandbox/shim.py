@@ -17,6 +17,7 @@ import json
 import os
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 import duckdb
@@ -28,7 +29,7 @@ from IPython.display import display as ipy_display
 from sqlglot import exp
 from sqlframe.duckdb import DuckDBSession
 from sqlframe.duckdb.dataframe import DuckDBDataFrame
-from sqlframe.duckdb.readwriter import DuckDBDataFrameReader
+from sqlframe.duckdb.readwriter import DuckDBDataFrameReader, DuckDBDataFrameWriter
 
 GATEWAY = os.environ["DKW_GATEWAY_URL"].rstrip("/")
 TOKEN_FILE = os.environ["DKW_TOKEN_FILE"]
@@ -44,32 +45,47 @@ _notified = set()
 _SYSTEM_SCHEMAS = {"information_schema", "pg_catalog"}
 
 
+def _run_local(sql):
+    """Runs one of the shim's own statements and reads its whole result: under DuckDB 2.0 an unread execute() result makes
+    the next .sql() on the connection fail ("connection has an unfinished result"), e.g. a join after a table pull."""
+    return _local.execute(sql).fetchall()
+
+
 def _quote(part):
     return '"' + part.replace('"', '""') + '"'
 
 
-def _remote(sql):
-    """Runs `sql` in the studio as this kernel's user; returns an Arrow table (masked)."""
+def _token():
     try:
         with open(TOKEN_FILE) as f:
-            token = f.read().strip()
+            return f.read().strip()
     except OSError:
         raise RuntimeError("No sandbox token: run the cell again from the Studio.")
-    request = urllib.request.Request(
-        GATEWAY + "/api/sandbox/sql", data=json.dumps({"sql": sql, "max_rows": MAX_ROWS}).encode(),
-        headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
+
+
+def _call(method, path, data=None, content_type="application/json", timeout=600):
+    """One request to the studio's sandbox routes as this kernel's user: (body bytes, response headers). A refusal raises
+    PermissionError (401/403) or RuntimeError with the studio's own message, never an empty answer."""
+    request = urllib.request.Request(GATEWAY + path, data=data, method=method,
+                                     headers={"Authorization": "Bearer " + _token(), "Content-Type": content_type})
     try:
-        with urllib.request.urlopen(request, timeout=600) as response:
-            body, masked = response.read(), response.headers.get("X-Masked-Columns")
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return response.read(), response.headers
     except urllib.error.HTTPError as exc:
         try:
             detail = json.loads(exc.read()).get("detail", "")
         except Exception:
             detail = ""
         detail = detail if isinstance(detail, str) and detail else f"HTTP {exc.code}"
-        raise (PermissionError if exc.code in (401, 403) else RuntimeError)(detail) from None
+        raise (PermissionError if exc.code in (401, 403) else RuntimeError)(f"{detail} (HTTP {exc.code})") from None
     except urllib.error.URLError as exc:
         raise RuntimeError(f"Cannot reach the Studio: {exc.reason}") from None
+
+
+def _remote(sql):
+    """Runs `sql` in the studio as this kernel's user; returns an Arrow table (masked)."""
+    body, headers = _call("POST", "/api/sandbox/sql", json.dumps({"sql": sql, "max_rows": MAX_ROWS}).encode())
+    masked = headers.get("X-Masked-Columns")
     if masked and masked not in _notified:
         _notified.add(masked)
         try:
@@ -111,8 +127,8 @@ def _exists_locally(ref):
     cat, db, name = ref
     row = _local.execute(
         "SELECT 1 FROM information_schema.tables WHERE lower(table_name) = ? AND (? = '' OR lower(table_schema) = ?) "
-        "AND (? = '' OR lower(table_catalog) = ?) LIMIT 1", [name.lower(), db.lower(), db.lower(), cat.lower(), cat.lower()]).fetchone()
-    return row is not None
+        "AND (? = '' OR lower(table_catalog) = ?) LIMIT 1", [name.lower(), db.lower(), db.lower(), cat.lower(), cat.lower()]).fetchall()     # fetchall: fetchone would leave the result unfinished
+    return bool(row)
 
 
 def _is_remote(ref):
@@ -124,19 +140,36 @@ def _pull(ref):
     cat, db, name = ref
     table = _remote("SELECT * FROM " + ".".join(_quote(p) for p in ref if p))
     if cat:
-        _local.execute(f"ATTACH IF NOT EXISTS ':memory:' AS {_quote(cat)}")
+        _run_local(f"ATTACH IF NOT EXISTS ':memory:' AS {_quote(cat)}")
     if db:
-        _local.execute(f"CREATE SCHEMA IF NOT EXISTS {(_quote(cat) + '.') if cat else ''}{_quote(db)}")
+        _run_local(f"CREATE SCHEMA IF NOT EXISTS {(_quote(cat) + '.') if cat else ''}{_quote(db)}")
     _local.register("__dkw_pull", table)
     try:
-        _local.execute("CREATE OR REPLACE TABLE " + ".".join(_quote(p) for p in ref if p) + " AS SELECT * FROM __dkw_pull")
+        _run_local("CREATE OR REPLACE TABLE " + ".".join(_quote(p) for p in ref if p) + " AS SELECT * FROM __dkw_pull")
     finally:
         _local.unregister("__dkw_pull")
     _loaded[_key(ref)] = time.time()
 
 
+def _created(sql):
+    """Keys of the objects CREATE statements in `sql` make (a reader's temp view, a local table): never fetched from the studio."""
+    out = set()
+    try:
+        for tree in sqlglot.parse(sql, dialect="duckdb"):
+            if isinstance(tree, exp.Create):
+                target = tree.this.this if isinstance(tree.this, exp.Schema) else tree.this
+                if isinstance(target, exp.Table):
+                    out.add(_key((target.catalog, target.db, target.name)))
+    except Exception:
+        pass
+    return out
+
+
 def _ensure_tables(sql):
+    created = _created(sql)
     for ref in _refs(sql):
+        if _key(ref) in created:
+            continue
         stamp = _loaded.get(_key(ref))
         if stamp is not None and time.time() - stamp < TABLE_TTL:
             continue
@@ -156,11 +189,49 @@ def _pushable(sql):
     return bool(refs) and all(_is_remote(r) for r in refs)
 
 
+_WRITE_KINDS = (exp.Insert, exp.Update, exp.Delete, exp.Merge, exp.Drop, exp.Create, exp.Alter, exp.Copy, exp.TruncateTable)
+
+
+def _is_local_create(tree):
+    """CREATE TEMP ... and CREATE VIEW stay in the kernel (they were never warehouse objects)."""
+    if not isinstance(tree, (exp.Create, exp.Drop)):
+        return False
+    if str(tree.args.get("kind") or "").upper() == "VIEW":
+        return True
+    props = tree.args.get("properties")
+    return bool(tree.args.get("temporary")) or bool(props and any(isinstance(p, exp.TemporaryProperty) for p in props.expressions))
+
+
+def _warehouse_write(sql):
+    """True when `sql` is ONE statement that changes a warehouse table: it is sent to the studio (/api/sandbox/sql), which runs it
+    through the SQL editor's checks as this kernel's user. A write that also names a local DataFrame / temp table is refused:
+    such data goes with df.write.saveAsTable(...)."""
+    try:
+        trees = [t for t in sqlglot.parse(sql, dialect="duckdb") if t is not None]
+    except Exception:
+        return False
+    if len(trees) != 1 or not isinstance(trees[0], _WRITE_KINDS) or _is_local_create(trees[0]):
+        return False
+    local = [".".join(p for p in ref if p) for ref in _refs(sql) if not _is_remote(ref)]
+    if local:
+        raise RuntimeError("This statement writes a warehouse table from local data (" + ", ".join(local) + "): "
+                           "write a DataFrame with df.write.saveAsTable('schema.table') instead.")
+    return True
+
+
+def _remote_write(sql):
+    result = _remote(sql)
+    for ref in _refs(sql):                   # a pulled copy of a changed table is stale now: pull it again on next use
+        if _key(ref) in _loaded:
+            _loaded[_key(ref)] = 0.0
+    return result
+
+
 def _to_local(table):
     name = f"__dkw_result_{next(_result_ids)}"
     _local.register("__dkw_res_in", table)
     try:
-        _local.execute(f'CREATE TABLE "{name}" AS SELECT * FROM __dkw_res_in')
+        _run_local(f'CREATE TABLE "{name}" AS SELECT * FROM __dkw_res_in')
     finally:
         _local.unregister("__dkw_res_in")
     return name
@@ -171,6 +242,8 @@ class SandboxConnection:
 
     def sql(self, query, *args, **kwargs):
         query = query.strip().rstrip(";")
+        if not args and not kwargs and _warehouse_write(query):
+            return _local.sql(f'SELECT * FROM "{_to_local(_remote_write(query))}"')
         if _pushable(query):
             return _local.sql(f'SELECT * FROM "{_to_local(_remote(query))}"')
         _ensure_tables(query)
@@ -179,6 +252,8 @@ class SandboxConnection:
     query = sql
 
     def execute(self, query, *args, **kwargs):
+        if not args and not kwargs and _warehouse_write(query.strip().rstrip(";")):
+            return _local.execute(f'SELECT * FROM "{_to_local(_remote_write(query.strip().rstrip(";")))}"')
         _ensure_tables(query)
         return _local.execute(query, *args, **kwargs)
 
@@ -189,10 +264,32 @@ class SandboxConnection:
         return getattr(_local, name)
 
 
+def _localize(path):
+    """A /Volumes (or dbfs:/Volumes) path is downloaded first; other paths are this kernel's own files."""
+    if isinstance(path, (list, tuple)):
+        return [_localize(p) for p in path]
+    p = str(path)
+    if p.startswith(_VOLUMES) or p.startswith("dbfs:"):
+        return _download(p)
+    return _local_path(p) or p
+
+
 class _GovernedReader(DuckDBDataFrameReader):
     def table(self, tableName):
         _ensure_tables(f"SELECT * FROM {tableName}")
         return super().table(tableName)
+
+    def load(self, path=None, format=None, schema=None, **options):
+        return super().load(_localize(path) if path is not None else None, format=format, schema=schema, **options)
+
+    def csv(self, path, *args, **kwargs):
+        return super().csv(_localize(path), *args, **kwargs)
+
+    def json(self, path, *args, **kwargs):
+        return super().json(_localize(path), *args, **kwargs)
+
+    def parquet(self, *paths, **options):
+        return super().parquet(*[_localize(p) for p in paths], **options)
 
 
 class _GovernedSession(DuckDBSession):
@@ -213,6 +310,8 @@ _spark_sql = spark.sql
 
 
 def _governed_spark_sql(query, *args, **kwargs):
+    if not args and not kwargs and _warehouse_write(query.strip().rstrip(";")):
+        return _spark_sql(f'SELECT * FROM "{_to_local(_remote_write(query.strip().rstrip(";")))}"')
     if not args and not kwargs and _pushable(query.strip().rstrip(";")):
         return _spark_sql(f'SELECT * FROM "{_to_local(_remote(query.strip().rstrip(";")))}"')
     return _spark_sql(query, *args, **kwargs)
@@ -228,6 +327,72 @@ def _register_dataframes(query):
         if isinstance(value, DuckDBDataFrame) and re.search(r"\b" + re.escape(name) + r"\b", query):
             _local.register(name, value.toArrow())
 
+
+_WRITE_MODES = {None: "error_if_exists", "error": "error_if_exists", "errorifexists": "error_if_exists",
+                "error_if_exists": "error_if_exists", "default": "error_if_exists", "append": "append", "overwrite": "overwrite",
+                "ignore": "ignore"}
+
+
+def _table_parts(name):
+    """(catalog, schema, table) as written; the studio validates the names. A table without a schema is refused here."""
+    try:
+        tbl = sqlglot.parse_one(f"SELECT * FROM {name}", dialect="duckdb").find(exp.Table)
+        parts = (tbl.catalog, tbl.db, tbl.name) if tbl is not None else None
+    except Exception:
+        parts = None
+    if parts is None:
+        bits = [b.strip('`"') for b in str(name).split(".")]
+        parts = tuple([""] * (3 - len(bits)) + bits) if len(bits) <= 3 else ("", "", str(name))
+    if not parts[1]:
+        raise ValueError(f"Name the schema: saveAsTable('schema.table') or 'catalog.schema.table' (got {name!r}).")
+    return parts
+
+
+def _save_as_table(df, name, mode):
+    """Sends the DataFrame's rows to the studio, which writes catalog.schema.table as this kernel's user
+    (web/sandbox_writes.py: the SQL editor's permission rule, tags of the tables this user read copied, a history row)."""
+    key = str(mode).lower() if mode is not None else None
+    if key not in _WRITE_MODES:
+        raise ValueError(f"Unknown save mode {mode!r}: use append, overwrite, error / errorifexists or ignore.")
+    want = _WRITE_MODES[key]
+    cat, db, table = _table_parts(name)
+    sink = pa.BufferOutputStream()
+    data = df.toArrow()
+    with pa.ipc.new_stream(sink, data.schema) as writer:
+        writer.write_table(data)
+    query = urllib.parse.urlencode({"catalog": cat or "warehouse", "schema": db, "table": table,
+                                    "mode": "error_if_exists" if want == "ignore" else want})
+    try:
+        body, _ = _call("POST", "/api/sandbox/tables/write?" + query, sink.getvalue().to_pybytes(), "application/vnd.apache.arrow.stream")
+    except RuntimeError as exc:
+        if want == "ignore" and "already exists" in str(exc):
+            return None
+        raise
+    result = json.loads(body)
+    ref_key = ".".join(p.lower() for p in (cat, db, table) if p)
+    for k in list(_loaded):
+        if k == ref_key or k.endswith("." + ref_key) or ref_key.endswith("." + k):
+            _loaded[k] = 0.0                    # a pulled copy is stale now
+    copied = result.get("tags_copied") or []
+    if copied:
+        print("🏷️ Tags copied: " + ", ".join(f"{t['tag']}={t['value']}" + (f" on {t['column']}" if t.get("column") else " on the table")
+                                             for t in copied))
+    print(f"Wrote {result.get('rows', 0)} rows to {result.get('table')}.")
+    return None
+
+
+def _writer_save_as_table(self, name, format=None, mode=None):
+    _save_as_table(self._df, name, mode if mode is not None else self._mode)
+    return self
+
+
+def _writer_insert_into(self, tableName, overwrite=None):
+    _save_as_table(self._df, tableName, "overwrite" if overwrite else "append")
+    return self
+
+
+DuckDBDataFrameWriter.saveAsTable = _writer_save_as_table
+DuckDBDataFrameWriter.insertInto = _writer_insert_into
 
 _orig_create_temp_view = DuckDBDataFrame.createOrReplaceTempView
 
@@ -261,12 +426,116 @@ def display(obj, limit=50):
         ipy_display(obj)
 
 
-class _NoDbutils:
-    """dbutils.fs reads the warehouse directory, which does not exist in the sandbox."""
+_VOLUMES = "/Volumes/"
+
+
+def _volume_path(path):
+    p = str(path)
+    if p.startswith("dbfs:"):
+        p = p[len("dbfs:"):]
+    if not p.startswith(_VOLUMES):
+        raise PermissionError("Only /Volumes/<catalog>/<schema>/<volume>/... paths are available in the notebook sandbox "
+                              f"(got {str(path)[:120]!r}); 'file:/...' names this kernel's own files.")
+    return p
+
+
+def _local_path(path):
+    """`file:/x` -> /x (this kernel's own files); anything else is not local."""
+    p = str(path)
+    return p[len("file:"):] if p.startswith("file:") else None
+
+
+def _files(method, route, path, data=None, **params):
+    query = urllib.parse.urlencode({"path": _volume_path(path), **{k: v for k, v in params.items() if v is not None}})
+    body, _ = _call(method, f"/api/sandbox/files/{route}?{query}", data, "application/octet-stream")
+    return body
+
+
+def _download(path):
+    """A /Volumes file copied into this kernel's temp folder; returns the local path."""
+    import tempfile
+    data = _files("GET", "read", path)
+    folder = tempfile.mkdtemp(prefix="dkw_vol_")
+    local = os.path.join(folder, os.path.basename(_volume_path(path).rstrip("/")) or "file")
+    with open(local, "wb") as f:
+        f.write(data)
+    return local
+
+
+class _FileInfo(tuple):
+    __slots__ = ()
+    _fields = ("path", "name", "size", "modificationTime")
+
+    def __new__(cls, path, name, size, modificationTime):
+        return tuple.__new__(cls, (path, name, size, modificationTime))
+
+    path = property(lambda self: self[0])
+    name = property(lambda self: self[1])
+    size = property(lambda self: self[2])
+    modificationTime = property(lambda self: self[3])
+
+    def isDir(self):
+        return self[1].endswith("/")
+
+    def isFile(self):
+        return not self.isDir()
+
+    def __repr__(self):
+        return f"FileInfo(path={self[0]!r}, name={self[1]!r}, size={self[2]!r}, modificationTime={self[3]!r})"
+
+
+class _SandboxFs:
+    """dbutils.fs for the sandbox: /Volumes/... through the studio's checked file routes (web/sandbox_files.py, your own catalog
+    rights), file:/... for this kernel's own files. The warehouse's table files are not reachable."""
+
+    def ls(self, path):
+        body = _files("GET", "list", path)
+        out = []
+        for item in json.loads(body):
+            name = item["name"] + ("/" if item["is_dir"] else "")
+            mtime = int(time.mktime(time.strptime(item["modified"], "%Y-%m-%d %H:%M:%S")) * 1000) if item.get("modified") else 0
+            out.append(_FileInfo(item["path"] + ("/" if item["is_dir"] else ""), name, item["size"], mtime))
+        return out
+
+    def head(self, file, maxBytes=65536):
+        return _files("GET", "read", file, limit=int(maxBytes)).decode("utf-8", errors="replace")
+
+    def put(self, file, contents, overwrite=False):
+        _files("PUT", "write", file, contents.encode("utf-8") if isinstance(contents, str) else bytes(contents),
+               overwrite="true" if overwrite else "false")
+        return True
+
+    def rm(self, dir, recurse=False):
+        _files("DELETE", "delete", dir)
+        return True
+
+    def cp(self, from_, to, recurse=False):
+        src_local, dst_local = _local_path(from_), _local_path(to)
+        data = open(src_local, "rb").read() if src_local is not None else _files("GET", "read", from_)
+        if dst_local is not None:
+            with open(dst_local, "wb") as f:
+                f.write(data)
+        else:
+            _files("PUT", "write", to, data, overwrite="true")
+        return True
+
+    def mv(self, from_, to, recurse=False):
+        self.cp(from_, to)
+        if _local_path(from_) is not None:
+            os.remove(_local_path(from_))
+        else:
+            self.rm(from_)
+        return True
 
     def __getattr__(self, name):
-        raise PermissionError("dbutils is not available in the notebook sandbox: it works on warehouse files, which are "
-                              "not accessible while masking policies apply. Use spark.sql(...) / %sql instead.")
+        raise PermissionError(f"dbutils.fs.{name} is not available in the notebook sandbox; use ls, head, put, cp, mv or rm on /Volumes/... paths.")
+
+
+class _SandboxDbutils:
+    fs = _SandboxFs()
+
+    def __getattr__(self, name):
+        raise PermissionError(f"dbutils.{name} is not available in the notebook sandbox (dbutils.fs works on /Volumes/... paths).")
 
 
 @register_line_cell_magic
@@ -282,7 +551,33 @@ def sql(line, cell=None):
 
 ipy = get_ipython()
 if ipy is not None:
-    ipy.user_ns.update({"spark": spark, "conn": conn, "duckrun_conn": conn, "display": display, "dbutils": _NoDbutils()})
+    ipy.user_ns.update({"spark": spark, "conn": conn, "duckrun_conn": conn, "display": display, "dbutils": _SandboxDbutils()})
+
+
+def _load_mlflow():
+    """web/mlflow_shim.py (mounted read-only, DKW_MLFLOW_SHIM) as module `mlflow`: in API mode (DKW_KERNEL_API_URL) it logs runs,
+    models and artifacts through the studio's MLflow API as this kernel's user, with the token in ~/.dkw_api_token."""
+    path = os.environ.get("DKW_MLFLOW_SHIM", "")
+    if not path or not os.path.isfile(path) or not os.environ.get("DKW_KERNEL_API_URL"):
+        return None
+    import importlib.util
+    import sys
+    spec = importlib.util.spec_from_file_location("mlflow", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["mlflow"] = module
+    try:
+        spec.loader.exec_module(module)
+    except Exception as exc:
+        sys.modules.pop("mlflow", None)
+        print(f"⚠️ mlflow is not available in this notebook: {exc}")
+        return None
+    return module
+
+
+_mlflow = _load_mlflow()
+if _mlflow is not None and ipy is not None:
+    ipy.user_ns.update({"mlflow": _mlflow, "MlflowClient": _mlflow.MlflowClient})
 
 print("🔒 Sandboxed environment: data is read through the governance gateway (masking policies apply).")
-print("🔧 Preloaded globals: 'spark', 'conn', 'display()', '%sql' / '%%sql'. Files in the warehouse are not accessible.")
+print("🔧 Preloaded globals: 'spark', 'conn', 'display()', 'mlflow', '%sql' / '%%sql'. Table files are not accessible: use "
+      "spark.table / spark.sql / df.write.saveAsTable.")

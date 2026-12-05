@@ -89,6 +89,28 @@ class KernelSession:
                 self.km = None
             self.status = "stopped"
 
+    def kill(self):
+        """Stops the kernel process at once, without waiting for a running cell (shutdown() waits for the cell's lock, and a cell's
+        timeout is per output message, so a cell that keeps printing never lets go). The cell's own loop then ends with an error."""
+        import signal
+        km = self.km
+        process = getattr(getattr(km, "provisioner", None), "process", None) if km is not None else None
+        pid = getattr(process, "pid", None)
+        if pid:
+            try:
+                os.kill(pid, signal.SIGKILL)        # the kernel runs as its own uid: the caller needs CAP_KILL (root / the worker)
+            except ProcessLookupError:
+                pass
+            except OSError as exc:
+                logger.warning(f"could not stop the kernel of {self.notebook_rel_path}: {exc}")
+        self.status = "stopped"
+        if self.lock.acquire(blocking=False):     # idle: tidy up now; busy: the running cell's loop ends on its own (kernel gone)
+            try:
+                pass
+            finally:
+                self.lock.release()
+            self.shutdown()
+
     def restart(self, timeout: int = 15):
         self.shutdown()
         self.start(timeout=timeout)
@@ -217,6 +239,20 @@ class KernelSession:
             }
 
 
+def _sandbox_api_token(owner: str, timeout: int) -> str:
+    """The MLflow API token for a sandboxed kernel (web/kernel_api_token.py: MLflow routes only, owner = subject)."""
+    try:
+        from web import kernel_api_token
+        return kernel_api_token.mint(owner, lifetime=max(kernel_api_token.ttl(), int(timeout) + 60))
+    except Exception as exc:
+        logger.warning(f"could not mint the MLflow API token of {owner}: {exc}")
+        return ""
+
+
+class KernelMovedError(RuntimeError):
+    """The notebook's kernel was on the other route (local / sandbox) and has been shut down; run again."""
+
+
 class RemoteKernelSession:
     """
     A kernel that lives in the notebook sandbox container (see sandbox/worker.py) instead of in this process.
@@ -226,12 +262,14 @@ class RemoteKernelSession:
     that is bound to that user. Same interface as KernelSession, so the notebook endpoints do not care which they get.
     """
 
-    def __init__(self, notebook_rel_path: str, owner: str):
+    def __init__(self, notebook_rel_path: str, owner: str, kid_seed: Optional[str] = None):
         self.notebook_rel_path = notebook_rel_path
         self.owner = owner
         self.status = "stopped"
         self.execution_count = 0
-        self.kid = hashlib.sha256(f"{owner}\0{notebook_rel_path}".encode()).hexdigest()[:32]
+        self.job = kid_seed is not None         # a scheduled task's kernel (notebook_runner.run_notebook_in_sandbox), not a user's
+        seed = kid_seed if kid_seed is not None else f"{owner}\0{notebook_rel_path}"
+        self.kid = hashlib.sha256(seed.encode()).hexdigest()[:32]
         self._alive = False
 
     def _call(self, method: str, suffix: str = "", body: Optional[dict] = None, timeout: float = 30.0):
@@ -255,10 +293,14 @@ class RemoteKernelSession:
             pass
         self.status = "stopped"
 
+    def kill(self):
+        self.shutdown()                         # the worker's DELETE stops the process without waiting (sandbox/worker.py)
+
     def restart(self, timeout: int = 15):
         from web import sandbox_client
         self._call("POST", "/restart", {"owner": self.owner, "notebook": self.notebook_rel_path,
-                                        "token": sandbox_client.mint_kernel_token(self.owner)}, timeout=60)
+                                        "token": sandbox_client.mint_kernel_token(self.owner),
+                                        "api_token": _sandbox_api_token(self.owner, 60)}, timeout=60)
         self.status = "idle"
 
     def execute_code(self, code: str, timeout: int = 120) -> Dict[str, Any]:
@@ -267,7 +309,8 @@ class RemoteKernelSession:
         try:
             result = self._call("POST", "/execute", {
                 "owner": self.owner, "notebook": self.notebook_rel_path, "code": code, "timeout": timeout,
-                "token": sandbox_client.mint_kernel_token(self.owner)}, timeout=timeout + 45)
+                "token": sandbox_client.mint_kernel_token(self.owner),
+                "api_token": _sandbox_api_token(self.owner, timeout)}, timeout=timeout + 45)
         except Exception as exc:
             return {"status": "error", "execution_count": self.execution_count, "duration_ms": 0, "outputs": [{
                 "output_type": "error", "ename": "SandboxError", "evalue": str(exc), "traceback": [f"SandboxError: {exc}"]}]}
@@ -311,29 +354,40 @@ class LocalKernelSession(KernelSession):
 
 
 # Registry of active kernel sessions: { (owner, rel_path, sandboxed): session }. Kernels are per user: two users who open
-# the same Shared notebook get separate kernels, so one cannot read or alter the other's variables. A user who becomes
-# subject to a masking policy stops using their unrestricted local kernel: it is shut down and a sandboxed one replaces it.
+# the same Shared notebook get separate kernels, so one cannot read or alter the other's variables. A notebook has at most one
+# kernel: when the owner's route changes (web/notebook_access.py: a role change, a masking policy that starts or stops
+# applying) the kernel on the other side is shut down and the cell is answered with KernelMoved instead of being run.
 SESSIONS: Dict[tuple, Any] = {}
 SESSIONS_LOCK = threading.Lock()
 
 
-def get_kernel_session(notebook_rel_path: str, owner: str = "anonymous", sandboxed: bool = False):
-    """Retrieve or create the session of `owner` for the given notebook (in the sandbox container when `sandboxed`)."""
+def _session_and_move(notebook_rel_path: str, owner: str, sandboxed: bool):
+    """(session for the current route, "sandbox" | "studio" when a kernel of the other route was shut down, else None)."""
     norm_path = notebook_rel_path.strip().replace("\\", "/").lstrip("/")
     key = (owner, norm_path, bool(sandboxed))
-    stale = None
     with SESSIONS_LOCK:
-        if sandboxed:
-            stale = SESSIONS.pop((owner, norm_path, False), None)
+        stale = SESSIONS.pop((owner, norm_path, not bool(sandboxed)), None)
         if key not in SESSIONS:
             SESSIONS[key] = RemoteKernelSession(norm_path, owner) if sandboxed else LocalKernelSession(norm_path, owner)
         session = SESSIONS[key]
     if stale is not None:
         try:
-            stale.shutdown()
+            stale.kill()                        # never wait for its busy cell: a demoted admin's kernel must stop now
         except Exception:
             pass
-    return session
+        return session, ("sandbox" if sandboxed else "studio")
+    return session, None
+
+
+def get_kernel_session(notebook_rel_path: str, owner: str = "anonymous", sandboxed: bool = False):
+    """Retrieve or create the session of `owner` for the given notebook (in the sandbox container when `sandboxed`)."""
+    return _session_and_move(notebook_rel_path, owner, sandboxed)[0]
+
+
+def _kernel_moved_result(where: str) -> Dict[str, Any]:
+    text = f"The kernel was restarted in the {where}: run the cell again."
+    return {"status": "error", "execution_count": None, "duration_ms": 0, "outputs": [{
+        "output_type": "error", "ename": "KernelMoved", "evalue": text, "traceback": [f"KernelMoved: {text}"]}]}
 
 
 def restart_notebook_kernel(notebook_rel_path: str, owner: str = "anonymous", sandboxed: bool = False) -> Dict[str, Any]:
@@ -465,8 +519,8 @@ def execute_single_cell(
             "duration_ms": 0
         }
 
-    session = get_kernel_session(notebook_rel_path, owner, sandboxed)
-    result = session.execute_code(cell.source)
+    session, moved = _session_and_move(notebook_rel_path, owner, sandboxed)
+    result = _kernel_moved_result(moved) if moved else session.execute_code(cell.source)
 
     cell.execution_count = result["execution_count"]
     cell.outputs = _convert_raw_outputs_to_nb_outputs(result["outputs"])
@@ -496,7 +550,10 @@ def execute_all_cells(notebook_rel_path: str, owner: str = "anonymous", sandboxe
         raise FileNotFoundError(f"Notebook not found: {notebook_rel_path}")
 
     nb = nbformat.read(full_path, as_version=4)
-    session = get_kernel_session(notebook_rel_path, owner, sandboxed)
+    session, moved = _session_and_move(notebook_rel_path, owner, sandboxed)
+    if moved:
+        # Only tell: running every cell in a kernel that just lost all state would surprise.
+        raise KernelMovedError(_kernel_moved_result(moved)["outputs"][0]["evalue"])
 
     total_start = time.perf_counter()
     executed_count = 0
@@ -619,3 +676,60 @@ def clear_notebook_outputs(notebook_rel_path: str) -> Dict[str, Any]:
         "success": True,
         "cells": [_parse_cell_for_ui(c, i) for i, c in enumerate(nb.cells, start=1)]
     }
+
+
+def run_notebook_in_sandbox(owner: str, input_path: str, output_path: str, parameters: Dict[str, Any], timeout: int,
+                            kid_seed: str) -> None:
+    """A scheduled notebook task of a user whose route is the sandbox (web/notebook_access.py): like Papermill, but in a fresh
+    sandbox kernel of that user (kid from `kid_seed`, one per run and task). The parameters become a code cell tagged
+    `injected-parameters` after the cell tagged `parameters` (or first); code cells run in order; outputs and execution counts
+    are written to `output_path`. Raises RuntimeError("Cell <n> failed: ...") at the first error (n counts the notebook's own
+    code cells) and TimeoutError past `timeout` seconds in total. The kernel is always shut down."""
+    nb = nbformat.read(input_path, as_version=4)
+    if parameters:
+        from papermill.translators import PythonTranslator
+        injected = nbformat.v4.new_code_cell(PythonTranslator.codify(parameters))
+        injected.metadata["tags"] = ["injected-parameters"]
+        at = next((i + 1 for i, c in enumerate(nb.cells) if "parameters" in (c.get("metadata", {}).get("tags") or [])), 0)
+        nb.cells.insert(at, injected)
+    try:
+        rel = os.path.relpath(os.path.realpath(input_path), os.path.realpath(NOTEBOOKS_DIR))
+    except ValueError:
+        rel = os.path.basename(input_path)
+    session = RemoteKernelSession(rel, owner, kid_seed=kid_seed)
+    deadline = time.time() + timeout if timeout else None
+    number = 0
+    # A cell's timeout is per output message: one that keeps printing would outlive the task. At the deadline the kernel is
+    # stopped from here (the worker kills it at once), which also ends the cell that is waiting.
+    stopper = threading.Timer(timeout, session.kill) if timeout else None
+    if stopper is not None:
+        stopper.daemon = True
+        stopper.start()
+    try:
+        for cell in nb.cells:
+            if cell.cell_type != "code":
+                continue
+            own = "injected-parameters" not in (cell.get("metadata", {}).get("tags") or [])
+            number += 1 if own else 0
+            left = None if deadline is None else deadline - time.time()
+            if left is not None and left <= 0:
+                raise TimeoutError(f"Timed out after {timeout}s (before cell {number}).")
+            result = session.execute_code(cell.source, timeout=int(max(1, min(left if left is not None else 3600, 3600))))
+            cell.execution_count = result.get("execution_count")
+            cell.outputs = _convert_raw_outputs_to_nb_outputs(result.get("outputs") or [])
+            if result.get("status") == "error":
+                err = next((o for o in result.get("outputs") or [] if o.get("output_type") == "error"), {})
+                if err.get("ename") == "TimeoutError" or (deadline is not None and time.time() >= deadline):
+                    raise TimeoutError(f"Timed out after {timeout}s (in cell {number}).")
+                where = f"Cell {number}" if own else "The parameters cell"
+                raise RuntimeError(f"{where} failed: {err.get('ename', 'Error')}: {err.get('evalue', '')}")
+    finally:
+        try:
+            os.makedirs(os.path.dirname(output_path), exist_ok=True)
+            with open(output_path, "w", encoding="utf-8") as f:
+                nbformat.write(nb, f)
+        except Exception as exc:
+            logger.warning(f"could not write the output notebook {output_path}: {exc}")
+        if stopper is not None:
+            stopper.cancel()
+        session.shutdown()
