@@ -385,8 +385,6 @@ def execute_task(task: Dict[str, Any], conn, principal=None) -> Dict[str, Any]:
                     "duration_sec": duration_sec, "output_log": log_output, "output": log_output}
 
         elif task_type == "notebook":
-            from web.governance import gateway
-            gateway.deny_if_subject(principal, "Notebook tasks")
             nb_rel = params.get("notebook_path", "").strip()
             if not nb_rel:
                 raise ValueError("Notebook task missing notebook_path parameter")
@@ -422,9 +420,29 @@ def execute_task(task: Dict[str, Any], conn, principal=None) -> Dict[str, Any]:
             if not isinstance(pm_params, dict):
                 pm_params = {}
 
+            # Where the owner's notebook code runs (web/notebook_access.py): admins locally through Papermill, everyone else (and a
+            # masked admin) in the notebook sandbox, cell by cell, as that user; nowhere when the sandbox is down (fail closed).
+            from web import notebook_access
+            route = notebook_access.LOCAL if account is None else notebook_access.execution_route(account)   # None = the system's own job
+            run_as = getattr(principal, "username", None) or "anonymous"
+            if route is None:
+                raise PermissionError(notebook_access.execution_denied_message(account))
+            if route == notebook_access.SANDBOX:
+                from web import notebook_runner
+                timeout = int(task.get("timeout_seconds") or 0) or 6 * 3600
+                notebook_runner.run_notebook_in_sandbox(run_as, input_path, output_path, pm_params, timeout,
+                                                        kid_seed=f"job\0{run_as}\0{uuid.uuid4().hex}")
+                duration_sec = round(time.perf_counter() - t0, 3)
+                log_output = (f"Notebook '{nb_rel}' executed in the notebook sandbox as {run_as} in {duration_sec:.2f}s.\n"
+                              f"Injected Parameters:\n{json.dumps(pm_params, indent=2) if pm_params else '{}'}\n"
+                              f"Output notebook saved to: {output_path}")
+                return {"task_id": task["id"], "task_name": task_name, "name": task_name, "task_type": task_type, "type": task_type,
+                        "status": "SUCCESS", "started_at": started_at,
+                        "finished_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                        "duration_sec": duration_sec, "output_log": log_output, "output": log_output}
+
             # The kernel runs as the job owner's own OS uid, like an interactive local kernel (web/kernel_isolation.py).
             from web import kernel_isolation
-            run_as = getattr(principal, "username", None) or "anonymous"
             kernel_name = kernel_isolation.kernelspec_for(run_as) if kernel_isolation.enabled() else "python3"
             if kernel_isolation.enabled():
                 # The notebook's mlflow calls the studio as the owner (web/kernel_api_token.py): one token for the whole task.

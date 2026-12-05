@@ -16,6 +16,8 @@ Sections:
               each token works only on its own routes; links planted in the kernel's home are never followed by the root side
   files       dbutils.fs and spark.read on /Volumes/... through /api/sandbox/files: the volume routes' rules (catalog READ / WRITE,
               registered volume, no links, no hidden names, delete for admin / power user), size caps
+  jobs        a non-admin's notebook task runs in the sandbox cell by cell (parameters injected), fails on the first error or the
+              timeout and leaves no kernel behind; admin's runs through Papermill locally; a masked user's job runs (was refused)
 """
 
 import datetime
@@ -428,6 +430,103 @@ def test_files(c):
     check("volume_roundtrip: rm by a power user removes it", not os.path.exists(on_disk), out)
 
 
+def job_notebook(owner, name, cells, tagged_parameters=True):
+    from nbformat.v4 import new_code_cell as cc
+    nb_cells = [cc("x = 'default'", metadata={"tags": ["parameters"]})] if tagged_parameters else []
+    nb_cells += [cc(src) for src in cells]
+    rel = f"Users/{owner}/{name}.ipynb"
+    path = os.path.join(NOTEBOOKS, rel)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    nbformat.write(new_notebook(cells=nb_cells), path)
+    return rel
+
+
+def run_job(client, jid, rel, timeout=0, params=None):
+    task = {"id": "nb", "name": "nb", "type": "notebook", "depends_on": [], "parameters": {"notebook_path": rel}}
+    if timeout:
+        task["timeout_seconds"] = timeout
+    payload = {"id": jid, "name": jid, "description": "", "enabled": False, "schedule_cron": "", "tasks": [task],
+               "parameters": [{"name": "x", "default": "fromjob"}]}
+    task["parameters"]["parameters"] = {"x": "{{ params.x }}"}
+    r = client.http.post("/api/jobs", json=payload)
+    if r.status_code != 200:
+        return {"status": f"SAVE {r.status_code}", "text": r.text}
+    r = client.http.post(f"/api/jobs/{jid}/run", json={"wait": True, "parameters": params or {}})
+    return r.json() if r.headers.get("content-type", "").startswith("application/json") else {"status": r.status_code, "text": r.text}
+
+
+def run_text(res):
+    import json as _json
+    return _json.dumps(res)[:4000]
+
+
+PROCS = ("import os\nmine = []\nfor p in os.listdir('/proc'):\n    if p.isdigit():\n        try:\n"
+         "            st = os.stat('/proc/' + p)\n            cmd = open('/proc/' + p + '/cmdline', 'rb').read()\n"
+         "        except OSError:\n            continue\n"
+         "        if st.st_uid == os.getuid() and b'launch_kernel' in cmd:\n            mine.append(p)\n"
+         "print('KERNELS', len(mine))")
+
+
+def test_jobs(c):
+    admin, lead = c["admin"], c["lead"]
+    out, _ = lead.run(PROCS)          # lead's interactive kernels before the jobs (this one included)
+    base = int(out.split("KERNELS")[1].split()[0]) if "KERNELS" in out else -1
+    rel = job_notebook("lead_engineer", "job_ok", ["import os\nprint('WH', os.path.isdir('/workspace/warehouse/hr'))",
+                                                   "print('X', x)"])
+    res = run_job(lead, "sbx_job_ok", rel)
+    import re as _re
+    m = _re.search(r"Output notebook saved to: (\S+?\.ipynb)", run_text(res))
+    out_path = m.group(1) if m else ""
+    out_text = open(out_path).read() if out_path and os.path.exists(out_path) else ""
+    check("job_power_user_sandbox: the run succeeds", res.get("status") == "SUCCESS", run_text(res))
+    check("job_power_user_sandbox: it ran in the sandbox (no warehouse) with the job's parameter", "WH False" in out_text and "X fromjob" in out_text,
+          (out_path, out_text[-1500:]))
+
+    rel = job_notebook("lead_engineer", "job_err", ["print('one')", "raise ValueError('boom')", "print('THIRD')"])
+    res = run_job(lead, "sbx_job_err", rel)
+    txt = run_text(res)
+    check("job_cell_error: the task fails with the cell's error", res.get("status") == "FAILED" and "Cell 3 failed" in txt and "boom" in txt, txt)   # cell 1 = the parameters cell
+    check("job_cell_error: the third cell did not run", "THIRD" not in txt.replace("print('THIRD')", ""), txt)
+
+    rel = job_notebook("lead_engineer", "job_slow", ["import time\ntime.sleep(60)\nprint('SLEPT')"])
+    t0 = time.time()
+    res = run_job(lead, "sbx_job_slow", rel, timeout=5)
+    txt = run_text(res)
+    check("job_timeout: the task fails with a timeout", res.get("status") == "FAILED" and "imed out" in txt, txt)
+    alive = True
+    for _ in range(40):
+        kernels = sandbox_client.call("GET", "/health").get("kernels")
+        if kernels is not None and kernels <= c.get("_baseline_kernels", 99):
+            alive = False
+            break
+        time.sleep(1)
+    check("job_timeout: the job's sandbox kernel is gone afterwards", not alive, sandbox_client.call("GET", "/health"))
+    # The worker must really stop a kernel's process (it needs CAP_KILL: the kernel runs under another uid). Seen from the user's
+    # own interactive kernel (same uid): only that kernel's own launcher process may be left.
+    count = lambda text: int(text.split("KERNELS")[1].split()[0]) if "KERNELS" in text else -1
+    for _ in range(20):
+        out, _ = lead.run(PROCS)
+        if count(out) == base:
+            break
+        time.sleep(1)
+    check("job_kernel_processes: no kernel process of a finished or timed-out job is left", base > 0 and count(out) == base, (base, out))
+
+    rel = job_notebook("admin", "job_admin", ["import os\nprint('WH', os.path.isdir('/workspace/warehouse/hr'))"])
+    res = run_job(admin, "sbx_job_admin", rel)
+    txt = run_text(res)
+    check("job_admin_local: admin's notebook task still runs through Papermill locally", res.get("status") == "SUCCESS" and "Papermill" in txt, txt)
+
+    from web.governance import policies
+    pol = policies.create_policy({"name": "Mask PII for admin2", "tag_key": "pii", "mask_type": "email", "except_users": ["admin"],
+                                  "except_roles": ["power_user"]})
+    admin2 = Client("admin2")
+    rel = job_notebook("admin2", "job_masked", ["print(spark.sql('select email from hr.employees').toPandas()['email'].tolist())"])
+    res = run_job(admin2, "sbx_job_masked", rel)
+    txt = run_text(res)
+    check("job_masked_user: a masked admin's notebook task runs (in the sandbox) instead of being refused", res.get("status") == "SUCCESS", txt)
+    policies.delete_policy(pol["id"]) if hasattr(policies, "delete_policy") else policies.update_policy(pol["id"], {"enabled": False})
+
+
 def main():
     seed()
     studio = start_studio()
@@ -446,6 +545,9 @@ def main():
             test_mlflow(c)
         if section("files"):
             test_files(c)
+        if section("jobs"):
+            c["_baseline_kernels"] = sandbox_client.call("GET", "/health").get("kernels", 0)
+            test_jobs(c)
     finally:
         studio.kill()
     if FAILURES:

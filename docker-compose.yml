@@ -240,12 +240,13 @@ services:
     read_only: true
     cap_drop:
       - ALL
-    cap_add:            # switching to per-user uids and preparing their homes
+    cap_add:            # switching to per-user uids and preparing their homes; KILL: stopping a kernel that runs under another uid
       - SETUID
       - SETGID
       - CHOWN
       - DAC_OVERRIDE
       - FOWNER
+      - KILL
     security_opt:
       - no-new-privileges:true
     deploy:

@@ -55,7 +55,7 @@ docker run -d --name "${P}_sandbox" --network "${P}_net" --network-alias noteboo
   "${EXTRA_SANDBOX_MOUNTS[@]}" \
   -v "${P}_secret:/run/sandbox" -v "${P}_state:/sandbox/state" \
   --tmpfs /root --tmpfs /tmp --read-only \
-  --cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER \
+  --cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER --cap-add KILL \
   --security-opt no-new-privileges:true --memory 4g --pids-limit 1024 \
   "$IMAGE" python -m uvicorn worker:app --app-dir /opt/sandbox --host 0.0.0.0 --port 8000 >/dev/null
 

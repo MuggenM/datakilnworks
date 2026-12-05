@@ -661,3 +661,52 @@ def clear_notebook_outputs(notebook_rel_path: str) -> Dict[str, Any]:
         "success": True,
         "cells": [_parse_cell_for_ui(c, i) for i, c in enumerate(nb.cells, start=1)]
     }
+
+
+def run_notebook_in_sandbox(owner: str, input_path: str, output_path: str, parameters: Dict[str, Any], timeout: int,
+                            kid_seed: str) -> None:
+    """A scheduled notebook task of a user whose route is the sandbox (web/notebook_access.py): like Papermill, but in a fresh
+    sandbox kernel of that user (kid from `kid_seed`, one per run and task). The parameters become a code cell tagged
+    `injected-parameters` after the cell tagged `parameters` (or first); code cells run in order; outputs and execution counts
+    are written to `output_path`. Raises RuntimeError("Cell <n> failed: ...") at the first error (n counts the notebook's own
+    code cells) and TimeoutError past `timeout` seconds in total. The kernel is always shut down."""
+    nb = nbformat.read(input_path, as_version=4)
+    if parameters:
+        from papermill.translators import PythonTranslator
+        injected = nbformat.v4.new_code_cell(PythonTranslator.codify(parameters))
+        injected.metadata["tags"] = ["injected-parameters"]
+        at = next((i + 1 for i, c in enumerate(nb.cells) if "parameters" in (c.get("metadata", {}).get("tags") or [])), 0)
+        nb.cells.insert(at, injected)
+    try:
+        rel = os.path.relpath(os.path.realpath(input_path), os.path.realpath(NOTEBOOKS_DIR))
+    except ValueError:
+        rel = os.path.basename(input_path)
+    session = RemoteKernelSession(rel, owner, kid_seed=kid_seed)
+    deadline = time.time() + timeout if timeout else None
+    number = 0
+    try:
+        for cell in nb.cells:
+            if cell.cell_type != "code":
+                continue
+            own = "injected-parameters" not in (cell.get("metadata", {}).get("tags") or [])
+            number += 1 if own else 0
+            left = None if deadline is None else deadline - time.time()
+            if left is not None and left <= 0:
+                raise TimeoutError(f"Timed out after {timeout}s (before cell {number}).")
+            result = session.execute_code(cell.source, timeout=int(max(1, min(left if left is not None else 3600, 3600))))
+            cell.execution_count = result.get("execution_count")
+            cell.outputs = _convert_raw_outputs_to_nb_outputs(result.get("outputs") or [])
+            if result.get("status") == "error":
+                err = next((o for o in result.get("outputs") or [] if o.get("output_type") == "error"), {})
+                if err.get("ename") == "TimeoutError" or (deadline is not None and time.time() >= deadline):
+                    raise TimeoutError(f"Timed out after {timeout}s (in cell {number}).")
+                where = f"Cell {number}" if own else "The parameters cell"
+                raise RuntimeError(f"{where} failed: {err.get('ename', 'Error')}: {err.get('evalue', '')}")
+    finally:
+        try:
+            os.makedirs(os.path.dirname(output_path), exist_ok=True)
+            with open(output_path, "w", encoding="utf-8") as f:
+                nbformat.write(nb, f)
+        except Exception as exc:
+            logger.warning(f"could not write the output notebook {output_path}: {exc}")
+        session.shutdown()
