@@ -168,8 +168,13 @@ check("a viewer cannot edit a widget (403)", client.put(f"/api/dashboards/{sid}/
 check("a viewer can clone it into their own", client.post(f"/api/dashboard-apps/{sid}/clone", json={"name": "Bob copy"}, headers=H("bob")).status_code == 200)
 check("dave (no grant) still cannot", client.get(f"/api/dashboards/{sid}", headers=H("dave")).status_code == 404)
 # a legacy dashboard (no permission record): readable by a signed-in user, editable by an admin only
-from web.dashboards import load_dashboards_store
-legacy = load_dashboards_store()[0]["id"]
+from web.dashboards import load_dashboards_store, save_dashboards_store
+_all = load_dashboards_store()          # an old-style dashboard: filters, no parameters, no permission record
+_all.append({"id": "dash_legacy_test", "name": "Legacy", "description": "", "created_at": "2026-01-01 00:00:00",
+             "filters": [{"key": "department", "label": "Department", "type": "select", "dimension": "department", "table": "nowhere", "default": "ALL"}],
+             "widgets": [{"id": "w_l1", "title": "One", "type": "kpi", "query": "SELECT 1 AS value WHERE (:department IS NULL OR 'x' = :department)"}]})
+save_dashboards_store(_all)
+legacy = "dash_legacy_test"
 check("a legacy dashboard stays readable", client.get(f"/api/dashboards/{legacy}", headers=H("dave")).status_code == 200)
 check("a legacy dashboard is not editable by a plain user", client.delete(f"/api/dashboards/{legacy}/widgets/none", headers=H("dave")).status_code == 403)
 

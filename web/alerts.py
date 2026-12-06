@@ -86,13 +86,51 @@ def init_alerts_db():
             count = cur.fetchone()[0]
             if count == 0:
                 _seed_default_alerts(conn)
+            _replace_untouched_samples(conn)
     except Exception as e:
         logger.error(f"Failed to initialize alerts database: {e}")
 
 
-# The seeded sample alerts query demo tables (dim_products, silver_employees,
-# silver_telemetry) that a fresh warehouse does not have.
-SAMPLE_ALERT_IDS = frozenset({"alt_low_stock_watch", "alt_payroll_cap_monitor", "alt_sensor_temp_critical"})
+# The seeded sample alerts bring their own made-up DEMO data in the query, so they run on any warehouse (one ends OK, two
+# TRIGGERED). Older versions queried demo tables only a development warehouse had (dim_products, silver_employees,
+# silver_telemetry); an untouched alert of that version (same name and query) is replaced at start, a changed one is kept.
+SAMPLE_ALERTS = {
+    "alt_low_stock_watch": {
+        "name": "DEMO: Product low stock",
+        "description": "DEMO data built into the query: counts products below the reorder level of 25 units.",
+        "query": "WITH products AS (SELECT i AS product_id, CAST((i * 37) % 300 AS INTEGER) AS stock_qty FROM range(1, 61) AS t(i)) "
+                 "SELECT COUNT(*) AS low_stock_items FROM products WHERE stock_qty < 25;",
+        "old": ("Critical Product Low Stock Alert", "SELECT COUNT(*) AS low_stock_items FROM dim_products WHERE stock_qty < 25;"),
+    },
+    "alt_payroll_cap_monitor": {
+        "name": "DEMO: Payroll outlier",
+        "description": "DEMO data built into the query: fires when a base salary is above $150,000.",
+        "query": "WITH employees AS (SELECT i AS employee_id, CASE WHEN i = 77 THEN 162000 "
+                 "ELSE CAST(52000 + ((i * 7919) % 98000) AS INTEGER) END AS salary FROM range(1, 121) AS t(i)) "
+                 "SELECT MAX(salary) AS max_salary FROM employees;",
+        "old": ("Executive Payroll Outlier Breach", "SELECT MAX(salary) AS max_salary FROM silver_employees;"),
+    },
+    "alt_sensor_temp_critical": {
+        "name": "DEMO: Sensor temperature",
+        "description": "DEMO data built into the query: fires when a sensor reads above 85 °C.",
+        "query": "WITH readings AS (SELECT i AS reading_id, ROUND(40 + (i * 13) % 45 + (i % 10) / 10.0, 1) AS temp_c FROM range(1, 501) AS t(i)) "
+                 "SELECT MAX(temp_c) AS max_temp FROM readings;",
+        "old": ("Lakehouse Sensor Temp Critical Spikes", "SELECT MAX(temp_c) AS max_temp FROM silver_telemetry;"),
+    },
+}
+SAMPLE_ALERT_IDS = frozenset(SAMPLE_ALERTS)
+
+
+def _replace_untouched_samples(conn: sqlite3.Connection) -> None:
+    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    for aid, spec in SAMPLE_ALERTS.items():
+        old_name, old_query = spec["old"]
+        cur = conn.execute(
+            "UPDATE sql_alerts SET name = ?, description = ?, custom_query = ?, state = 'UNKNOWN', last_value = NULL, "
+            "last_error = NULL, last_evaluated_at = NULL, updated_at = ? WHERE id = ? AND name = ? AND custom_query = ? AND query_id IS NULL",
+            (spec["name"], spec["description"], spec["query"], now_str, aid, old_name, old_query))
+        if cur.rowcount:
+            logger.info("Replaced the old sample alert %s by its DEMO version", aid)
 
 
 def _seed_default_alerts(conn: sqlite3.Connection):
@@ -102,10 +140,10 @@ def _seed_default_alerts(conn: sqlite3.Connection):
         (
             "alt_low_stock_watch",
             "admin",
-            "Critical Product Low Stock Alert",
-            "Monitors warehouse inventory to flag any items falling below safety reorder levels (< 25 units).",
+            SAMPLE_ALERTS["alt_low_stock_watch"]["name"],
+            SAMPLE_ALERTS["alt_low_stock_watch"]["description"],
             None,
-            "SELECT COUNT(*) AS low_stock_items FROM dim_products WHERE stock_qty < 25;",
+            SAMPLE_ALERTS["alt_low_stock_watch"]["query"],
             "wh_starter",
             "warehouse",
             "dbo",
@@ -127,10 +165,10 @@ def _seed_default_alerts(conn: sqlite3.Connection):
         (
             "alt_payroll_cap_monitor",
             "admin",
-            "Executive Payroll Outlier Breach",
-            "Validates that no individual base compensation in silver_employees exceeds the $150,000 threshold.",
+            SAMPLE_ALERTS["alt_payroll_cap_monitor"]["name"],
+            SAMPLE_ALERTS["alt_payroll_cap_monitor"]["description"],
             None,
-            "SELECT MAX(salary) AS max_salary FROM silver_employees;",
+            SAMPLE_ALERTS["alt_payroll_cap_monitor"]["query"],
             "wh_starter",
             "warehouse",
             "dbo",
@@ -152,10 +190,10 @@ def _seed_default_alerts(conn: sqlite3.Connection):
         (
             "alt_sensor_temp_critical",
             "admin",
-            "Lakehouse Sensor Temp Critical Spikes",
-            "Monitors telemetry feed to detect equipment operating at critical temperatures above 85°C.",
+            SAMPLE_ALERTS["alt_sensor_temp_critical"]["name"],
+            SAMPLE_ALERTS["alt_sensor_temp_critical"]["description"],
             None,
-            "SELECT MAX(temp_c) AS max_temp FROM silver_telemetry;",
+            SAMPLE_ALERTS["alt_sensor_temp_critical"]["query"],
             "wh_starter",
             "warehouse",
             "dbo",

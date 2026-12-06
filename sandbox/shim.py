@@ -506,7 +506,13 @@ class _SandboxFs:
         return True
 
     def rm(self, dir, recurse=False):
-        _files("DELETE", "delete", dir)
+        """True when deleted, False when nothing was there; a folder needs recurse=True."""
+        try:
+            _files("DELETE", "delete", dir, recurse="true" if recurse else "false")
+        except RuntimeError as exc:
+            if "(HTTP 404)" in str(exc):
+                return False
+            raise
         return True
 
     def cp(self, from_, to, recurse=False):
@@ -520,11 +526,13 @@ class _SandboxFs:
         return True
 
     def mv(self, from_, to, recurse=False):
+        if _local_path(from_) is None:                # ask first: a refused delete must not leave a copy behind
+            _files("DELETE", "delete", from_, recurse="true" if recurse else "false", check_only="true")
         self.cp(from_, to)
         if _local_path(from_) is not None:
             os.remove(_local_path(from_))
         else:
-            self.rm(from_)
+            self.rm(from_, recurse=recurse)
         return True
 
     def __getattr__(self, name):

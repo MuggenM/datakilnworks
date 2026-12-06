@@ -520,8 +520,27 @@ def upload_file_to_volume(catalog: str, schema: str, volume_name: str, filename:
     }
 
 
-def delete_file_from_volume(catalog: str, schema: str, volume_name: str, rel_path: str) -> bool:
-    """Deletes a file or folder inside a volume (never the volume root). A symbolic link is removed itself, never followed."""
+def volume_entry_kind(catalog: str, schema: str, volume_name: str, rel_path: str) -> Optional[str]:
+    """'dir', 'file' (anything else, a link included: never followed) or None when nothing is there."""
+    parts = split_path(rel_path)
+    if not parts:
+        return "dir"
+    try:
+        dir_fd = open_volume_dir(catalog, schema, volume_name, parts[:-1])
+    except FileNotFoundError:
+        return None
+    try:
+        st = os.stat(parts[-1], dir_fd=dir_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    finally:
+        os.close(dir_fd)
+    return "dir" if stat_mod.S_ISDIR(st.st_mode) else "file"
+
+
+def delete_file_from_volume(catalog: str, schema: str, volume_name: str, rel_path: str, recurse: bool = True) -> bool:
+    """Deletes a file or folder inside a volume (never the volume root). A symbolic link is removed itself, never followed.
+    recurse=False refuses a folder (IsADirectoryError), as dbutils.fs.rm does."""
     parts = split_path(rel_path)
     if not parts:
         raise VolumePathError("Choose a file or folder inside the volume.")
@@ -535,6 +554,8 @@ def delete_file_from_volume(catalog: str, schema: str, volume_name: str, rel_pat
         except FileNotFoundError:
             return False
         if stat_mod.S_ISDIR(st.st_mode):
+            if not recurse:
+                raise IsADirectoryError(f"{rel_path} is a folder")
             shutil.rmtree(parts[-1], dir_fd=dir_fd)         # fd-based: does not follow links inside the tree
         else:
             os.unlink(parts[-1], dir_fd=dir_fd)

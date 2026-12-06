@@ -29,285 +29,149 @@ os.makedirs(METADATA_DIR, exist_ok=True)
 # Dashboard shares: {share_token: {dashboard_id, created_at, created_by, expires_at, access_count}}
 DASHBOARD_SHARES = {}
 
+# The seeded sample dashboard brings its own made-up DEMO data (range()-generated, like the app samples in
+# web/dashboard_apps.py), so it runs on any warehouse. Older versions seeded it on demo tables that only a development
+# warehouse had; an untouched copy of that version (recognised by the fingerprint of its widget ids and queries) is
+# replaced at load, a copy somebody changed is kept.
+_DEMO_EMPLOYEES = (
+    "WITH employees AS (SELECT i AS employee_id, 'Employee ' || i AS full_name, "
+    "(['Engineering','Sales','Finance','Operations','People'])[1 + (i % 5)] AS department, CAST(1 + (i % 4) AS INTEGER) AS rank, "
+    "CAST(52000 + ((i * 7919) % 98000) AS INTEGER) AS salary, "
+    "CAST(ROUND((52000 + ((i * 7919) % 98000)) * (0.05 + (i % 7) / 100.0), 0) AS INTEGER) AS bonus_estimate, "
+    "DATE '2019-01-01' + CAST((i * 97) % 2500 AS INTEGER) AS hire_date FROM range(1, 121) AS t(i)), "
+    "f AS (SELECT * FROM employees WHERE (:department IS NULL OR department = :department) "
+    "AND (:from_date IS NULL OR hire_date >= :from_date) AND (:to_date IS NULL OR hire_date <= :to_date)) "
+)
+_DEMO_TICKERS = (
+    "WITH tickers AS (SELECT 'Demo Company ' || i AS company, 'DMO' || i AS ticker, "
+    "(['Technology','Energy','Health','Finance','Industrials'])[1 + (i % 5)] AS sector, "
+    "ROUND(5 + ((i * 37) % 400) + (i % 10) / 10.0, 1) AS market_cap_b, ROUND(8 + ((i * 13) % 40) + (i % 7) / 7.0, 1) AS pe_ratio "
+    "FROM range(1, 41) AS t(i)), "
+    "f AS (SELECT * FROM tickers WHERE (:sector IS NULL OR sector = :sector)) "
+)
+_DEMO_PRODUCTS = (
+    "WITH products AS (SELECT i AS product_id, (['Kilns','Glazes','Clay','Tools'])[1 + (i % 4)] AS category, "
+    "ROUND(5.99 + ((i * 29) % 495), 2) AS price, CAST((i * 37) % 300 AS INTEGER) AS stock_qty FROM range(1, 61) AS t(i)), "
+    "f AS (SELECT * FROM products WHERE (:category IS NULL OR category = :category)) "
+)
+_DEMO_CUSTOMERS = (
+    "WITH f AS (SELECT 'Customer ' || i AS full_name, (['Enterprise','Mid-Market','SMB'])[1 + (i % 3)] AS segment, "
+    "CAST(20000 + ((i * 4111) % 110000) AS INTEGER) AS annual_spend, DATE '2020-01-01' + CAST((i * 53) % 2100 AS INTEGER) AS join_date "
+    "FROM range(1, 201) AS t(i)) "
+)
+
+OLD_SEEDED_FINGERPRINTS = {
+    # sha256 of json.dumps([[widget id, query], ...]) of the dashboard as versions before 2026-12-06 seeded it
+    "dash_executive_lakehouse": "2d8fa5c3db43f414f873978935198d29460c0bd4f4c0f263b5475436548e68f7",
+}
+
 DEFAULT_DASHBOARDS = [
     {
         "id": "dash_executive_lakehouse",
-        "name": "Executive Lakehouse Overview",
-        "description": "Real-time KPI metrics and visual analytics across workforce, market equity, products, and customer revenue with interactive parameters.",
+        "name": "DEMO: Executive Lakehouse Overview",
+        "description": "A sample dashboard on made-up DEMO data built into its queries (no tables needed): every chart type, "
+                       "filters, and click-to-filter. Point the queries at your own tables, or clone a sample app.",
         "created_at": "2026-09-12 02:30:00",
         "auto_refresh_enabled": False,
         "auto_refresh_interval": 30,
-        "date_range_enabled": True,
-        "date_column": "hire_date",
-        "filters": [
-            {
-                "key": "department",
-                "label": "Department",
-                "type": "select",
-                "dimension": "department",
-                "table": "silver_employees",
-                "default": "ALL"
-            },
-            {
-                "key": "sector",
-                "label": "Market Sector",
-                "type": "select",
-                "dimension": "sector",
-                "table": "nyse_tickers",
-                "default": "ALL"
-            },
-            {
-                "key": "category",
-                "label": "Product Category",
-                "type": "select",
-                "dimension": "category",
-                "table": "dim_products",
-                "default": "ALL"
-            },
-            {
-                "key": "date_range",
-                "label": "Date Range",
-                "type": "daterange",
-                "default": "all_time"
-            }
+        "filters": [],
+        "parameters": [
+            {"id": "department", "type": "select", "label": "Department",
+             "options": ["Engineering", "Sales", "Finance", "Operations", "People"], "default": None},
+            {"id": "sector", "type": "select", "label": "Market sector",
+             "options": ["Technology", "Energy", "Health", "Finance", "Industrials"], "default": None},
+            {"id": "category", "type": "select", "label": "Product category", "options": ["Kilns", "Glazes", "Clay", "Tools"], "default": None},
+            {"id": "from_date", "type": "date", "label": "Hired from", "default": None},
+            {"id": "to_date", "type": "date", "label": "Hired until", "default": None},
         ],
         "widgets": [
-            {
-                "id": "w_kpi_1",
-                "title": "Total Workforce",
-                "type": "kpi",
-                "query": "SELECT COUNT(*) as value FROM silver_employees WHERE (:department IS NULL OR department = :department) AND (:start_date IS NULL OR :start_date = '' OR hire_date >= :start_date) AND (:end_date IS NULL OR :end_date = '' OR hire_date <= :end_date)",
-                "unit": "employees",
-                "width": "col-span-1",
-                "thresholds": {
-                    "enabled": True,
-                    "critical_low": 3,
-                    "warning_low": 4,
-                    "warning_high": None,
-                    "critical_high": None
-                }
-            },
-            {
-                "id": "w_kpi_2",
-                "title": "Annual Payroll",
-                "type": "kpi",
-                "query": "SELECT SUM(salary) as value FROM silver_employees WHERE (:department IS NULL OR department = :department) AND (:start_date IS NULL OR :start_date = '' OR hire_date >= :start_date) AND (:end_date IS NULL OR :end_date = '' OR hire_date <= :end_date)",
-                "unit": "$",
-                "width": "col-span-1",
-                "thresholds": {
-                    "enabled": True,
-                    "critical_low": None,
-                    "warning_low": None,
-                    "warning_high": 600000,
-                    "critical_high": 700000
-                }
-            },
-            {
-                "id": "w_kpi_3",
-                "title": "Total Market Cap (NYSE)",
-                "type": "kpi",
-                "query": "SELECT ROUND(SUM(market_cap_b), 1) as value FROM nyse_tickers WHERE (:sector IS NULL OR sector = :sector)",
-                "unit": "$B",
-                "width": "col-span-1"
-            },
-            {
-                "id": "w_kpi_4",
-                "title": "Total Inventory Value",
-                "type": "kpi",
-                "query": "SELECT ROUND(SUM(price * stock_qty), 2) as value FROM dim_products WHERE (:category IS NULL OR category = :category)",
-                "unit": "$",
-                "width": "col-span-1"
-            },
-            {
-                "id": "w_chart_1",
-                "title": "Average Salary by Department",
-                "type": "bar",
-                "filter_dimension": "department",
-                "query": "SELECT department, ROUND(AVG(salary), 2) as avg_salary FROM silver_employees WHERE (:department IS NULL OR department = :department) AND (:start_date IS NULL OR :start_date = '' OR hire_date >= :start_date) AND (:end_date IS NULL OR :end_date = '' OR hire_date <= :end_date) GROUP BY department ORDER BY avg_salary DESC",
-                "x_col": "department",
-                "y_col": "avg_salary",
-                "unit": "$",
-                "width": "col-span-2",
-                "drill_down": {
-                    "enabled": True,
-                    "target": "sql_editor",
-                    "query_template": "SELECT employee_id, full_name, salary, rank, hire_date FROM silver_employees WHERE department = '{value}' ORDER BY salary DESC"
-                }
-            },
-            {
-                "id": "w_chart_2",
-                "title": "Market Cap Distribution by Sector",
-                "type": "pie",
-                "filter_dimension": "sector",
-                "query": "SELECT sector, ROUND(SUM(market_cap_b), 1) as total_mcap FROM nyse_tickers WHERE (:sector IS NULL OR sector = :sector) GROUP BY sector",
-                "x_col": "sector",
-                "y_col": "total_mcap",
-                "unit": "$B",
-                "width": "col-span-2",
-                "drill_down": {
-                    "enabled": True,
-                    "target": "sql_editor",
-                    "query_template": "SELECT company, ticker, market_cap_b, pe_ratio, sector FROM nyse_tickers WHERE sector = '{value}' ORDER BY market_cap_b DESC"
-                }
-            },
-            {
-                "id": "w_chart_3",
-                "title": "Inventory Valuation by Category",
-                "type": "bar",
-                "filter_dimension": "category",
-                "query": "SELECT category, ROUND(SUM(price * stock_qty), 2) as total_val FROM dim_products WHERE (:category IS NULL OR category = :category) GROUP BY category ORDER BY total_val DESC",
-                "x_col": "category",
-                "y_col": "total_val",
-                "unit": "$",
-                "width": "col-span-2"
-            },
-            {
-                "id": "w_table_1",
-                "title": "Top Enterprise & Mid-Market Accounts",
-                "type": "table",
-                "query": "SELECT full_name, segment, annual_spend, join_date FROM dim_customers ORDER BY annual_spend DESC LIMIT 10",
-                "width": "col-span-2"
-            },
-            {
-                "id": "w_trend_1",
-                "title": "Compensation Momentum",
-                "type": "big_number_trendline",
-                "query": "SELECT hire_date, ROUND(AVG(salary), 0) as avg_comp FROM silver_employees GROUP BY hire_date ORDER BY hire_date",
-                "x_col": "hire_date",
-                "y_col": "avg_comp",
-                "unit": "$",
-                "width": "col-span-1"
-            },
-            {
-                "id": "w_gauge_1",
-                "title": "Customer Quota Target",
-                "type": "gauge",
-                "query": "SELECT ROUND(AVG(annual_spend) / 1000, 1) as quota_pct FROM dim_customers",
-                "x_col": "",
-                "y_col": "quota_pct",
-                "unit": "%",
-                "width": "col-span-1"
-            },
-            {
-                "id": "w_area_1",
-                "title": "Workforce Comp Trajectory",
-                "type": "area",
-                "query": "SELECT hire_date, ROUND(SUM(salary), 0) as total_comp FROM silver_employees GROUP BY hire_date ORDER BY hire_date",
-                "x_col": "hire_date",
-                "y_col": "total_comp",
-                "unit": "$",
-                "width": "col-span-2"
-            },
-            {
-                "id": "w_treemap_1",
-                "title": "Market Cap Treemap",
-                "type": "treemap",
-                "query": "SELECT company, ROUND(market_cap_b, 1) as market_cap FROM nyse_tickers ORDER BY market_cap DESC LIMIT 15",
-                "x_col": "company",
-                "y_col": "market_cap",
-                "unit": "$B",
-                "width": "col-span-2"
-            },
-            {
-                "id": "w_radar_1",
-                "title": "Department Comp Radar",
-                "type": "radar",
-                "query": "SELECT department, ROUND(AVG(salary)/1000, 1) as comp_k FROM silver_employees GROUP BY department",
-                "x_col": "department",
-                "y_col": "comp_k",
-                "unit": "k",
-                "width": "col-span-2"
-            },
-            {
-                "id": "w_funnel_1",
-                "title": "Account Segment Funnel",
-                "type": "funnel",
-                "query": "SELECT segment, COUNT(*) as accounts FROM dim_customers GROUP BY segment ORDER BY accounts DESC",
-                "x_col": "segment",
-                "y_col": "accounts",
-                "width": "col-span-2"
-            },
-            {
-                "id": "w_pivot_1",
-                "title": "Workforce Headcount Pivot Table",
-                "type": "pivot_table",
-                "query": "SELECT department, rank, COUNT(*) as headcount FROM silver_employees GROUP BY department, rank ORDER BY department, rank",
-                "x_col": "department",
-                "y_col": "headcount",
-                "z_col": "rank",
-                "width": "col-span-2"
-            },
-            {
-                "id": "w_scatter_1",
-                "title": "Salary vs Bonus Analysis",
-                "type": "scatter",
-                "query": "SELECT employee_id, full_name, salary, bonus_estimate, department FROM silver_employees WHERE salary IS NOT NULL AND bonus_estimate IS NOT NULL AND (:start_date IS NULL OR :start_date = '' OR hire_date >= :start_date) AND (:end_date IS NULL OR :end_date = '' OR hire_date <= :end_date)",
-                "x_col": "salary",
-                "y_col": "bonus_estimate",
-                "unit": "$",
-                "width": "col-span-2",
-                "drill_down": {
-                    "enabled": True,
-                    "target": "sql_editor",
-                    "query_template": "SELECT employee_id, full_name, department, rank, salary, bonus_estimate, hire_date FROM silver_employees WHERE employee_id = '{employee_id}'"
-                }
-            },
-            {
-                "id": "w_scatter_2",
-                "title": "Market Cap vs P/E Ratio",
-                "type": "scatter",
-                "query": "SELECT market_cap_b, pe_ratio FROM nyse_tickers WHERE market_cap_b IS NOT NULL AND pe_ratio IS NOT NULL",
-                "x_col": "market_cap_b",
-                "y_col": "pe_ratio",
-                "unit": "",
-                "width": "col-span-2"
-            },
-            {
-                "id": "w_scatter_3",
-                "title": "Employee Rank vs Compensation",
-                "type": "scatter",
-                "query": "SELECT rank, salary FROM silver_employees WHERE rank IS NOT NULL AND salary IS NOT NULL",
-                "x_col": "rank",
-                "y_col": "salary",
-                "unit": "$",
-                "width": "col-span-2"
-            },
-            {
-                "id": "w_heatmap_1",
-                "title": "Department vs Rank Headcount Matrix",
-                "type": "heatmap",
-                "query": "SELECT department, CAST(rank AS VARCHAR) as rank_level, COUNT(*) as headcount FROM silver_employees GROUP BY department, rank ORDER BY department, rank",
-                "x_col": "department",
-                "y_col": "headcount",
-                "z_col": "rank_level",
-                "unit": "employees",
-                "width": "col-span-2"
-            },
-            {
-                "id": "w_heatmap_2",
-                "title": "Product Category Inventory Heatmap",
-                "type": "heatmap",
-                "query": "SELECT category, CASE WHEN stock_qty < 50 THEN 'Low' WHEN stock_qty < 150 THEN 'Medium' ELSE 'High' END as stock_level, SUM(price * stock_qty) as total_value FROM dim_products GROUP BY category, stock_level ORDER BY category, stock_level",
-                "x_col": "category",
-                "y_col": "total_value",
-                "z_col": "stock_level",
-                "unit": "$",
-                "width": "col-span-2"
-            },
-            {
-                "id": "w_heatmap_3",
-                "title": "Customer Segment vs Spending Tier",
-                "type": "heatmap",
-                "query": "SELECT segment, CASE WHEN annual_spend < 50000 THEN 'Tier 1' WHEN annual_spend < 80000 THEN 'Tier 2' ELSE 'Tier 3' END as spend_tier, COUNT(*) as customer_count FROM dim_customers GROUP BY segment, spend_tier ORDER BY segment, spend_tier",
-                "x_col": "segment",
-                "y_col": "customer_count",
-                "z_col": "spend_tier",
-                "unit": "customers",
-                "width": "col-span-2"
-            }
+            {"id": "w_about", "title": "About this dashboard", "type": "text", "width": "col-span-4", "query": "",
+             "markdown": "**DEMO data.** Every number here is made up inside the widget's own query, so this dashboard runs on any "
+                         "warehouse. Use the filters above, or click a bar or slice to filter by it."},
+            {"id": "w_kpi_1", "title": "Total Workforce", "type": "kpi", "unit": "employees", "width": "col-span-1",
+             "query": _DEMO_EMPLOYEES + "SELECT COUNT(*) AS value FROM f",
+             "thresholds": {"enabled": True, "critical_low": 10, "warning_low": 20, "warning_high": None, "critical_high": None}},
+            {"id": "w_kpi_2", "title": "Annual Payroll", "type": "kpi", "unit": "$", "width": "col-span-1",
+             "query": _DEMO_EMPLOYEES + "SELECT COALESCE(SUM(salary), 0) AS value FROM f",
+             "thresholds": {"enabled": True, "critical_low": None, "warning_low": None, "warning_high": 12000000, "critical_high": 13000000}},
+            {"id": "w_kpi_3", "title": "Total Market Cap", "type": "kpi", "unit": "$B", "width": "col-span-1",
+             "query": _DEMO_TICKERS + "SELECT ROUND(COALESCE(SUM(market_cap_b), 0), 1) AS value FROM f"},
+            {"id": "w_kpi_4", "title": "Total Inventory Value", "type": "kpi", "unit": "$", "width": "col-span-1",
+             "query": _DEMO_PRODUCTS + "SELECT ROUND(COALESCE(SUM(price * stock_qty), 0), 2) AS value FROM f"},
+            {"id": "w_chart_1", "title": "Average Salary by Department", "type": "bar", "filter_dimension": "department",
+             "unit": "$", "width": "col-span-2", "x_col": "department", "y_col": "avg_salary",
+             "query": _DEMO_EMPLOYEES + "SELECT department, ROUND(AVG(salary), 2) AS avg_salary FROM f GROUP BY department ORDER BY avg_salary DESC"},
+            {"id": "w_chart_2", "title": "Market Cap by Sector", "type": "pie", "filter_dimension": "sector",
+             "unit": "$B", "width": "col-span-2", "x_col": "sector", "y_col": "total_mcap",
+             "query": _DEMO_TICKERS + "SELECT sector, ROUND(SUM(market_cap_b), 1) AS total_mcap FROM f GROUP BY sector ORDER BY sector"},
+            {"id": "w_chart_3", "title": "Inventory Valuation by Category", "type": "bar", "filter_dimension": "category",
+             "unit": "$", "width": "col-span-2", "x_col": "category", "y_col": "total_val",
+             "query": _DEMO_PRODUCTS + "SELECT category, ROUND(SUM(price * stock_qty), 2) AS total_val FROM f GROUP BY category ORDER BY total_val DESC"},
+            {"id": "w_table_1", "title": "Top Accounts", "type": "table", "width": "col-span-2",
+             "query": _DEMO_CUSTOMERS + "SELECT full_name, segment, annual_spend, join_date FROM f ORDER BY annual_spend DESC, full_name LIMIT 10"},
+            {"id": "w_trend_1", "title": "Compensation Momentum", "type": "big_number_trendline", "unit": "$", "width": "col-span-1",
+             "x_col": "hire_year", "y_col": "avg_comp",
+             "query": _DEMO_EMPLOYEES + "SELECT CAST(year(hire_date) AS VARCHAR) AS hire_year, ROUND(AVG(salary), 0) AS avg_comp FROM f GROUP BY 1 ORDER BY 1"},
+            {"id": "w_gauge_1", "title": "Customer Quota Target", "type": "gauge", "unit": "%", "width": "col-span-1",
+             "x_col": "", "y_col": "quota_pct",
+             "query": _DEMO_CUSTOMERS + "SELECT ROUND(AVG(annual_spend) / 1000, 1) AS quota_pct FROM f"},
+            {"id": "w_area_1", "title": "Workforce Comp Trajectory", "type": "area", "unit": "$", "width": "col-span-2",
+             "x_col": "hire_year", "y_col": "total_comp",
+             "query": _DEMO_EMPLOYEES + "SELECT CAST(year(hire_date) AS VARCHAR) AS hire_year, SUM(salary) AS total_comp FROM f GROUP BY 1 ORDER BY 1"},
+            {"id": "w_treemap_1", "title": "Market Cap Treemap", "type": "treemap", "unit": "$B", "width": "col-span-2",
+             "x_col": "company", "y_col": "market_cap",
+             "query": _DEMO_TICKERS + "SELECT company, market_cap_b AS market_cap FROM f ORDER BY market_cap DESC LIMIT 15"},
+            {"id": "w_radar_1", "title": "Department Comp Radar", "type": "radar", "unit": "k", "width": "col-span-2",
+             "x_col": "department", "y_col": "comp_k",
+             "query": _DEMO_EMPLOYEES + "SELECT department, ROUND(AVG(salary) / 1000, 1) AS comp_k FROM f GROUP BY department ORDER BY department"},
+            {"id": "w_funnel_1", "title": "Account Segment Funnel", "type": "funnel", "width": "col-span-2",
+             "x_col": "segment", "y_col": "accounts",
+             "query": _DEMO_CUSTOMERS + "SELECT segment, COUNT(*) AS accounts FROM f GROUP BY segment ORDER BY accounts DESC"},
+            {"id": "w_pivot_1", "title": "Workforce Headcount Pivot Table", "type": "pivot_table", "width": "col-span-2",
+             "x_col": "department", "y_col": "headcount", "z_col": "rank",
+             "query": _DEMO_EMPLOYEES + "SELECT department, rank, COUNT(*) AS headcount FROM f GROUP BY department, rank ORDER BY department, rank"},
+            {"id": "w_scatter_1", "title": "Salary vs Bonus", "type": "scatter", "unit": "$", "width": "col-span-2",
+             "x_col": "salary", "y_col": "bonus_estimate",
+             "query": _DEMO_EMPLOYEES + "SELECT employee_id, full_name, salary, bonus_estimate, department FROM f"},
+            {"id": "w_scatter_2", "title": "Market Cap vs P/E Ratio", "type": "scatter", "unit": "", "width": "col-span-2",
+             "x_col": "market_cap_b", "y_col": "pe_ratio",
+             "query": _DEMO_TICKERS + "SELECT market_cap_b, pe_ratio FROM f"},
+            {"id": "w_scatter_3", "title": "Employee Rank vs Compensation", "type": "scatter", "unit": "$", "width": "col-span-2",
+             "x_col": "rank", "y_col": "salary",
+             "query": _DEMO_EMPLOYEES + "SELECT rank, salary FROM f"},
+            {"id": "w_heatmap_1", "title": "Department vs Rank Headcount Matrix", "type": "heatmap", "unit": "employees", "width": "col-span-2",
+             "x_col": "department", "y_col": "headcount", "z_col": "rank_level",
+             "query": _DEMO_EMPLOYEES + "SELECT department, CAST(rank AS VARCHAR) AS rank_level, COUNT(*) AS headcount FROM f "
+                                        "GROUP BY department, rank ORDER BY department, rank"},
+            {"id": "w_heatmap_2", "title": "Product Category Inventory Heatmap", "type": "heatmap", "unit": "$", "width": "col-span-2",
+             "x_col": "category", "y_col": "total_value", "z_col": "stock_level",
+             "query": _DEMO_PRODUCTS + "SELECT category, CASE WHEN stock_qty < 50 THEN 'Low' WHEN stock_qty < 150 THEN 'Medium' ELSE 'High' END "
+                                       "AS stock_level, ROUND(SUM(price * stock_qty), 2) AS total_value FROM f GROUP BY 1, 2 ORDER BY 1, 2"},
+            {"id": "w_heatmap_3", "title": "Customer Segment vs Spending Tier", "type": "heatmap", "unit": "customers", "width": "col-span-2",
+             "x_col": "segment", "y_col": "customer_count", "z_col": "spend_tier",
+             "query": _DEMO_CUSTOMERS + "SELECT segment, CASE WHEN annual_spend < 50000 THEN 'Tier 1' WHEN annual_spend < 80000 THEN 'Tier 2' "
+                                        "ELSE 'Tier 3' END AS spend_tier, COUNT(*) AS customer_count FROM f GROUP BY 1, 2 ORDER BY 1, 2"},
         ]
     }
 ]
+
+
+def _seeded_fingerprint(widgets: List[Dict[str, Any]]) -> str:
+    return hashlib.sha256(json.dumps([[w.get("id"), w.get("query")] for w in widgets]).encode()).hexdigest()
+
+
+def _replace_untouched_seeds(dashboards: List[Dict[str, Any]]) -> bool:
+    """Swaps an old seeded dashboard nobody changed for the current DEMO one (same id, so links and grants still apply)."""
+    changed = False
+    for i, d in enumerate(dashboards):
+        old = OLD_SEEDED_FINGERPRINTS.get(d.get("id"))
+        if old and _seeded_fingerprint(d.get("widgets") or []) == old:
+            fresh = next(x for x in DEFAULT_DASHBOARDS if x["id"] == d["id"])
+            dashboards[i] = json.loads(json.dumps(fresh))
+            changed = True
+            logger.info("Replaced the old sample dashboard %s by its DEMO version", d["id"])
+    return changed
+
 
 def load_dashboards_store() -> List[Dict[str, Any]]:
     if not os.path.exists(DASHBOARDS_FILE):
@@ -317,6 +181,8 @@ def load_dashboards_store() -> List[Dict[str, Any]]:
         with open(DASHBOARDS_FILE, "r") as f:
             data = json.load(f)
             dashboards = data.get("dashboards", DEFAULT_DASHBOARDS)
+            if _replace_untouched_seeds(dashboards):
+                save_dashboards_store(dashboards)
             # Ensure filters list is present
             for d in dashboards:
                 if "filters" not in d:
