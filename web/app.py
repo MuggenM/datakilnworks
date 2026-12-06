@@ -3680,10 +3680,17 @@ async def run_sql_as(payload: QueryRequest, current_user: Dict[str, Any], client
                     llm_timer.daemon = True
                     llm_timer.start()
                 try:
-                    try:                              # where unqualified and two-part names resolve, as on a compute node
-                        cur.sql(f'USE "{payload.catalog or "warehouse"}"')
+                    # Where unqualified and two-part names resolve, as on a compute node and a Ray actor: the catalog's `dbo`
+                    # schema (duckrun's default) when it has one. A plain `USE "<catalog>"` lands in `main`, so `FROM people`
+                    # failed in-process ("did you mean dbo.people"); it went unnoticed while Ray answered nearly every query.
+                    cat_q = '"' + (payload.catalog or "warehouse").replace('"', '""') + '"'
+                    try:
+                        cur.sql(f'USE {cat_q}.dbo')
                     except Exception:
-                        pass
+                        try:
+                            cur.sql(f'USE {cat_q}')
+                        except Exception:
+                            pass
                     res = cur.sql(run_sql)
                     if res is not None and hasattr(res, "df"):
                         df = res.df()

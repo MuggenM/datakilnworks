@@ -84,6 +84,11 @@ with TestClient(app_module.app, client=("203.0.113.7", 50000)) as cl:
     check("the first query answers", r.status_code == 200 and body.get("success") and body.get("rows") == [{"answer": 42}], (r.status_code, r.text[:300]))
     check(f"...without waiting for Ray ({took:.2f} s)", took < 12, took)
     check("...in-process", not str(body.get("executed_by", "")).startswith("ray-worker"), body.get("executed_by"))
+    r = cl.post("/api/sql/execute", json={"query": "CREATE TABLE warehouse.dbo.people AS SELECT 1 AS id", "warehouse_id": "wh_starter"})
+    check("a table is created", r.status_code == 200 and r.json().get("success"), r.text[:300])
+    r = cl.post("/api/sql/execute", json={"query": "SELECT id FROM people", "warehouse_id": "wh_etl_batch"}).json()   # no Ray pool
+    check("an unqualified name resolves in-process too (catalog's dbo)", r.get("success") and r.get("rows") == [{"id": 1}]
+          and not str(r.get("executed_by", "")).startswith("ray-worker"), (r.get("executed_by"), r.get("error"), r.get("rows")))
     check("the pool comes up on its own", wait_until(lambda: M.use_pool("wh_starter", 1)))
     r = cl.post("/api/sql/execute", json={"query": "SELECT 6 * 7 AS answer", "warehouse_id": "wh_starter"})
     body = r.json() if r.status_code == 200 else {}
