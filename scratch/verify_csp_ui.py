@@ -87,6 +87,18 @@ try:
         STEP[0] = "running the test query"
         page.evaluate("() => { const d = Alpine.$data(document.body); (d.runQuery || d.executeQuery || d.runSql).call(d); }"); page.wait_for_timeout(4000)
         check("a query runs and its result is shown", "42" in page.inner_text("body"))
+        STEP[0] = "long text in the result grid (hand test H2)"
+        page.evaluate("() => { window._monacoEditor.setValue(\"SELECT repeat('word ', 200) AS long_text, 'line1' || chr(10) || 'line2' AS two_lines, 7 AS n, 'short words here' AS short_text\"); }")
+        page.evaluate("() => { const d = Alpine.$data(document.body); (d.runQuery || d.executeQuery || d.runSql).call(d); }")
+        page.wait_for_function("() => (Alpine.$data(document.body).queryResult?.columns || []).some(c => c.name === 'long_text')", timeout=30000)
+        page.wait_for_timeout(500)
+        cells = page.evaluate("""() => { const g = document.querySelector('.sql-results-grid'); const tds = g.querySelector('tbody tr').querySelectorAll('td');
+            const cols = Alpine.$data(document.body).queryResult.columns.map(c => c.name);
+            const box = n => { const td = tds[cols.indexOf(n) + 1]; const rg = document.createRange(); rg.selectNodeContents(td); const r = rg.getBoundingClientRect(); return { w: r.width, h: r.height }; };
+            return { long: box('long_text'), two: box('two_lines'), n: box('n'), short: box('short_text') }; }""")
+        check("a long text wraps in its cell instead of one long line", cells["long"]["w"] <= 660 and cells["long"]["h"] > 3 * cells["n"]["h"], cells)
+        check("...line breaks in a value are shown", cells["two"]["h"] > 1.5 * cells["n"]["h"], cells)
+        check("...and short values stay on one line", abs(cells["short"]["h"] - cells["n"]["h"]) < 2, cells)
         for name, fn in (("IAM dialog", "openIamModal"), ("two-factor dialog", "openMfa"), ("sessions dialog", "openSessions"), ("settings", "openSettingsModal")):
             STEP[0] = name
             page.evaluate(f"() => {{ const d = Alpine.$data(document.body); if (d.{fn}) d.{fn}(); }}"); page.wait_for_timeout(1500)
