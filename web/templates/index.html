@@ -3432,19 +3432,23 @@
                 <div class="flex items-center space-x-2">
                   <!-- Model Selector Pill -->
                   <div class="relative" x-data="{ openModel: false }">
-                    <button @click="openModel = !openModel" class="flex items-center space-x-1 px-2 py-0.5 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-dbx-border rounded text-[11px] text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white transition">
+                    <button type="button" data-testid="copilot-model-menu" @click="openModel = !openModel" class="flex items-center space-x-1 px-2 py-0.5 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-dbx-border rounded text-[11px] text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white transition">
                       <i class="ph ph-cpu text-purple-500"></i>
                       <span x-text="copilotModel || copilotProvider || 'Auto'"></span>
                       <i class="ph ph-caret-down text-[9px] text-slate-400"></i>
                     </button>
                     <div x-show="openModel" @click.outside="openModel = false" class="absolute right-0 mt-1 w-56 bg-white dark:bg-slate-900 border border-slate-200 dark:border-dbx-border rounded-lg shadow-xl py-1 z-50 text-[11px]">
                       <div class="px-2.5 py-1 text-[10px] font-bold text-slate-400 uppercase">Provider / Model</div>
+                      <div x-show="!copilotProviders.length" class="px-2.5 py-1.5 text-slate-500">No LLM is set up for the copilot.</div>
                       <template x-for="p in copilotProviders" :key="p.id">
                         <div>
-                          <button @click="copilotProvider = p.id; copilotModel = (p.models && p.models[0]) || ''; openModel = false" class="w-full text-left px-2.5 py-1 hover:bg-purple-50 dark:hover:bg-purple-950/50 flex items-center justify-between text-slate-700 dark:text-slate-300">
-                            <span x-text="p.name"></span>
-                            <span x-show="copilotProvider === p.id" class="text-purple-600 dark:text-purple-400 font-bold">✓</span>
-                          </button>
+                          <div class="px-2.5 pt-1.5 text-[10px] font-semibold text-slate-500" x-text="p.name"></div>
+                          <template x-for="m in (p.models || [])" :key="p.id + '/' + m">
+                            <button type="button" data-testid="copilot-model" @click="copilotProvider = p.id; copilotModel = m; openModel = false" class="w-full text-left pl-4 pr-2.5 py-1 hover:bg-purple-50 dark:hover:bg-purple-950/50 flex items-center justify-between text-slate-700 dark:text-slate-300 font-mono">
+                              <span data-testid="copilot-model-name" x-text="m"></span>
+                              <span x-show="copilotProvider === p.id && copilotModel === m" class="text-purple-600 dark:text-purple-400 font-bold">✓</span>
+                            </button>
+                          </template>
                         </div>
                       </template>
                     </div>
@@ -3460,7 +3464,7 @@
               <!-- Input Box -->
               <div class="relative flex items-center">
                 <input x-ref="copilotInput" type="text" x-model="copilotPrompt" @keydown.enter.prevent="generateCopilotSql()" @keydown.escape.prevent="closeCopilot()"
-                       placeholder="Ask Copilot to generate or edit SQL... (e.g., 'Find top 5 departments by average salary with headcount')"
+                       placeholder="Ask Copilot to generate or edit SQL... (e.g., 'count the orders per month')"
                        class="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-dbx-border focus:border-purple-500 dark:focus:border-purple-500 rounded-lg px-3 py-2 text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-1 focus:ring-purple-500 pr-24" />
                 
                 <button @click="generateCopilotSql()" :disabled="isCopilotGenerating || !copilotPrompt.trim()"
@@ -16847,7 +16851,7 @@
                   <option value="openai">OpenAI (Cloud)</option>
                   <option value="gemini">Google Gemini (Cloud)</option>
                   <option value="anthropic">Anthropic Claude (Cloud)</option>
-                  <option value="heuristic">Offline Heuristic Engine</option>
+                  <option value="heuristic">Offline keyword engine (Genie only; the SQL copilot always needs an LLM)</option>
                 </select>
               </div>
             </div>
@@ -25614,8 +25618,11 @@
             if (res.ok) {
               const data = await res.json();
               this.copilotProviders = data.providers || [];
-              if (data.default_provider) this.copilotProvider = data.default_provider;
-              if (data.default_model) this.copilotModel = data.default_model;
+              const still = this.copilotProviders.find(p => p.id === this.copilotProvider && (p.models || []).includes(this.copilotModel));
+              if (!still) {          // a choice of an earlier session or a removed model: back to the default
+                this.copilotProvider = data.default_provider || 'auto';
+                this.copilotModel = data.default_model || '';
+              }
             }
           } catch (e) {
             console.warn('Could not fetch Copilot providers:', e);

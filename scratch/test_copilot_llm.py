@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""The SQL copilot uses the ai_query server (local OpenAI-compatible LLM, allowed models only) for admins and power users, and
+never invents a query (hand test J2: without an LLM it answered `SELECT * FROM <first table> LIMIT 25` from a keyword engine
+that named dev-only demo tables, and rewrote an LLM's `FROM customers` to the demo table `dim_customers`).
+    ci/run_test.sh copilot_llm
+Throwaway warehouse with a Delta table `orders`; an in-process fake OpenAI-compatible server on 127.0.0.1."""
+import json, os, sys, tempfile, threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+TMP = tempfile.mkdtemp(prefix="copl_")
+WH = os.path.join(TMP, "warehouse")
+for d in (f"{WH}/dbo", f"{WH}/.metadata", f"{TMP}/nb/Shared"): os.makedirs(d)
+os.environ.update(WAREHOUSE_DIR=WH, NOTEBOOKS_DIR=f"{TMP}/nb", INIT_ADMIN_USERNAME="admin", LOGIN_THROTTLE="off", CONTROLLER_URL="http://127.0.0.1:9",
+                  WH_STARTER_ENDPOINT="http://127.0.0.1:9", WH_ANALYTICS_PRO_ENDPOINT="http://127.0.0.1:9", WH_ETL_BATCH_ENDPOINT="http://127.0.0.1:9",
+                  OLLAMA_HOST="http://127.0.0.1:9", LMSTUDIO_HOST="http://127.0.0.1:9",
+                  INIT_ADMIN_PASSWORD_HASH="pbkdf2_sha256$100000$d08ef6c2826b1edc9dc90b321eea092d$e5fe10db63818165f3fef39c3d8bfb37a2ad54a29c96b4de42ca5605f964d73d")
+for v in ("GOVERNANCE_REQUIRE_AUTH", "JWT_SECRET_KEY", "DKW_SECRETS_DIR", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY"):
+    os.environ.pop(v, None)
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+
+FAIL = []
+def check(n, c, d=""):
+    print(f"  [{'PASS' if c else 'FAIL'}] {n}" + (f" -> {str(d)[:400]}" if d != "" and not c else ""), flush=True)
+    if not c: FAIL.append(n)
+
+
+class Fake:
+    """An OpenAI-compatible server: answers `content` (or HTTP `status`) and records every POST body."""
+    def __init__(self):
+        self.posts, self.content, self.status = [], "", 200
+        fake = self
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a): pass
+            def do_GET(self):
+                body = json.dumps({"data": [{"id": "small-model"}, {"id": "big-model"}]}).encode()
+                self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+            def do_POST(self):
+                fake.posts.append((self.path, json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")))
+                body = json.dumps({"choices": [{"message": {"role": "assistant", "content": fake.content}}]} if fake.status == 200 else {"error": "x"}).encode()
+                self.send_response(fake.status); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.url = f"http://127.0.0.1:{self.server.server_port}/v1"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+
+import pyarrow as pa  # noqa: E402
+from deltalake import write_deltalake  # noqa: E402
+write_deltalake(f"{WH}/dbo/orders", pa.table({"order_id": [1, 2, 3], "amount": [9.5, 3.0, 7.25]}))
+
+from fastapi.testclient import TestClient  # noqa: E402
+from web import auth, llm_settings  # noqa: E402
+import web.app as app_module  # noqa: E402
+from web import genie  # noqa: E402
+genie.OLLAMA_CANDIDATE_HOSTS[:] = []          # never a real Ollama / LM Studio of the machine the test runs on
+genie.LMSTUDIO_CANDIDATE_HOSTS[:] = []
+
+auth.create_user("pat", "userpass1234", "Pat", role="power_user")
+auth.create_user("uma", "userpass1234", "Uma", role="user")
+with auth.get_db_connection() as c:
+    c.execute("UPDATE users SET must_change_password = 0")
+
+
+def client(name):
+    cl = TestClient(app_module.app, client=("203.0.113.7", 50000))
+    cl.cookies.set(auth.COOKIE_NAME, auth.create_access_token(auth.get_user_by_username(name)))
+    return cl
+
+
+ADMIN, POWER, USER = client("admin"), client("pat"), client("uma")
+fake = Fake()
+gen = lambda cl, **kw: cl.post("/api/sql/copilot/generate", json={"prompt": "count the rows of the table orders", **kw}).json()
+
+print("no LLM at all")
+r = gen(ADMIN)
+check("without an LLM the copilot says so", r.get("success") is False and "No LLM" in (r.get("error") or ""), r)
+check("...and invents no query", not r.get("sql"), r)
+prov = ADMIN.get("/api/sql/copilot/providers").json()
+check("...and lists no keyword engine", not any(p.get("id") == "heuristic" for p in prov.get("providers", [])) and prov.get("default_provider") in (None, ""), prov)
+
+llm_settings.save_llm_config({"local_openai_base_url": fake.url, "ai_query_models": ["small-model", "big-model"]})
+
+print("providers")
+prov = ADMIN.get("/api/sql/copilot/providers").json()
+local = [p for p in prov.get("providers", []) if p.get("id") == "local"]
+check("an admin sees the ai_query server with its allowed models", local and local[0].get("models") == ["small-model", "big-model"], prov)
+check("...as the default", prov.get("default_provider") == "local" and prov.get("default_model") == "small-model", prov)
+check("...and its address is not sent to the browser", fake.url not in json.dumps(prov), prov)
+check("a power user sees it too", any(p.get("id") == "local" for p in POWER.get("/api/sql/copilot/providers").json().get("providers", [])))
+check("a plain user does not", not any(p.get("id") == "local" for p in USER.get("/api/sql/copilot/providers").json().get("providers", [])))
+
+print("generating")
+fake.content = json.dumps({"sql": "SELECT count(*) AS n FROM customers", "explanation": "Counts rows.", "tables_used": ["customers"]})
+r = gen(ADMIN)
+check("the admin gets the model's SQL unchanged (no rewrite to demo tables)", r.get("success") is True and r.get("sql") == "SELECT count(*) AS n FROM customers", r)
+check("...from the local server", r.get("provider") == "local" and r.get("model") == "small-model", r)
+path, body = fake.posts[-1] if fake.posts else ("", {})
+check("...the request went to the configured server with the allowed model", path == "/v1/chat/completions" and body.get("model") == "small-model", (path, body.get("model")))
+msgs = body.get("messages") or [{}]
+check("...the schema (table orders, its columns) is in the system prompt", msgs[0].get("role") == "system" and "orders" in msgs[0].get("content", "") and "amount" in msgs[0].get("content", ""), msgs[0].get("content", "")[:300])
+check("...no demo table is named in the prompt", "silver_employees" not in json.dumps(body) and "nyse_tickers" not in json.dumps(body))
+check("...the question is the user's message", msgs[-1].get("role") == "user" and "count the rows of the table orders" in msgs[-1].get("content", ""), msgs[-1])
+fake.content = "Here you go:\n```sql\nSELECT count(*) FROM orders\n```"
+r = gen(POWER, provider="local", model="big-model")
+check("a power user gets SQL from a fenced code block", r.get("success") is True and r.get("sql") == "SELECT count(*) FROM orders" and fake.posts[-1][1].get("model") == "big-model", r)
+fake.content = "I cannot help with that."
+r = gen(ADMIN, provider="local")
+check("an answer without SQL is an error, not a guess", r.get("success") is False and not r.get("sql"), r)
+
+print("refusals")
+n = len(fake.posts)
+r = gen(ADMIN, provider="local", model="not-allowed")
+check("a model that is not allowed is refused", r.get("success") is False and "not allowed" in (r.get("error") or ""), r)
+r = gen(USER, provider="local", model="small-model")
+check("a plain user cannot use the ai_query server", r.get("success") is False and "administrators and power users" in (r.get("error") or ""), r)
+r = gen(USER)
+check("...nor by default", r.get("success") is False and not r.get("sql"), r)
+check("...and nothing reached the server", len(fake.posts) == n, len(fake.posts) - n)
+r = gen(ADMIN, provider="heuristic")
+check("the keyword engine is gone", r.get("success") is False and not r.get("sql"), r)
+fake.status = 500
+r = gen(ADMIN)
+check("a failing server is an error, never a fallback query", r.get("success") is False and not r.get("sql") and "500" in (r.get("error") or ""), r)
+
+print()
+print("FAILED: " + ", ".join(FAIL) if FAIL else "ALL PASSED")
+os._exit(1 if FAIL else 0)

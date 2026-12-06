@@ -419,6 +419,9 @@
   {
    "name": "workspace_text_edit",
    "extras": ""
+  },
+  {
+   "name": "copilot_llm"
   }
  ],
  "ui": [
@@ -490,6 +493,9 @@
   },
   {
    "name": "result_markdown_ui"
+  },
+  {
+   "name": "copilot_llm_ui"
   }
  ]
 }

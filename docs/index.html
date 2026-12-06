@@ -743,6 +743,7 @@ SELECT name, region FROM warehouse.hr.employees;
           <li>Multi-statement batch execution with isolated result tabs.</li>
           <li>Execution cancellation via the <kbd>Escape</kbd> key or Cancel button.</li>
           <li>Interactive <code>EXPLAIN</code> and <code>EXPLAIN ANALYZE</code> query plan visualizer.</li>
+          <li><strong>Copilot</strong> (<kbd>Ctrl</kbd>+<kbd>I</kbd>): describe a query in words and an LLM writes the SQL from the tables you can read (their names, columns and a few masked sample rows go into the prompt). It needs an LLM: for administrators and power users the local server of <a href="#ai-query-llm">ai_query</a> with its allowed models, otherwise an Ollama, LM Studio or cloud provider set up under <em>Settings &gt; LLM</em>. Pick the model in the copilot's model menu. Without an LLM, or when the model gives no SQL, the copilot says so; it never makes up a query. Check the SQL before you run it.</li>
         </ul>
 
         <h3 id="saved-queries">Saved Queries</h3>
