@@ -252,15 +252,15 @@ def execute_query(req: ComputeExecuteRequest):
                 "is_mutation": False
             }
 
-        # Switch catalog context if specified
-        if req.catalog and req.catalog != "warehouse":
+        # The catalog unqualified and two-part names resolve in: its `dbo` schema (duckrun's default) when it has one. A plain
+        # `USE "<catalog>"` lands in `main`, where `FROM people` was "does not exist (did you mean dbo.people)".
+        target = (cur if cur else conn)
+        cat_q = '"' + (req.catalog or "warehouse").replace('"', '""') + '"'
+        try:
+            target.sql(f"USE {cat_q}.dbo;")
+        except Exception:
             try:
-                (cur if cur else conn).sql(f'USE "{req.catalog}";')
-            except Exception:
-                pass
-        else:
-            try:
-                (cur if cur else conn).sql("USE warehouse;")
+                target.sql(f"USE {cat_q};")
             except Exception:
                 pass
 

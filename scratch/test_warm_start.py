@@ -87,6 +87,8 @@ import pandas as pd
 from deltalake import write_deltalake
 os.makedirs(TMP + "/warehouse/sales", exist_ok=True)
 write_deltalake(TMP + "/warehouse/sales/orders", pd.DataFrame({"id": [1, 2, 3]}))
+os.makedirs(TMP + "/warehouse/dbo", exist_ok=True)
+write_deltalake(TMP + "/warehouse/dbo/people", pd.DataFrame({"id": [7]}))
 from fastapi.testclient import TestClient
 from web import compute_worker as cw
 c = TestClient(cw.app); H = {"X-Compute-Token": "t"}
@@ -94,4 +96,8 @@ check("it needs the compute token", c.post("/api/compute/warmup", json={"tables"
 r = c.post("/api/compute/warmup", json={"tables": ["warehouse.sales.orders", "warehouse.sales.nope", "x; drop table y", "a.b"]}, headers=H).json()
 t = r["tables"]
 check("a real table is read, a missing one and bad names are reported per table, nothing else is returned", t["warehouse.sales.orders"] == "ok" and t["warehouse.sales.nope"] != "ok" and t["x; drop table y"] == "not a catalog.schema.table name" and t["a.b"].startswith("not a") and set(r) == {"success", "node_id", "tables"}, r)
+print("the worker's queries")
+for cat in (None, "warehouse"):
+    r = c.post("/api/compute/execute", json={"query": "SELECT id FROM people", "catalog": cat}, headers=H).json()
+    check(f"an unqualified name resolves in the catalog's dbo schema (catalog {cat})", r.get("success") and r.get("rows") in ([{"id": 7}], [[7]]), r)
 print("FAILED: " + ", ".join(FAIL) if FAIL else "ALL PASS"); sys.exit(1 if FAIL else 0)
