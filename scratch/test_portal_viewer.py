@@ -320,6 +320,31 @@ try:
     portal_apps.EXPORT_LIMITER.reset()
     codes = [J.get(f"/portal/api/apps/{appA['id']}/widgets/w_tab/export?format=parquet").status_code for _ in range(21)]
     check("20 exports in an hour pass, the 21st is 429", codes[:20] == [200] * 20 and codes[20] == 429, codes[-3:])
+
+    print("downloads cannot exhaust the portal's memory (security check P3)")
+    portal_apps.EXPORT_LIMITER.reset()
+    os.environ["PORTAL_XLSX_MAX_ROWS"] = "3"
+    r = J.get(f"/portal/api/apps/{appA['id']}/widgets/w_tab/export?format=xlsx")
+    check("an Excel download above its row cap is refused with a hint", r.status_code == 413 and "CSV" in r.text, (r.status_code, r.text[:200]))
+    check("...CSV of the same widget still works", J.get(f"/portal/api/apps/{appA['id']}/widgets/w_tab/export?format=csv").status_code == 200)
+    os.environ.pop("PORTAL_XLSX_MAX_ROWS")
+    import threading as _th
+    gate, entered = _th.Event(), _th.Event()
+    real_exec = portal_apps._execute
+    def slow_exec(*a, **k):
+        entered.set(); gate.wait(20)
+        return real_exec(*a, **k)
+    portal_apps._execute = slow_exec
+    first = {}
+    t = _th.Thread(target=lambda: first.update(r=J.get(f"/portal/api/apps/{appA['id']}/widgets/w_tab/export?format=csv")))
+    t.start(); entered.wait(20)
+    portal_apps._execute = real_exec
+    r2 = J.get(f"/portal/api/apps/{appA['id']}/widgets/w_tab/export?format=parquet")
+    gate.set(); t.join(30)
+    check("one download at a time per supplier: a second while one runs is 429", r2.status_code == 429, (r2.status_code, r2.text[:200]))
+    check("...the first one completes", first.get("r") is not None and first["r"].status_code == 200)
+    check("...and afterwards the next one works", J.get(f"/portal/api/apps/{appA['id']}/widgets/w_tab/export?format=parquet").status_code == 200)
+    portal_apps.EXPORT_LIMITER.reset()
     check("views are audited once per session per widget", sum(1 for a in portal_store.audit_rows(audience=acme["id"]) if a["event"] == "widget_query"
                                                                 and (a["detail"] or {}).get("widget") == "w_kpi") == 1)
 

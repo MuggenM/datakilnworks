@@ -187,6 +187,10 @@ def init_auth_db():
                 conn.execute("ALTER TABLE webauthn_policy ADD COLUMN hardware_roles TEXT NOT NULL DEFAULT '[]'")
             conn.execute("INSERT OR IGNORE INTO webauthn_policy (id, mode, allowed, roots_pem) VALUES (1, 'none', '[]', '')")
             conn.execute("""CREATE TABLE IF NOT EXISTS webauthn_challenges (id TEXT PRIMARY KEY, challenge TEXT NOT NULL, purpose TEXT NOT NULL, user_id TEXT, expires INTEGER NOT NULL)""")
+            ch_cols = {r[1] for r in conn.execute("PRAGMA table_info(webauthn_challenges)").fetchall()}
+            for col, ddl in (("surface", "TEXT NOT NULL DEFAULT 'studio'"), ("client", "TEXT")):      # web/webauthn_auth.py: budgets per surface / address
+                if col not in ch_cols:
+                    conn.execute(f"ALTER TABLE webauthn_challenges ADD COLUMN {col} {ddl}")
             # `must_change_password`: set when a password was provided by someone other than the account holder
             # (the INIT_ADMIN_* bootstrap, or an admin's reset) rather than chosen by them -- cleared the moment
             # they successfully change it themselves (see reset_user_password).
