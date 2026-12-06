@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="dkw-version" content="{{ studio_version }}">
   <title>{% if brand and brand.title %}{{ brand.title }}{% else %}Data Kiln Works | DuckDB + duckrun{% endif %}</title>
 {% if brand and brand.favicon %}  <link rel="icon" href="{{ brand.favicon }}">
 {% else %}  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23d95338' stroke-width='2' stroke-linejoin='round'%3E%3Cpolygon points='12,2 21,7.5 21,16.5 12,22 3,16.5 3,7.5' fill='%23d95338' fill-opacity='0.2'/%3E%3Cpath d='M12 2L21 7.5L12 13L3 7.5L12 2Z' fill='%23d95338' fill-opacity='0.3'/%3E%3Cpath d='M12 13V22'/%3E%3Cpath d='M12 7.5L15 12C15.2 13.5 14 15 12 15C10 15 8.8 13.5 9 12L12 7.5Z' fill='%23d95338' stroke='none'/%3E%3C/svg%3E">
@@ -4661,15 +4662,39 @@
                                 <span>Open in SQL Editor</span>
                               </button>
                             </template>
+                            <template x-if="workspaceFileDetail?.editable && !wsEdit.active">
+                              <button type="button" data-testid="ws-edit" @click="startWsEdit()" class="text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white flex items-center space-x-1.5 px-2.5 py-1 rounded bg-white dark:bg-slate-800 border border-slate-200 dark:border-dbx-border hover:bg-slate-50 dark:hover:bg-slate-700 transition text-[11px] shadow-xs">
+                                <i class="ph ph-pencil-simple text-xs"></i>
+                                <span>Edit</span>
+                              </button>
+                            </template>
+                            <template x-if="wsEdit.active">
+                              <div class="flex items-center space-x-2">
+                                <span class="text-[11px] text-amber-600 dark:text-amber-400" x-show="wsEditDirty">Unsaved changes</span>
+                                <button type="button" data-testid="ws-save" @click="saveWsEdit()" :disabled="wsEdit.saving" class="flex items-center space-x-1.5 px-2.5 py-1 rounded bg-dbx-orange hover:bg-dbx-orange/90 text-white font-semibold text-[11px] shadow-xs disabled:opacity-60">
+                                  <i class="ph ph-floppy-disk text-xs"></i>
+                                  <span x-text="wsEdit.saving ? 'Saving...' : 'Save'"></span>
+                                </button>
+                                <button type="button" data-testid="ws-cancel" @click="cancelWsEdit()" class="px-2.5 py-1 rounded text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white border border-slate-200 dark:border-dbx-border text-[11px]">Cancel</button>
+                              </div>
+                            </template>
                             <button @click="copyToClipboard(workspaceFileDetail.content || ''); showToast('Code copied to clipboard', 'success')" class="text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white flex items-center space-x-1.5 px-2.5 py-1 rounded bg-white dark:bg-slate-800 border border-slate-200 dark:border-dbx-border hover:bg-slate-50 dark:hover:bg-slate-700 transition text-[11px] shadow-xs">
                               <i class="ph ph-copy text-xs"></i>
                               <span>Copy Code</span>
                             </button>
                           </div>
                         </div>
-                        <div class="workspace-code-viewer p-3.5 overflow-x-auto text-xs font-mono select-text">
-                          <div class="table w-full border-collapse" x-html="highlightWorkspaceCode(workspaceFileDetail?.content, selectedWorkspaceItem?.name, selectedWorkspaceItem?.type)"></div>
-                        </div>
+                        <template x-if="wsEdit.active">
+                          <textarea data-testid="ws-editor" x-model="wsEdit.text" spellcheck="false" autocomplete="off"
+                                    @keydown.ctrl.s.prevent="saveWsEdit()" @keydown.meta.s.prevent="saveWsEdit()"
+                                    @keydown.tab.prevent="$el.setRangeText('    ', $el.selectionStart, $el.selectionEnd, 'end'); wsEdit.text = $el.value"
+                                    class="block w-full min-h-[60vh] p-3.5 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-xs font-mono leading-5 outline-none resize-y border-0"></textarea>
+                        </template>
+                        <template x-if="!wsEdit.active">
+                          <div class="workspace-code-viewer p-3.5 overflow-x-auto text-xs font-mono select-text">
+                            <div class="table w-full border-collapse" x-html="highlightWorkspaceCode(workspaceFileDetail?.content, selectedWorkspaceItem?.name, selectedWorkspaceItem?.type)"></div>
+                          </div>
+                        </template>
                       </div>
                     </div>
                   </template>
@@ -18747,6 +18772,15 @@
     <span x-text="toast.message" class="font-medium"></span>
   </div>
 
+  <!-- The studio was updated while this page was open (signing out and in does not reload it): offer a reload. -->
+  <div x-show="studioUpdate.available && isAuthenticated" x-cloak data-testid="studio-update"
+       class="fixed bottom-5 left-5 z-50 flex items-center gap-3 px-4 py-2.5 rounded-lg shadow-xl border border-sky-500/60 bg-slate-900 text-white text-xs max-w-md">
+    <i class="ph ph-arrow-clockwise text-base text-sky-400 shrink-0"></i>
+    <span class="font-medium">The studio was updated. Save your work, then reload the page to use the new version.</span>
+    <button type="button" @click="window.location.reload()" class="px-2.5 py-1 rounded bg-sky-600 hover:bg-sky-500 text-white font-semibold shrink-0">Reload</button>
+    <button type="button" @click="studioUpdate.available = false; studioUpdate.dismissed = studioUpdate.latest" class="px-2 py-1 rounded text-slate-300 hover:text-white shrink-0">Later</button>
+  </div>
+
   <script nonce="{{ csp_nonce }}">
   // ==========================================
   // CRON UTILITY FUNCTIONS & CALCULATORS
@@ -19037,6 +19071,8 @@
         rel: { list: [], detail: null, error: '', gdprRef: '', rejectReason: '', busy: false, tab: 'review', report: { audiences: [], downloads: [] }, reportError: '' },
         showLoginModal: false,
         sessionCheckRunning: false,
+        studioUpdate: { available: false, latest: '', dismissed: '' },
+        wsEdit: { active: false, text: '', saving: false, path: '' },
         loginForm: { username: '', password: '', error: null, loading: false, mfaToken: null, mfaCode: '', mfaMethods: [] },
         passkeyLoginAvailable: false,
         enroll: { open: false, token: '', username: '', display_name: '', name: '', busy: false, error: '', failed: false, options: null },
@@ -23309,8 +23345,31 @@
           }
         },
 
+        // A page left open across a studio update keeps running the old code (signing out and in does not reload it). The
+        // page knows the version it was rendered with (meta dkw-version); every few minutes, and when the tab comes back into
+        // view, it asks the server for the current one and offers a reload when they differ. "Later" hides it for that version.
+        startVersionWatch() {
+          if (window.__dkwVersionWatch) return;
+          window.__dkwVersionWatch = true;
+          setInterval(() => this.checkStudioVersion(), 5 * 60 * 1000);
+          document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') this.checkStudioVersion(); });
+        },
+
+        async checkStudioVersion() {
+          const mine = document.querySelector('meta[name="dkw-version"]')?.content || '';
+          if (!mine || !this.isAuthenticated) return;
+          try {
+            const res = await window.__dkwRawFetch('/api/studio/version');
+            if (!res.ok) return;
+            const latest = String((await res.json()).version || '');
+            this.studioUpdate.latest = latest;
+            this.studioUpdate.available = !!latest && latest !== mine && latest !== this.studioUpdate.dismissed;
+          } catch (e) {}
+        },
+
         async initApp() {
           this.installSessionWatch();
+          this.startVersionWatch();
           await this.checkAuth();
           this.applyTheme(this.isDarkMode);
           this.$watch('showLoginModal', (open) => { if (open) this.$nextTick(() => this.startConditionalPasskey()); else this.stopConditionalPasskey(); });
@@ -23650,7 +23709,49 @@
           this.workspaceExpandedDirs[relPath] = !this.workspaceExpandedDirs[relPath];
         },
 
+        // Text files (.py, .sql, .md, ...) are edited in a plain text area and saved with PUT /api/workspace/file, which refuses
+        // the save (409) when the file changed since it was opened.
+        get wsEditDirty() {
+          return this.wsEdit.active && this.wsEdit.text !== (this.workspaceFileDetail?.content ?? '');
+        },
+
+        startWsEdit() {
+          if (!this.workspaceFileDetail?.editable) return;
+          this.wsEdit = { active: true, text: this.workspaceFileDetail.content || '', saving: false, path: this.workspaceFileDetail.rel_path };
+        },
+
+        cancelWsEdit() {
+          if (this.wsEditDirty && !confirm('Discard your unsaved changes?')) return;
+          this.wsEdit = { active: false, text: '', saving: false, path: '' };
+        },
+
+        async saveWsEdit() {
+          if (!this.wsEdit.active || this.wsEdit.saving) return;
+          this.wsEdit.saving = true;
+          try {
+            const res = await fetch('/api/workspace/file', {
+              method: 'PUT', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ path: this.wsEdit.path, content: this.wsEdit.text, base_sha256: this.workspaceFileDetail?.content_sha256 || '' })
+            });
+            if (res.status === 401) return;                    // the session ended: the sign-in dialog says so
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+              this.showToast('Not saved: ' + (typeof data.detail === 'string' ? data.detail : 'HTTP ' + res.status), 'error');
+              return;
+            }
+            if (this.selectedWorkspaceItem?.rel_path === this.wsEdit.path) this.workspaceFileDetail = data;
+            this.wsEdit = { active: false, text: '', saving: false, path: '' };
+            this.showToast('Saved', 'success');
+          } catch (e) {
+            this.showToast('Not saved: ' + e.message, 'error');
+          } finally {
+            this.wsEdit.saving = false;
+          }
+        },
+
         selectWorkspaceItem(item) {
+          if (this.wsEditDirty && item?.rel_path !== this.wsEdit.path && !confirm('Discard your unsaved changes to ' + this.wsEdit.path + '?')) return;
+          if (item?.rel_path !== this.wsEdit.path) this.wsEdit = { active: false, text: '', saving: false, path: '' };
           this.selectedWorkspaceItem = item;
           if (item.type === 'directory') {
             this.workspaceFileDetail = null;
@@ -23665,6 +23766,8 @@
         },
 
         async selectWorkspaceFileByPath(relPath) {
+          if (this.wsEditDirty && relPath !== this.wsEdit.path && !confirm('Discard your unsaved changes to ' + this.wsEdit.path + '?')) return;
+          if (relPath !== this.wsEdit.path) this.wsEdit = { active: false, text: '', saving: false, path: '' };
           const parts = relPath.split('/');
           let acc = '';
           for (let i = 0; i < parts.length - 1; i++) {

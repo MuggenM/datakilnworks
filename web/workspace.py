@@ -4,7 +4,10 @@ import json
 import shutil
 import time
 import datetime
+import hashlib
 import logging
+import stat
+import uuid
 from typing import Dict, Any, List, Optional
 
 logger = logging.getLogger("workspace")
@@ -387,17 +390,97 @@ def get_file_details(rel_path: str) -> Dict[str, Any]:
     # Handle text/code files
     elif ftype in ("python", "sql", "markdown", "data", "file"):
         try:
-            # Read up to 256KB text
-            with open(full_path, "r", encoding="utf-8", errors="replace") as f:
-                content = f.read(256 * 1024)
+            with open(full_path, "rb") as f:
+                raw = f.read(TEXT_EDIT_MAX_BYTES + 1)
+            content = raw[:TEXT_EDIT_MAX_BYTES].decode("utf-8", errors="replace")
             res["content"] = content
             res["lines"] = content.count("\n") + 1
-            res["is_truncated"] = size > (256 * 1024)
+            res["is_truncated"] = size > TEXT_EDIT_MAX_BYTES
+            res["editable"] = _editable_text(raw) and not res["is_truncated"]
+            if res["editable"]:
+                res["content_sha256"] = hashlib.sha256(raw).hexdigest()
         except Exception as e:
             res["error"] = f"Failed to read file: {str(e)}"
             res["content"] = ""
+            res["editable"] = False
 
     return res
+
+
+TEXT_EDIT_MAX_BYTES = 256 * 1024     # the size the studio shows; a bigger file would be cut off by an edit
+
+
+class EditConflict(Exception):
+    """The file changed since the editor loaded it."""
+
+
+class TextTooLarge(ValueError):
+    pass
+
+
+def _editable_text(raw: bytes) -> bool:
+    """UTF-8 text without NUL bytes, within the limit."""
+    if len(raw) > TEXT_EDIT_MAX_BYTES or b"\0" in raw:
+        return False
+    try:
+        raw.decode("utf-8")
+        return True
+    except UnicodeDecodeError:
+        return False
+
+
+def save_text_file(rel_path: str, content: str, base_sha256: str) -> Dict[str, Any]:
+    """Replace a workspace text file (not a notebook: cells are saved through their own routes). `base_sha256` is the SHA-256 of
+    the content the editor started from: if the file changed since, EditConflict and nothing is written. The file is opened
+    with O_NOFOLLOW (a link is refused, never followed), the new text goes to a hidden temporary file in the same folder that
+    then replaces it, with the old file's mode and owner."""
+    full_path = get_safe_path(rel_path)
+    if get_file_type(os.path.basename(full_path), False) == "notebook":
+        raise ValueError("A notebook is saved cell by cell, not as a text file")
+    data = (content or "").encode("utf-8")
+    if len(data) > TEXT_EDIT_MAX_BYTES:
+        raise TextTooLarge(f"The text is larger than {TEXT_EDIT_MAX_BYTES // 1024} KB")
+    if b"\0" in data:
+        raise ValueError("The text contains a NUL character")
+    try:
+        fd = os.open(full_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        raise
+    except OSError:
+        raise ValueError("This file cannot be edited (a link or not a regular file)")
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError("This file cannot be edited (not a regular file)")
+        with os.fdopen(os.dup(fd), "rb") as f:
+            raw = f.read(TEXT_EDIT_MAX_BYTES + 1)
+    finally:
+        os.close(fd)
+    if not _editable_text(raw):
+        raise ValueError("This file cannot be edited here: it is not UTF-8 text or it is too large")
+    if hashlib.sha256(raw).hexdigest() != (base_sha256 or ""):
+        raise EditConflict("The file was changed since you opened it. Reload it, then make your change again.")
+    folder, name = os.path.split(full_path)
+    tmp = os.path.join(folder, f".{name}.save-{uuid.uuid4().hex}")
+    tfd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(tfd, "wb") as f:
+            f.write(data)
+            f.flush()
+            try:
+                os.fchown(f.fileno(), st.st_uid, st.st_gid)
+            except OSError:
+                pass
+            os.fchmod(f.fileno(), stat.S_IMODE(st.st_mode))
+            os.fsync(f.fileno())
+        os.replace(tmp, full_path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    return get_file_details(rel_path)
 
 
 def create_workspace_item(target_dir: str, name: str, item_type: str = "notebook", notebook_template: str = "pyspark") -> Dict[str, Any]:
@@ -435,11 +518,8 @@ def create_workspace_item(target_dir: str, name: str, item_type: str = "notebook
         with open(full_path, "w", encoding="utf-8") as f:
             f.write(
                 f"-- {item_name}\n"
-                "-- Created in Databricks Local Studio\n\n"
-                "SELECT department, COUNT(*) as total_employees\n"
-                "FROM silver_employees\n"
-                "GROUP BY department\n"
-                "ORDER BY total_employees DESC;\n"
+                "-- Edit this file in the workspace; \"Open in SQL Editor\" runs it.\n\n"
+                "SELECT current_date AS today;\n"
             )
 
     elif itype == "python":
@@ -451,12 +531,10 @@ def create_workspace_item(target_dir: str, name: str, item_type: str = "notebook
         with open(full_path, "w", encoding="utf-8") as f:
             f.write(
                 f"# {item_name}\n"
-                "# Created in Databricks Local Studio\n\n"
-                "import duckdb\n"
-                "import duckrun\n\n"
-                "conn = duckrun.connect('/workspace/warehouse')\n"
-                "df = conn.sql('SELECT * FROM silver_employees LIMIT 5').df()\n"
-                "print(df)\n"
+                "# A Python file in your workspace: edit and save it here. It is not run on its own;\n"
+                "# copy its code into a notebook cell to run it.\n\n\n"
+                "def greet(name: str) -> str:\n"
+                "    return f\"Hello, {name}!\"\n"
             )
 
     else:

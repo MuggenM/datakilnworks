@@ -13,6 +13,8 @@ import os
 import sys
 import time
 import logging
+import threading
+import queue
 from typing import Dict, Any, List, Optional
 import pyarrow as pa
 import duckdb
@@ -150,7 +152,61 @@ class RayClusterManager:
             cls._instance._initialized = False
             cls._instance.actor_pools = {}  # warehouse_id -> List[ActorHandle]
             cls._instance.next_worker_idx = 0
+            cls._instance._lock = threading.RLock()          # init and scaling: the background warm-up and requests share them
+            cls._instance._pings = {}                        # warehouse_id -> first ping of each actor (done = actor started)
+            cls._instance._warming = set()                   # warehouses whose pool a background thread is starting
         return cls._instance
+
+    def use_pool(self, warehouse_id: str, workers: int) -> bool:
+        """Whether a query of this warehouse can go to its Ray pool NOW. Never waits: starting the embedded Ray cluster and
+        its DuckDB actors takes ~15 s on a small host, and that used to happen inside the first query after a studio start
+        (hand test F7). When the pool is not ready this starts it in a background thread (once at a time) and answers False,
+        so the caller runs the query in-process meanwhile."""
+        if not RAY_INSTALLED or not warehouse_id:
+            return False
+        if self.pool_ready(warehouse_id):
+            return True
+        if workers > 0:
+            self.warm_in_background([(warehouse_id, workers)])
+        return False
+
+    def pool_ready(self, warehouse_id: str) -> bool:
+        if not RAY_INSTALLED or not ray.is_initialized():
+            return False
+        actors = self.actor_pools.get(warehouse_id) or []
+        pings = self._pings.get(warehouse_id) or []
+        if not actors or len(pings) < len(actors):
+            return False
+        try:
+            done, _ = ray.wait(pings, num_returns=len(pings), timeout=0)
+            return len(done) == len(pings)
+        except Exception:
+            return False
+
+    def warm_in_background(self, pools) -> None:
+        """Start Ray and each (warehouse_id, workers) pool in a daemon thread; a warehouse already being started is skipped."""
+        if not RAY_INSTALLED:
+            return
+        with self._lock:
+            todo = [(w, n) for w, n in pools if n > 0 and w not in self._warming]
+            self._warming.update(w for w, _ in todo)
+        if not todo:
+            return
+
+        def run():
+            try:
+                if not self.initialize_ray():
+                    return
+                for wid, n in todo:
+                    if len(self.actor_pools.get(wid) or []) < n:
+                        self.scale_warehouse(wid, n)
+            except Exception as e:
+                logger.warning(f"Starting the Ray pools in the background failed: {e}")
+            finally:
+                with self._lock:
+                    self._warming.difference_update(w for w, _ in todo)
+
+        threading.Thread(target=run, name="ray-warm-up", daemon=True).start()
 
     def initialize_ray(self, num_cpus: Optional[int] = None) -> bool:
         if not RAY_INSTALLED:
@@ -159,7 +215,39 @@ class RayClusterManager:
 
         if ray.is_initialized():
             return True
+        return self._on_owner_thread(lambda: self._initialize_locked(num_cpus))
 
+    def _on_owner_thread(self, fn):
+        """Run fn on the one thread that starts Ray, which never ends. The embedded cluster's processes (GCS, raylet) die with the
+        THREAD that started them (they are started with a parent-death signal), so starting Ray from a request's worker thread
+        or a short background thread killed the whole cluster a minute later ("Failed to connect to GCS within 60 seconds")."""
+        with self._lock:
+            if getattr(self, "_owner", None) is None:
+                self._owner_jobs = queue.Queue()
+
+                def loop():
+                    while True:
+                        job, box, done = self._owner_jobs.get()
+                        try:
+                            box.append(job())
+                        except Exception as e:
+                            box.append(e)
+                        done.set()
+
+                self._owner = threading.Thread(target=loop, name="ray-owner", daemon=True)
+                self._owner.start()
+        if threading.current_thread() is self._owner:
+            return fn()
+        box, done = [], threading.Event()
+        self._owner_jobs.put((fn, box, done))
+        done.wait()
+        if isinstance(box[0], Exception):
+            raise box[0]
+        return box[0]
+
+    def _initialize_locked(self, num_cpus: Optional[int]) -> bool:
+        if ray.is_initialized():   # runs on the owner thread only, one job at a time
+            return True
         try:
             if RAY_ADDRESS:
                 logger.info(f"Connecting to remote Ray cluster at {RAY_ADDRESS}...")
@@ -237,7 +325,10 @@ class RayClusterManager:
         """Dynamically scales the Ray Actor Pool for a warehouse on the fly."""
         if not self.initialize_ray():
             return {"success": False, "error": "Ray cluster is not available"}
+        with self._lock:
+            return self._scale_locked(warehouse_id, target_workers, max_memory, threads)
 
+    def _scale_locked(self, warehouse_id: str, target_workers: int, max_memory: str, threads: int) -> Dict[str, Any]:
         current_actors = self.actor_pools.get(warehouse_id, [])
         current_count = len(current_actors)
         target_workers = max(0, min(target_workers, 16))  # Clamp between 0 and 16
@@ -258,11 +349,15 @@ class RayClusterManager:
                     warehouse_dir=WAREHOUSE_DIR
                 )
                 current_actors.append(actor)
+                self._pings.setdefault(warehouse_id, []).append(actor.ping.remote())
         elif target_workers < current_count:
             # Scale DOWN: terminate excess actors
             excess = current_count - target_workers
             for _ in range(excess):
                 actor_to_remove = current_actors.pop()
+                pings = self._pings.get(warehouse_id) or []
+                if pings:
+                    pings.pop()
                 try:
                     ray.kill(actor_to_remove)
                 except Exception as e:
