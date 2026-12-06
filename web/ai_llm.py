@@ -14,6 +14,7 @@ from typing import Dict, Optional, Tuple
 import requests
 
 MAX_INPUT_CHARS = 8000
+MAX_SYSTEM_CHARS = 24000         # the SQL copilot's schema summary
 MAX_ANSWER_BYTES = 32 * 1024
 CALL_TIMEOUT = 60.0
 
@@ -56,8 +57,9 @@ def new_budget() -> Budget:
     return Budget(max_calls(), time.monotonic() + timeout_seconds())
 
 
-def chat(model: str, text: Optional[str], budget: Budget) -> Optional[str]:
-    """The model's answer to `text`, None for a NULL text, or AiQueryError."""
+def chat(model: str, text: Optional[str], budget: Budget, system: Optional[str] = None) -> Optional[str]:
+    """The model's answer to `text`, None for a NULL text, or AiQueryError. `system` (the SQL copilot's instructions and schema)
+    goes first as a system message."""
     from web import llm_settings
 
     cfg = llm_settings.load_llm_config()
@@ -74,7 +76,8 @@ def chat(model: str, text: Optional[str], budget: Budget) -> Optional[str]:
         return None
     text = str(text)[:MAX_INPUT_CHARS]
 
-    key = (model, text)
+    system = str(system)[:MAX_SYSTEM_CHARS] if system else None
+    key = (model, text) if system is None else (model, system + "\0" + text)
     with budget.lock:
         if budget.cancelled:
             raise AiQueryError("the query was cancelled")
@@ -93,7 +96,8 @@ def chat(model: str, text: Optional[str], budget: Budget) -> Optional[str]:
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     wait = min(CALL_TIMEOUT, left)
-    body = {"model": model, "messages": [{"role": "user", "content": text}], "stream": False}
+    messages = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": text}]
+    body = {"model": model, "messages": messages, "stream": False}
     try:
         answer = _post(f"{base}/chat/completions", body, headers, wait, budget)
     except requests.exceptions.Timeout:

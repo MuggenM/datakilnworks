@@ -220,122 +220,46 @@ def get_autocomplete_metadata(conn=None) -> Dict[str, Any]:
 
 # ==================== INLINE COPILOT (Ctrl+I) ====================
 
-def call_copilot_heuristic(prompt: str, current_query: Optional[str], schema_info: Dict[str, Any]) -> Dict[str, Any]:
-    """
-    Intelligent rule-based NL-to-SQL synthesis fallback when LLM models are unavailable.
-    Provides immediate response for key exploration and editing requests.
-    """
-    p = prompt.strip().lower()
-    tables = [t["table_name"] for t in schema_info.get("tables", [])]
+LOCAL_PROVIDER = "local"
+LLM_ROLES = ("admin", "power_user")       # the same people as ai_query with an LLM
+NO_LLM = ("No LLM is set up for the SQL copilot. An administrator can set up the local server under Settings > LLM "
+          "(ai_query, for administrators and power users) or an Ollama / LM Studio server.")
 
-    # Check if prompt asks to modify/filter an existing query
-    if current_query and current_query.strip() and any(k in p for k in ["order by", "sort by", "filter", "where", "limit", "group by"]):
-        cleaned = current_query.strip().rstrip(";")
-        if "order by" in p or "sort" in p:
-            desc = "desc" if any(k in p for k in ["desc", "highest", "top", "greatest"]) else "asc"
-            m = re.search(r"(?:order by|sort by)\s+([a-zA-Z0-9_]+)", p)
-            col = m.group(1) if m else "1"
-            if "order by" not in cleaned.lower():
-                modified_sql = f"{cleaned}\nORDER BY {col} {desc.upper()};"
-            else:
-                modified_sql = re.sub(r"order\s+by\s+[^;]+", f"ORDER BY {col} {desc.upper()}", cleaned, flags=re.IGNORECASE) + ";"
-            return {
-                "sql": modified_sql,
-                "explanation": f"Updated sorting clause to order by {col} {desc.upper()}.",
-                "tables_used": []
-            }
-        if "limit" in p:
-            m = re.search(r"\b(\d+)\b", p)
-            lim = int(m.group(1)) if m else 10
-            if "limit" in cleaned.lower():
-                modified_sql = re.sub(r"limit\s+\d+", f"LIMIT {lim}", cleaned, flags=re.IGNORECASE) + ";"
-            else:
-                modified_sql = f"{cleaned}\nLIMIT {lim};"
-            return {
-                "sql": modified_sql,
-                "explanation": f"Updated query result limit to {lim} rows.",
-                "tables_used": []
-            }
 
-    # Pattern 1: Employees, Salaries, Departments, Payroll
-    if any(k in p for k in ["employee", "salary", "department", "earner", "earn", "paid", "workforce", "headcount"]):
-        if any(k in p for k in ["top", "highest", "best paid", "max"]):
-            m = re.search(r"\b(\d+)\b", p)
-            limit = int(m.group(1)) if m else 5
-            dept_match = re.search(r"in\s+([a-zA-Z]+)", p)
-            where_clause = f"WHERE department = '{dept_match.group(1).title()}' " if dept_match and dept_match.group(1).lower() not in ["the", "desc", "asc"] else ""
-            return {
-                "sql": f"SELECT name, department, salary, hire_date, rank\nFROM warehouse.dbo.silver_employees\n{where_clause}ORDER BY salary DESC\nLIMIT {limit};",
-                "explanation": f"Selects the top {limit} highest paid employees sorted by salary descending.",
-                "tables_used": ["warehouse.dbo.silver_employees"]
-            }
-        elif any(k in p for k in ["avg", "average", "by department", "breakdown"]):
-            having_clause = "HAVING COUNT(*) > 2\n" if any(k in p for k in ["> 2", "more than 2", ">2"]) else ""
-            return {
-                "sql": f"SELECT \n    department,\n    COUNT(*) AS total_employees,\n    ROUND(AVG(salary), 2) AS avg_salary,\n    ROUND(SUM(salary), 2) AS total_payroll\nFROM warehouse.dbo.silver_employees\nGROUP BY department\n{having_clause}ORDER BY avg_salary DESC;",
-                "explanation": "Aggregates employee count, average salary, and total payroll per department.",
-                "tables_used": ["warehouse.dbo.silver_employees"]
-            }
-        else:
-            return {
-                "sql": "SELECT name, department, salary, hire_date FROM warehouse.dbo.silver_employees LIMIT 20;",
-                "explanation": "Lists employees with department and salary details.",
-                "tables_used": ["warehouse.dbo.silver_employees"]
-            }
+def _local_config() -> Dict[str, Any]:
+    from web import llm_settings
+    cfg = llm_settings.load_llm_config()
+    return {"base": (cfg.get("local_openai_base_url") or "").strip(), "models": list(cfg.get("ai_query_models") or [])}
 
-    # Pattern 2: Stocks, Market Cap, NYSE, Tickers, Valuation
-    if any(k in p for k in ["stock", "ticker", "market cap", "company", "nyse", "pe ratio", "valuation"]):
-        if any(k in p for k in ["sector", "by sector"]):
-            return {
-                "sql": "SELECT \n    sector,\n    COUNT(*) AS company_count,\n    ROUND(SUM(market_cap_b), 1) AS total_market_cap_billions,\n    ROUND(AVG(pe_ratio), 1) AS avg_pe_ratio\nFROM nyse_tickers\nGROUP BY sector\nORDER BY total_market_cap_billions DESC;",
-                "explanation": "Aggregates NYSE companies by market sector with total market capitalization and average P/E ratio.",
-                "tables_used": ["nyse_tickers"]
-            }
-        else:
-            m = re.search(r"\b(\d+)\b", p)
-            limit = int(m.group(1)) if m else 10
-            return {
-                "sql": f"SELECT ticker, company, sector, market_cap_b, pe_ratio\nFROM nyse_tickers\nORDER BY market_cap_b DESC\nLIMIT {limit};",
-                "explanation": f"Retrieves the top {limit} companies by market capitalization on the NYSE.",
-                "tables_used": ["nyse_tickers"]
-            }
 
-    # Pattern 3: Products, Inventory, Stock, Catalog
-    if any(k in p for k in ["product", "inventory", "stock", "price", "catalog"]):
-        return {
-            "sql": "SELECT \n    category,\n    COUNT(*) AS product_count,\n    ROUND(AVG(price), 2) AS avg_price,\n    ROUND(SUM(price * stock_qty), 2) AS total_inventory_valuation\nFROM dim_products\nGROUP BY category\nORDER BY total_inventory_valuation DESC;",
-            "explanation": "Calculates product counts, average prices, and total inventory value per category.",
-            "tables_used": ["dim_products"]
-        }
+def providers_for(user: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """The LLMs this user's copilot can use: the detected ones (Ollama, LM Studio, cloud keys) and, for administrators and power
+    users, the ai_query server with its allowed models. Never a keyword engine, never a server address."""
+    from web.genie import get_available_providers
+    info = get_available_providers()
+    providers = [{k: v for k, v in p.items() if k != "host"} for p in info.get("providers", []) if p.get("id") != "heuristic"]
+    default_provider = info.get("default_provider") if info.get("default_provider") != "heuristic" else ""
+    default_model = info.get("default_model") if default_provider else ""
+    local = _local_config()
+    if (user or {}).get("role") in LLM_ROLES and local["base"] and local["models"]:
+        providers.insert(0, {"id": LOCAL_PROVIDER, "name": "Local server (ai_query)", "available": True, "models": local["models"]})
+        default_provider, default_model = LOCAL_PROVIDER, local["models"][0]
+    return {"providers": providers, "default_provider": default_provider, "default_model": default_model}
 
-    # Pattern 4: Customers, Spends, Accounts, Sales
-    if any(k in p for k in ["customer", "spend", "revenue", "segment", "accounts"]):
-        return {
-            "sql": "SELECT \n    segment,\n    COUNT(*) AS total_customers,\n    ROUND(AVG(annual_spend), 2) AS avg_annual_spend,\n    ROUND(SUM(annual_spend), 2) AS total_segment_spend\nFROM dim_customers\nGROUP BY segment\nORDER BY total_segment_spend DESC;",
-            "explanation": "Summarizes customer segments by customer count and total annual spending.",
-            "tables_used": ["dim_customers"]
-        }
 
-    # Pattern 5: Telemetry, IoT, Sensor Readings, Temperatures
-    if any(k in p for k in ["sensor", "temp", "telemetry", "iot", "anomaly", "alert"]):
-        return {
-            "sql": "SELECT \n    sensor_type,\n    COUNT(*) AS readings_count,\n    ROUND(AVG(temp_c), 2) AS avg_temp_c,\n    ROUND(MAX(temp_c), 2) AS max_temp_c,\n    SUM(CASE WHEN alert_status != 'NORMAL' THEN 1 ELSE 0 END) AS alerts_count\nFROM silver_telemetry\nGROUP BY sensor_type\nORDER BY alerts_count DESC;",
-            "explanation": "Computes sensor reading statistics, average temperatures, and critical alert counts grouped by sensor type.",
-            "tables_used": ["silver_telemetry"]
-        }
-
-    # Fallback to first discovered table
-    first_tbl = "warehouse.dbo.silver_employees"
-    for t in schema_info.get("tables", []):
-        if not t["name"].startswith("__"):
-            first_tbl = t["table_name"]
-            break
-
-    return {
-        "sql": f"SELECT * FROM {first_tbl} LIMIT 25;",
-        "explanation": f"Generates a 25-row preview sample from table '{first_tbl}'.",
-        "tables_used": [first_tbl]
-    }
+def _sql_from_answer(text: str) -> Dict[str, Any]:
+    """The model's JSON answer, or the SQL of a fenced code block. No SQL = ValueError (never a guessed query)."""
+    from web.genie import extract_json_from_text
+    try:
+        out = extract_json_from_text(text or "")
+    except ValueError:
+        out = {}
+    if not (isinstance(out, dict) and str(out.get("sql") or "").strip()):
+        m = re.search(r"```(?:sql)?\s*(.+?)\s*```", text or "", re.IGNORECASE | re.DOTALL)
+        if not m:
+            raise ValueError("the model did not return a SQL statement")
+        out = {"sql": m.group(1).strip(), "explanation": ""}
+    return out
 
 
 def generate_copilot_sql(
@@ -347,133 +271,89 @@ def generate_copilot_sql(
     conn=None,
     user: Optional[Dict[str, Any]] = None
 ) -> Dict[str, Any]:
-    """
-    Synthesizes DuckDB SQL from a natural language request using the best available LLM
-    or rule-based heuristic engine with schema context injection.
-    """
-    from web.genie import (
-        extract_schema_context, get_available_providers,
-        call_ollama, call_lmstudio, call_openai, call_gemini, call_anthropic
-    )
-
+    """DuckDB SQL for a request in plain words, from an LLM. Without a usable LLM, or when it fails, an error: the copilot never
+    invents a query (hand test J2: a keyword engine answered with `SELECT * FROM <first table>` and dev-only demo tables)."""
+    from web.genie import extract_schema_context, call_ollama, call_lmstudio, call_openai, call_gemini, call_anthropic
     from web.permissions import table_reader
+
+    available = providers_for(user)
+    ids = {p["id"]: p for p in available["providers"]}
+    selected_provider = provider or available["default_provider"]
+    selected_model = model or (available["default_model"] if selected_provider == available["default_provider"] else "") \
+        or ((ids.get(selected_provider) or {}).get("models") or [""])[0]
+
+    def fail(msg: str) -> Dict[str, Any]:
+        return {"success": False, "error": msg, "provider": selected_provider or None, "model": selected_model or None}
+
+    if not selected_provider:
+        return fail(NO_LLM)
+    if selected_provider == LOCAL_PROVIDER and (user or {}).get("role") not in LLM_ROLES:
+        return fail("The local LLM server (ai_query) is for administrators and power users.")
+    if selected_provider not in ids:
+        return fail(f"The LLM provider '{selected_provider}' is not available for the SQL copilot.")
+
     schema_info = extract_schema_context(conn, can_read=table_reader(user))
-    providers_info = get_available_providers()
-
-    selected_provider = provider or providers_info.get("default_provider", "heuristic")
-    selected_model = model or providers_info.get("default_model", "builtin-heuristic")
-
     logger.info(f"Copilot generating SQL with provider={selected_provider}, model={selected_model}")
 
-    # If provider is explicitly heuristic or no LLM provider detected
-    if selected_provider == "heuristic" or not providers_info.get("providers"):
-        res = call_copilot_heuristic(prompt, current_query, schema_info)
-        res["provider"] = "heuristic"
-        res["model"] = "builtin-heuristic"
-        res["success"] = True
-        return res
-
-    # Build contextual prompt for LLM
     context_text = ""
     if selection and selection.strip():
         context_text = f"\nUser has highlighted the following query selection in editor:\n```sql\n{selection.strip()}\n```\n"
     elif current_query and current_query.strip():
         context_text = f"\nCurrent query in editor:\n```sql\n{current_query.strip()}\n```\n"
 
-    system_prompt = f"""You are Databricks Copilot, an expert in-editor SQL coding assistant for a local Delta Lakehouse powered by DuckDB.
-Your task is to generate or edit fast, accurate, DuckDB-compatible SQL based on user instructions.
+    system_prompt = f"""You are the SQL copilot of a local Delta Lakehouse whose engine is DuckDB.
+Write or edit DuckDB SQL for the user's request.
 
-Database Schema Information:
+Tables the user can read (catalog.schema.table, columns and a few sample rows):
 {schema_info.get('schema_summary', '')}
 
-CRITICAL RULES:
-1. You MUST use the EXACT table names and column names from the Database Schema Information above (e.g. use `silver_employees`, NOT `employees`; use `nyse_tickers`, NOT `stocks`).
-2. Generate valid DuckDB SQL syntax.
-3. If modifying an existing query, preserve the user's intent and update clauses cleanly.
-1. Always output ONLY valid JSON matching this schema:
-{{
-  "sql": "SELECT ...",
-  "explanation": "Brief 1-sentence explanation of what the query does.",
-  "tables_used": ["warehouse.dbo.silver_employees", ...]
-}}
-2. Target DuckDB SQL dialect (support standard SQL-92/99, CTEs, window functions).
-3. Do NOT invent columns or tables. Only use tables from the lakehouse context provided.
-4. Output MUST be valid parseable JSON. Do NOT wrap in markdown code blocks like ```json ... ```. Output raw JSON directly.
+Rules:
+1. Use ONLY the tables and columns listed above, with their exact names; prefer fully qualified names (catalog.schema.table).
+   If the request names a table that is not listed, say so in the explanation and do not invent one.
+2. Write valid DuckDB SQL.
+3. When editing the current query, keep what the user did not ask to change.
+4. Answer with ONLY a JSON object, no markdown fence: {{"sql": "...", "explanation": "one sentence", "tables_used": ["catalog.schema.table"]}}
 """
-
     user_message = f"{prompt.strip()}{context_text}"
-    messages = [
-        {"role": "system", "content": system_prompt},
-        {"role": "user", "content": user_message}
-    ]
+    messages = [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_message}]
 
     try:
-        if selected_provider == "ollama" and providers_info.get("ollama_host"):
-            raw = call_ollama(providers_info["ollama_host"], selected_model, messages)
-        elif selected_provider == "lmstudio" and providers_info.get("lmstudio_host"):
-            raw = call_lmstudio(providers_info["lmstudio_host"], selected_model, messages)
-        elif selected_provider == "openai":
-            raw = call_openai(selected_model, messages)
-        elif selected_provider == "gemini":
-            raw = call_gemini(selected_model, messages)
-        elif selected_provider == "anthropic":
-            raw = call_anthropic(selected_model, messages)
+        if selected_provider == LOCAL_PROVIDER:
+            from web import ai_llm
+            answer = ai_llm.chat(selected_model, user_message, ai_llm.new_budget(), system=system_prompt)
+            raw = _sql_from_answer(answer or "")
         else:
-            raw = call_copilot_heuristic(prompt, current_query, schema_info)
-
-        sql = raw.get("sql", "").strip()
-        explanation = raw.get("explanation", "Generated SQL based on request.")
-        tables_used = raw.get("tables_used", [])
-
-        # Schema normalizer: map common LLM hallucinations to exact lakehouse tables
-        table_aliases = {
-            r"\bfrom\s+employees\b": "FROM silver_employees",
-            r"\bjoin\s+employees\b": "JOIN silver_employees",
-            r"\bfrom\s+employee\b": "FROM silver_employees",
-            r"\bjoin\s+employee\b": "JOIN silver_employees",
-            r"\bfrom\s+customers\b": "FROM dim_customers",
-            r"\bjoin\s+customers\b": "JOIN dim_customers",
-            r"\bfrom\s+products\b": "FROM dim_products",
-            r"\bjoin\s+products\b": "JOIN dim_products",
-            r"\bfrom\s+stocks\b": "FROM nyse_tickers",
-            r"\bjoin\s+stocks\b": "JOIN nyse_tickers",
-            r"\bfrom\s+telemetry\b": "FROM silver_telemetry",
-            r"\bjoin\s+telemetry\b": "JOIN silver_telemetry"
-        }
-        for pat, repl in table_aliases.items():
-            sql = re.sub(pat, repl, sql, flags=re.IGNORECASE)
-
-        # Normalize silver_employees column hallucinations
-        if "silver_employees" in sql:
-            sql = re.sub(r"\b(?:FirstName|First_Name|LastName|Last_Name|EmployeeID|Emp_Id)\b", "name", sql, flags=re.IGNORECASE)
-            sql = re.sub(r"\bname\s*,\s*name\b", "name", sql, flags=re.IGNORECASE)
-            sql = re.sub(r"\bcount\s*\(\s*(?:employee_id|emp_id|id)\s*\)", "COUNT(*)", sql, flags=re.IGNORECASE)
-
-        # Detect tables used
-        tables_used_clean = []
-        for t in schema_info.get("tables", []):
-            t_name = t.get("name", "")
-            if t_name and re.search(rf"\b{t_name}\b", sql, re.IGNORECASE):
-                if t_name not in tables_used_clean:
-                    tables_used_clean.append(t_name)
-
-        if not tables_used_clean and tables_used:
-            tables_used_clean = tables_used
-
-        return {
-            "success": True,
-            "sql": sql,
-            "explanation": explanation,
-            "tables_used": tables_used_clean,
-            "provider": selected_provider,
-            "model": selected_model
-        }
-
+            from web.genie import get_available_providers
+            info = get_available_providers()
+            if selected_provider == "ollama" and info.get("ollama_host"):
+                raw = call_ollama(info["ollama_host"], selected_model, messages)
+            elif selected_provider == "lmstudio" and info.get("lmstudio_host"):
+                raw = call_lmstudio(info["lmstudio_host"], selected_model, messages)
+            elif selected_provider == "openai":
+                raw = call_openai(selected_model, messages)
+            elif selected_provider == "gemini":
+                raw = call_gemini(selected_model, messages)
+            elif selected_provider == "anthropic":
+                raw = call_anthropic(selected_model, messages)
+            else:
+                return fail(f"The LLM provider '{selected_provider}' is not available for the SQL copilot.")
+        sql = str(raw.get("sql") or "").strip()
+        if not sql:
+            raise ValueError("the model did not return a SQL statement")
     except Exception as e:
-        logger.warning(f"LLM generation failed ({e}), falling back to heuristic engine.")
-        fallback = call_copilot_heuristic(prompt, current_query, schema_info)
-        fallback["provider"] = "heuristic (fallback)"
-        fallback["model"] = "builtin-heuristic"
-        fallback["success"] = True
-        fallback["error_warning"] = str(e)
-        return fallback
+        logger.warning(f"Copilot LLM call failed: {e}")
+        return fail(f"The copilot could not get SQL from {selected_provider} / {selected_model}: {e}")
+
+    tables_used = []
+    for t in schema_info.get("tables", []):
+        t_name = t.get("name", "")
+        if t_name and re.search(rf"\b{re.escape(t_name)}\b", sql, re.IGNORECASE) and t_name not in tables_used:
+            tables_used.append(t_name)
+    return {
+        "success": True,
+        "sql": sql,
+        "explanation": str(raw.get("explanation") or ""),
+        "tables_used": tables_used or list(raw.get("tables_used") or []),
+        "provider": selected_provider,
+        "model": selected_model,
+    }

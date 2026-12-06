@@ -4245,9 +4245,10 @@ async def generate_copilot_sql_api(payload: CopilotGenerateRequest, request: Req
     )
 
 @app.get("/api/sql/copilot/providers")
-async def get_copilot_providers_api():
-    from web.genie import get_available_providers
-    return await asyncio.to_thread(get_available_providers)   # probes Ollama / LM Studio over HTTP: off the event loop
+async def get_copilot_providers_api(request: Request):
+    from web.copilot import providers_for
+    user = await resolve_principal(request)
+    return await asyncio.to_thread(providers_for, user)   # probes Ollama / LM Studio over HTTP: off the event loop
 
 
 @app.get("/api/workspace/files")
