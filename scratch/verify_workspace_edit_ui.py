@@ -41,6 +41,8 @@ try:
         check("a Python file is created", r.ok, r.text()[:200])
         in_studio("open('/workspace/notebooks/Users/admin/blob.bin','wb').write(b'\\xff\\x00\\x01')")
         page.evaluate("() => { Alpine.$data(document.body).currentView = 'workspace'; }")
+        # The sign-in's own tree load opens the scratchpad; opening a file before it finished was overwritten (CI)
+        page.wait_for_function("() => (Alpine.$data(document.body).workspaceFileDetail?.rel_path || '').endsWith('_scratchpad.ipynb')", timeout=60000)
 
         def open_file(rel):
             page.evaluate(f"() => {{ Alpine.$data(document.body).selectWorkspaceFileByPath('{rel}'); }}")
