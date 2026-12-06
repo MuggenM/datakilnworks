@@ -6011,7 +6011,7 @@
               <span class="text-[10px] font-semibold uppercase tracking-wide text-slate-500" x-text="pr.label || pr.id"></span>
               <template x-if="pr.type === 'select'">
                 <select x-model="dashboardFilters[pr.id]" @change="applyDashboardFilters()" :data-param="pr.id" class="bg-slate-50 dark:bg-dbx-panel border border-slate-300 dark:border-dbx-border rounded px-2 py-1 text-slate-900 dark:text-white max-w-[16rem]">
-                  <template x-for="opt in ((currentDashboard.parameter_options || {})[pr.id] || [])" :key="opt"><option :value="opt" x-text="opt"></option></template>
+                  <template x-for="opt in ((currentDashboard?.parameter_options || {})[pr.id] || [])" :key="opt"><option :value="opt" x-text="opt"></option></template>
                 </select>
               </template>
               <template x-if="pr.type === 'date'">
@@ -19036,6 +19036,7 @@
                   form: { id: '', name: '', audience_group_id: '', source_sql: '', columns: '', schedule: '0 6 * * *', row_cap: 100000, downloadable: false } },
         rel: { list: [], detail: null, error: '', gdprRef: '', rejectReason: '', busy: false, tab: 'review', report: { audiences: [], downloads: [] }, reportError: '' },
         showLoginModal: false,
+        sessionCheckRunning: false,
         loginForm: { username: '', password: '', error: null, loading: false, mfaToken: null, mfaCode: '', mfaMethods: [] },
         passkeyLoginAvailable: false,
         enroll: { open: false, token: '', username: '', display_name: '', name: '', busy: false, error: '', failed: false, options: null },
@@ -23264,7 +23265,52 @@
           }
         },
 
+        // A session can end on the server (24 h lifetime, idle timeout, revoked elsewhere, password changed): every request then
+        // gets the gate's 401 and the page used to look as if nothing happened. One wrapper around fetch notices a 401 from an
+        // /api route while the page thinks it is signed in, asks /api/auth/me whether the session is really gone (a 401 can
+        // also be a late answer to an older session, or a route's own refusal), and only then shows the sign-in dialog.
+        installSessionWatch() {
+          if (window.__dkwSessionWatch) return;
+          window.__dkwSessionWatch = true;
+          const app = this;
+          const orig = window.fetch.bind(window);
+          window.__dkwRawFetch = orig;
+          window.fetch = async (input, init) => {
+            const res = await orig(input, init);
+            try {
+              if (res.status === 401 && app.isAuthenticated) {
+                const url = new URL(typeof input === 'string' ? input : (input && input.url) || '', window.location.href);
+                if (url.origin === window.location.origin && url.pathname.startsWith('/api/') && !url.pathname.startsWith('/api/auth/')) {
+                  app.sessionEnded();
+                }
+              }
+            } catch (e) {}
+            return res;
+          };
+        },
+
+        async sessionEnded() {
+          if (this.sessionCheckRunning) return;
+          this.sessionCheckRunning = true;
+          const epoch = this.authEpoch;
+          try {
+            const me = await window.__dkwRawFetch('/api/auth/me').then(r => r.ok ? r.json() : null).catch(() => null);
+            if (!me || me.authenticated || epoch !== this.authEpoch || !this.isAuthenticated) return;   // still signed in, or already handled
+            this.authEpoch++;
+            this.currentUser = null;
+            this.isAuthenticated = false;
+            this.loginForm.password = '';
+            this.loginForm.error = 'Your session has ended. Sign in again to continue.';
+            this.showLoginModal = true;
+            this.$nextTick(() => { if (this.$refs.loginUsernameInput) this.$refs.loginUsernameInput.focus(); });
+            await this.onUserChanged();
+          } finally {
+            this.sessionCheckRunning = false;
+          }
+        },
+
         async initApp() {
+          this.installSessionWatch();
           await this.checkAuth();
           this.applyTheme(this.isDarkMode);
           this.$watch('showLoginModal', (open) => { if (open) this.$nextTick(() => this.startConditionalPasskey()); else this.stopConditionalPasskey(); });
@@ -27640,9 +27686,13 @@
               await this.loadDashboards();
               this.selectedDashboardId = newDash.id;
               await this.fetchDashboard(newDash.id);
+            } else if (res.status !== 401) {           // 401 = the session ended: the sign-in dialog says so
+              let detail = 'HTTP ' + res.status;
+              try { const d = await res.json(); detail = (typeof d.detail === 'string' ? d.detail : JSON.stringify(d.detail)) || detail; } catch (e) {}
+              this.showToast('The dashboard could not be created: ' + detail, 'error');
             }
           } catch (e) {
-            alert('Failed to create dashboard: ' + e.message);
+            this.showToast('The dashboard could not be created: ' + e.message, 'error');
           }
         },
 

@@ -428,6 +428,31 @@ def test_files(c):
 
     out, _ = bob.run(f"dbutils.fs.rm('{VOL}/a.csv')")
     check("plain_user_no_delete: a plain user cannot delete (403)", "403" in out and os.path.exists(on_disk), out)
+
+    # M3: mv by a plain user must not leave a copy behind (it needs the delete right on the source)
+    moved = os.path.join(vol_dir, "moved_by_bob.csv")
+    out, _ = bob.run(f"dbutils.fs.mv('{VOL}/a.csv', '{VOL}/moved_by_bob.csv')")
+    check("mv_plain_user: refused (403)", "403" in out, out)
+    check("mv_plain_user: no copy at the target, the source kept", not os.path.exists(moved) and os.path.exists(on_disk), out)
+    out, _ = bob.run(f"dbutils.fs.mv('{VOL}/a.csv', 'file:/tmp/bob_moved.csv')")
+    out2, _ = bob.run("import os; print('LOCAL', os.path.exists('/tmp/bob_moved.csv'))")
+    check("mv_plain_user: to the kernel's own files also refused, nothing copied", "403" in out and "LOCAL False" in out2, (out, out2))
+    out, _ = lead.run(f"dbutils.fs.mv('{VOL}/a.csv', '{VOL}/moved.csv')\nprint('MV', 'ok')")
+    check("mv_power_user: moves (target there, source gone)", "MV ok" in out and os.path.exists(os.path.join(vol_dir, "moved.csv"))
+          and not os.path.exists(on_disk), out)
+    out, _ = lead.run(f"dbutils.fs.mv('{VOL}/moved.csv', '{VOL}/a.csv')")
+
+    # M3: rm of a folder needs recurse=True (it used to delete the whole folder without it)
+    sub = os.path.join(vol_dir, "sub")
+    os.makedirs(sub, exist_ok=True)
+    open(os.path.join(sub, "f.txt"), "w").write("f")
+    out, _ = lead.run(f"dbutils.fs.rm('{VOL}/sub')")
+    check("rm_folder: without recurse=True a folder is refused and kept", "Error" in out and "recurse" in out and os.path.isfile(os.path.join(sub, "f.txt")), out)
+    out, _ = lead.run(f"print('RM', dbutils.fs.rm('{VOL}/sub', recurse=True))")
+    check("rm_folder: with recurse=True it is removed", "RM True" in out and not os.path.exists(sub), out)
+    out, _ = lead.run(f"print('RM', dbutils.fs.rm('{VOL}/no_such_file.csv'))")
+    check("rm_missing: a missing path returns False (as in admin notebooks)", "RM False" in out, out)
+
     out, _ = lead.run(f"dbutils.fs.rm('{VOL}/a.csv')")
     check("volume_roundtrip: rm by a power user removes it", not os.path.exists(on_disk), out)
 

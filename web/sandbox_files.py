@@ -10,7 +10,9 @@ no hidden names, no `..`, uploads through a hidden temp file and a rename):
     GET    /api/sandbox/files/list?path=              [{name, is_dir, size, modified}]
     GET    /api/sandbox/files/read?path=&limit=       the bytes (limit = at most that many; over SANDBOX_FILE_MAX_MB = 413)
     PUT    /api/sandbox/files/write?path=&overwrite=  body = the bytes; 409 existing, 413 over VOLUME_UPLOAD_MAX_MB
-    DELETE /api/sandbox/files/delete?path=
+    DELETE /api/sandbox/files/delete?path=&recurse=&check_only=
+                                                      a folder needs recurse=true (400 otherwise); check_only=true deletes
+                                                      nothing and answers whether a delete would be allowed (mv checks first)
 """
 
 import asyncio
@@ -158,14 +160,24 @@ async def sandbox_files_write(request: Request, path: str, overwrite: bool = Fal
 
 
 @router.delete("/delete")
-async def sandbox_files_delete(request: Request, path: str):
+async def sandbox_files_delete(request: Request, path: str, recurse: bool = False, check_only: bool = False):
     from web import volumes
     user = _user(request)
     if user.get("role") not in ("admin", "power_user"):
         raise HTTPException(status_code=403, detail="Only admins and power users can delete files from volumes.")
     rec, parts = _volume(user, path, "WRITE", need_file=True)
+    rel = "/".join(parts)
     try:
-        ok = await asyncio.to_thread(volumes.delete_file_from_volume, rec["catalog"], rec["schema"], rec["name"], "/".join(parts))
+        kind = await asyncio.to_thread(volumes.volume_entry_kind, rec["catalog"], rec["schema"], rec["name"], rel)
+        if kind is None:
+            raise HTTPException(status_code=404, detail="No such file or folder in the volume.")
+        if kind == "dir" and not recurse:
+            raise HTTPException(status_code=400, detail=f"{path} is a folder: use recurse=True to delete it with everything in it.")
+        if check_only:
+            return {"success": True, "kind": kind}
+        ok = await asyncio.to_thread(volumes.delete_file_from_volume, rec["catalog"], rec["schema"], rec["name"], rel, recurse)
+    except IsADirectoryError:
+        raise HTTPException(status_code=400, detail=f"{path} is a folder: use recurse=True to delete it with everything in it.")
     except Exception as exc:
         _errors(exc)
     if not ok:

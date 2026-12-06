@@ -407,6 +407,10 @@
   {
    "name": "email_smtp_tls",
    "extras": ""
+  },
+  {
+   "name": "demo_samples",
+   "extras": ""
   }
  ],
  "ui": [
@@ -442,6 +446,9 @@
   },
   {
    "name": "email_settings_ui"
+  },
+  {
+   "name": "session_expiry_ui"
   },
   {
    "name": "csp_ui"
