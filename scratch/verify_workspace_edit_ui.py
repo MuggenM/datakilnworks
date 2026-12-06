@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Workspace text files are edited in the studio (Playwright, host /usr/bin/python3; hand test J1: a Python file could only be
-looked at). Throwaway studio `weui` on port 8134. Checks: Edit opens the text, Ctrl+S saves it (on disk too), the view shows
-the new text; a file changed elsewhere since it was opened is not overwritten (error shown, file unchanged); leaving a
-file with unsaved changes asks first; a file that is not text has no Edit button. ARTIFACT_DIR receives screenshots."""
+looked at; hand test M2: the plain text box did not behave like a Python editor). Throwaway studio `weui` on port 8134.
+Checks: Edit opens the text in Monaco with the file's language (Python: indent after a colon), Ctrl+S saves it (on disk too),
+the view shows the new text; a file changed elsewhere since it was opened is not overwritten (error shown, file unchanged); leaving a
+file with unsaved changes asks first; a file that is not text has no Edit button; when Monaco cannot load (cdnjs blocked)
+the plain text box is used and saves. ARTIFACT_DIR receives screenshots."""
 import os, subprocess, sys, time
 from playwright.sync_api import sync_playwright
 import _ui_slow
@@ -48,24 +50,44 @@ try:
             page.evaluate(f"() => {{ Alpine.$data(document.body).selectWorkspaceFileByPath('{rel}'); }}")
             page.wait_for_function(f"() => Alpine.$data(document.body).workspaceFileDetail?.rel_path === '{rel}'", timeout=20000)
 
+        def sign_in(pg):
+            pg.goto(BASE)
+            pg.wait_for_selector("input[x-ref=loginUsernameInput]", state="visible", timeout=30000)
+            pg.fill("input[x-ref=loginUsernameInput]", "admin"); pg.fill("input[type=password]:visible", "adminpassword123"); pg.keyboard.press("Enter")
+            pg.wait_for_function("() => { const d = Alpine.$data(document.body); return d.isAuthenticated && !d.showLoginModal; }", timeout=60000)
+
+        model = lambda expr: page.evaluate("() => { const e = window.__dkwWsEditor; return e ? " + expr + " : null; }")
+
         print("edit and save")
         open_file("Users/admin/helpers.py")
         page.locator("[data-testid=ws-edit]").click()
-        ed = page.locator("[data-testid=ws-editor]")
-        ed.wait_for(state="visible", timeout=10000)
-        check("Edit shows the file's text", "def greet" in ed.input_value(), ed.input_value()[:200])
-        ed.fill("def add(a, b):\n    return a + b\n")
+        mon = page.locator("[data-testid=ws-monaco] .monaco-editor")
+        try:
+            mon.wait_for(state="visible", timeout=30000); has_monaco = True
+        except Exception:
+            has_monaco = False
+        check("Edit opens a code editor (Monaco)", has_monaco)
+        check("...in the file's language", model("e.getModel().getLanguageId()") == "python", model("e.getModel().getLanguageId()"))
+        check("...with the file's text", "def greet" in (model("e.getValue()") or ""), model("e.getValue()"))
+        check("...and the plain text box is not shown", not page.locator("[data-testid=ws-editor]").is_visible())
+        page.locator("[data-testid=ws-monaco] .monaco-editor textarea").focus()
+        page.keyboard.press("Control+a"); page.keyboard.press("Delete")
+        page.keyboard.type("def add(a, b):"); page.keyboard.press("Enter"); page.keyboard.type("return a + b")
+        typed = model("e.getValue()")
+        check("Python indents after a colon", typed == "def add(a, b):\n    return a + b", repr(typed))
+        check("...and the text reaches the page state", data("d.wsEdit.text") == typed, repr(data("d.wsEdit.text")))
         page.screenshot(path=f"{ART}/workspace_edit.png")
-        ed.press("Control+s")
+        page.keyboard.press("Control+s")
         page.wait_for_function("() => !Alpine.$data(document.body).wsEdit.active", timeout=15000)
-        check("Ctrl+S saves the file", read_file("Users/admin/helpers.py") == "def add(a, b):\n    return a + b\n", repr(read_file("Users/admin/helpers.py")))
+        check("Ctrl+S saves the file", read_file("Users/admin/helpers.py") == "def add(a, b):\n    return a + b", repr(read_file("Users/admin/helpers.py")))
         check("...and the view shows the new text", "return a + b" in page.locator(".workspace-code-viewer").inner_text())
+        check("...and the editor is closed", page.evaluate("() => !window.__dkwWsEditor"))
 
         print("a file changed elsewhere")
         page.locator("[data-testid=ws-edit]").click()
-        ed.wait_for(state="visible", timeout=10000)
+        mon.wait_for(state="visible", timeout=30000)
         in_studio("open('/workspace/notebooks/Users/admin/helpers.py','w').write('# changed elsewhere\\n')")
-        ed.fill("# my change\n")
+        model("(e.setValue('# my change\\n'), true)")
         page.locator("[data-testid=ws-save]").click()
         try:
             page.wait_for_selector("text=/Not saved: The file was changed since you opened it/", timeout=10000); shown = True
@@ -91,6 +113,28 @@ try:
         page.wait_for_timeout(300)
         check("a file that is not text has no Edit button", page.locator("[data-testid=ws-edit]").count() == 0)
         check("no JavaScript errors", not errors, errors)
+
+        print("without Monaco")
+        ctx2 = b.new_context(viewport={"width": 1500, "height": 1000})
+        ctx2.route("**/cdnjs.cloudflare.com/**", lambda route: route.abort())
+        page = _ui_slow.apply(ctx2.new_page()); errors2 = []
+        page.on("pageerror", lambda e: errors2.append(str(e)))
+        data = lambda expr: page.evaluate("() => { const d = Alpine.$data(document.body); return " + expr + "; }")
+        sign_in(page)
+        page.evaluate("() => { Alpine.$data(document.body).currentView = 'workspace'; }")
+        page.wait_for_function("() => (Alpine.$data(document.body).workspaceFileDetail?.rel_path || '').endsWith('_scratchpad.ipynb')", timeout=60000)
+        open_file("Users/admin/helpers.py")
+        page.locator("[data-testid=ws-edit]").click()
+        ed = page.locator("[data-testid=ws-editor]")
+        ed.wait_for(state="visible", timeout=10000)
+        check("the plain text box has the file's text", ed.input_value() == "# changed elsewhere\n", repr(ed.input_value()))
+        page.wait_for_timeout(1000)
+        check("...and stays when Monaco cannot load", ed.is_visible() and page.locator("[data-testid=ws-monaco] .monaco-editor").count() == 0)
+        ed.fill("x = 1\n")
+        ed.press("Control+s")
+        page.wait_for_function("() => !Alpine.$data(document.body).wsEdit.active", timeout=15000)
+        check("...and saves", read_file("Users/admin/helpers.py") == "x = 1\n", repr(read_file("Users/admin/helpers.py")))
+        check("no JavaScript errors without Monaco", not errors2, errors2)
         b.close()
 finally:
     if os.getenv("KEEP") != "1":
