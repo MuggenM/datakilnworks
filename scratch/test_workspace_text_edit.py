@@ -5,7 +5,8 @@ could only be looked at, and its template read a demo table that only a developm
 Checks on a throwaway workspace: the Python and SQL templates name no demo table; a text file is `editable` with the
 SHA-256 of its content; PUT /api/workspace/file saves it (mode kept), refuses a stale base (409, file unchanged), a notebook,
 a file that is not UTF-8 text, a file or text above the limit (413), a link, a missing file (404), another user's folder
-(403); Shared and the user's own folder are writable."""
+(403); Shared and the user's own folder are writable. A Markdown file can be created with its content in one call (saving an
+ai_query answer from the result grid): exact bytes, never over an existing file or a link, size limit, only .md files."""
 import hashlib
 import os
 import stat
@@ -121,6 +122,34 @@ r = save(ADMIN, "Users/alice/report.sql", "SELECT 2;\n", sha(open(path_of("Users
 check("an admin may edit any file", r.status_code == 200, (r.status_code, r.text[:200]))
 r = TestClient(app_module.app, client=("203.0.113.7", 50000)).put("/api/workspace/file", json={"path": rel, "content": "x", "base_sha256": ""})
 check("without a session: 401", r.status_code == 401, r.status_code)
+
+print("a Markdown file created with content")
+def create(cl, d, name, content, typ="file"):
+    return cl.post("/api/workspace/item", json={"target_dir": d, "name": name, "type": typ, "content": content})
+md = "# Answer\n\n**bold** é <b>x</b>\n"
+r = create(ALICE, "Users/alice", "answer.md", md)
+check("a .md file is created with its content", r.status_code == 200 and open(path_of("Users/alice/answer.md"), encoding="utf-8").read() == md, (r.status_code, r.text[:200]))
+check("...and is editable", r.status_code == 200 and ALICE.get("/api/workspace/file", params={"path": "Users/alice/answer.md"}).json().get("editable") is True)
+r = create(ALICE, "Users/alice", "answer.md", "other")
+check("an existing name is refused", r.status_code == 400 and "exists" in r.text and open(path_of("Users/alice/answer.md"), encoding="utf-8").read() == md, (r.status_code, r.text[:200]))
+r = create(ALICE, "Users/alice", "big.md", "y" * (256 * 1024 + 1))
+check("content above the limit is refused (413)", r.status_code == 413 and not os.path.exists(path_of("Users/alice/big.md")), (r.status_code, r.text[:200]))
+for typ, name in (("notebook", "n2"), ("folder", "f2"), ("python", "p2"), ("sql", "s2"), ("file", "plain.txt"), ("file", "noext")):
+    r = create(ALICE, "Users/alice", name, "x", typ)
+    check(f"content for a {typ} '{name}' is refused", r.status_code == 400, (r.status_code, r.text[:200]))
+r = create(ALICE, "Users/admin", "mine.md", "x")
+check("another user's folder is refused (403)", r.status_code == 403 and not os.path.exists(path_of("Users/admin/mine.md")), (r.status_code, r.text[:200]))
+target = os.path.join(TMP, "target.md")
+open(target, "w").write("keep")
+os.symlink(target, path_of("Users/alice/linked.md"))
+r = create(ALICE, "Users/alice", "linked.md", "changed")
+check("a link at the name is not followed", r.status_code == 400 and open(target).read() == "keep", (r.status_code, r.text[:200]))
+dangling = os.path.join(TMP, "not_yet.md")
+os.symlink(dangling, path_of("Users/alice/dangling.md"))
+r = create(ALICE, "Users/alice", "dangling.md", "changed")
+check("...nor a link to a file that does not exist yet", r.status_code == 400 and not os.path.exists(dangling), (r.status_code, r.text[:200]))
+r = create(ALICE, "Users/alice", "empty.md", "")
+check("empty content still makes an empty file", r.status_code == 200 and open(path_of("Users/alice/empty.md")).read() == "", (r.status_code, r.text[:200]))
 
 print()
 print("FAILED: " + ", ".join(FAIL) if FAIL else "ALL PASSED")

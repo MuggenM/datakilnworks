@@ -3672,7 +3672,14 @@
                         <td class="py-1.5 px-3 text-slate-400 dark:text-slate-500 text-center text-[10px] border-b border-slate-100 dark:border-dbx-border/20 select-none" x-text="idx + 1"></td>
                         <template x-for="col in queryResult.columns" :key="col.name">
                           <td class="py-1.5 px-3 align-top whitespace-nowrap text-slate-700 dark:text-slate-300 border-b border-slate-100 dark:border-dbx-border/20 select-text">
-                            <div :class="gridCellWraps(row[col.name]) && 'whitespace-pre-wrap break-words w-max min-w-[16rem] max-w-[40rem]'" x-text="row[col.name]"></div>
+                            <div class="flex items-start gap-1.5">
+                              <div :class="gridCellWraps(row[col.name]) && 'whitespace-pre-wrap break-words w-max min-w-[16rem] max-w-[40rem]'" x-text="row[col.name]"></div>
+                              <template x-if="gridCellWraps(row[col.name])">
+                                <button type="button" data-testid="cell-open" @click="openCellView(col.name, row[col.name])"
+                                        title="Open: rendered Markdown, download or save as .md"
+                                        class="shrink-0 p-0.5 rounded text-slate-400 hover:text-indigo-500 hover:bg-slate-100 dark:hover:bg-slate-800"><i class="ph ph-arrows-out-simple text-xs"></i></button>
+                              </template>
+                            </div>
                           </td>
                         </template>
                       </tr>
@@ -14471,6 +14478,37 @@
   </div>
 
   <!-- ================= ARTIFACT PREVIEW SUB-MODAL ================= -->
+  <!-- A long result value (an ai_query answer is Markdown): rendered (untrusted text: renderUntrustedMarkdown), raw, download, save as .md -->
+  <div x-show="cellView.open" x-cloak class="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-xs" @click.self="closeCellView()" @keydown.escape.window="cellView.open && closeCellView()">
+    <div data-testid="cell-view" x-show="cellView.open" class="bg-white dark:bg-dbx-panel border border-slate-200 dark:border-dbx-border rounded-xl shadow-2xl w-full max-w-4xl max-h-[88vh] overflow-hidden flex flex-col">
+      <div class="px-5 py-3 border-b border-slate-200 dark:border-dbx-border flex items-center justify-between bg-slate-50 dark:bg-slate-900/60 shrink-0">
+        <div class="flex items-center space-x-3">
+          <i class="ph ph-file-md text-base text-indigo-500"></i>
+          <h3 class="text-xs font-bold text-slate-900 dark:text-white font-mono" x-text="cellView.column"></h3>
+          <div class="flex rounded border border-slate-200 dark:border-dbx-border overflow-hidden text-[11px]">
+            <button type="button" data-testid="cell-tab-preview" @click="cellView.tab = 'preview'" class="px-2.5 py-1" :class="cellView.tab === 'preview' ? 'bg-indigo-600 text-white' : 'text-slate-600 dark:text-slate-300'">Preview</button>
+            <button type="button" data-testid="cell-tab-raw" @click="cellView.tab = 'raw'" class="px-2.5 py-1" :class="cellView.tab === 'raw' ? 'bg-indigo-600 text-white' : 'text-slate-600 dark:text-slate-300'">Raw</button>
+          </div>
+        </div>
+        <button type="button" @click="closeCellView()" class="text-slate-400 hover:text-slate-600 dark:hover:text-white"><i class="ph ph-x text-sm"></i></button>
+      </div>
+      <div class="p-5 overflow-y-auto flex-1 bg-white dark:bg-slate-950/60">
+        <div x-show="cellView.tab === 'preview'" data-testid="cell-preview" class="notebook-markdown-rendered text-sm select-text" x-html="cellView.html"></div>
+        <pre x-show="cellView.tab === 'raw'" data-testid="cell-raw" class="text-xs font-mono whitespace-pre-wrap break-words select-text text-slate-800 dark:text-slate-200" x-text="cellView.text"></pre>
+      </div>
+      <div class="px-5 py-3 border-t border-slate-200 dark:border-dbx-border bg-slate-50 dark:bg-slate-900/60 shrink-0 flex flex-wrap items-center gap-2 text-[11px]">
+        <label class="text-slate-500">File name</label>
+        <input type="text" data-testid="cell-name" x-model="cellView.name" class="px-2 py-1 rounded border border-slate-300 dark:border-dbx-border bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 font-mono w-64">
+        <button type="button" @click="copyToClipboard(cellView.text); showToast('Copied', 'success')" class="px-2.5 py-1 rounded border border-slate-200 dark:border-dbx-border text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"><i class="ph ph-copy"></i> Copy</button>
+        <button type="button" data-testid="cell-download" @click="downloadCellMarkdown()" class="px-2.5 py-1 rounded border border-slate-200 dark:border-dbx-border text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"><i class="ph ph-download-simple"></i> Download .md</button>
+        <button type="button" data-testid="cell-save" @click="saveCellToWorkspace()" :disabled="cellView.saving" class="px-2.5 py-1 rounded bg-dbx-orange hover:bg-dbx-orange/90 text-white font-semibold disabled:opacity-60"><i class="ph ph-floppy-disk"></i> <span x-text="cellView.saving ? 'Saving...' : 'Save to workspace'"></span></button>
+        <button type="button" data-testid="cell-open-file" x-show="cellView.savedPath" @click="openSavedCellFile()" class="px-2.5 py-1 rounded border border-emerald-500/60 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"><i class="ph ph-arrow-square-out"></i> Open in workspace</button>
+        <span class="text-red-600 dark:text-red-400" x-show="cellView.error" x-text="cellView.error"></span>
+        <span class="text-emerald-600 dark:text-emerald-400" x-show="cellView.savedPath && !cellView.error" x-text="'Saved to your workspace: ' + cellView.savedPath"></span>
+      </div>
+    </div>
+  </div>
+
   <div x-show="showArtifactPreviewModal" x-cloak class="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-xs" @click.self="showArtifactPreviewModal = false" @keydown.escape.window="showArtifactPreviewModal = false">
     <div class="bg-white dark:bg-dbx-panel border border-slate-200 dark:border-dbx-border rounded-xl shadow-2xl w-full max-w-2xl max-h-[85vh] overflow-hidden flex flex-col">
       <div class="px-5 py-3.5 border-b border-slate-200 dark:border-dbx-border flex items-center justify-between bg-slate-50 dark:bg-slate-900/60 shrink-0">
@@ -19078,6 +19116,7 @@
         sessionCheckRunning: false,
         studioUpdate: { available: false, latest: '', dismissed: '' },
         wsEdit: { active: false, text: '', saving: false, path: '', monaco: false },
+        cellView: { open: false, column: '', text: '', html: '', tab: 'preview', name: '', saving: false, error: '', savedPath: '' },
         loginForm: { username: '', password: '', error: null, loading: false, mfaToken: null, mfaCode: '', mfaMethods: [] },
         passkeyLoginAvailable: false,
         enroll: { open: false, token: '', username: '', display_name: '', name: '', busy: false, error: '', failed: false, options: null },
@@ -23712,6 +23751,104 @@
 
         toggleWorkspaceDir(relPath) {
           this.workspaceExpandedDirs[relPath] = !this.workspaceExpandedDirs[relPath];
+        },
+
+        // Markdown from a query result is UNTRUSTED (an LLM answer can be steered by the data it read). Own marked instance (never
+        // marked.use on the global one: notebook cells use it), raw HTML as text, no <img> (img-src https: would let a URL in
+        // the answer send data out), links only http(s)/mailto, then an allow-list pass over the DOM: Alpine would otherwise
+        // initialise any x-* attribute in this x-html content.
+        renderUntrustedMarkdown(md) {
+          const esc = (t) => String(t ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+          let html = '';
+          try {
+            if (!window.__dkwSafeMarked) {
+              const m = new window.marked.Marked({ gfm: true, breaks: true });
+              m.use({ renderer: {
+                html(token) { return esc(typeof token === 'object' ? token.text : token); },
+                image(token) { return esc('[image: ' + (token.text || token.href || '') + ']'); },
+                link(token) {
+                  const href = String(token.href || '').trim();
+                  const label = this.parser.parseInline(token.tokens || []);
+                  if (!/^(https?:|mailto:)/i.test(href)) return label;
+                  return '<a href="' + esc(href) + '" target="_blank" rel="noopener noreferrer nofollow">' + label + '</a>';
+                },
+                code(token) { return '<pre><code>' + esc(token.text) + '</code></pre>'; }
+              } });
+              window.__dkwSafeMarked = m;
+            }
+            html = window.__dkwSafeMarked.parse(String(md ?? ''));
+          } catch (e) {
+            return '<pre>' + esc(md) + '</pre>';
+          }
+          const TAGS = new Set(['H1','H2','H3','H4','H5','H6','P','UL','OL','LI','STRONG','EM','DEL','CODE','PRE','BLOCKQUOTE','TABLE','THEAD','TBODY','TR','TH','TD','A','HR','BR','INPUT','SPAN']);
+          const ATTRS = new Set(['href','title','target','rel','start','align','type','checked','disabled']);
+          const doc = new DOMParser().parseFromString('<div>' + html + '</div>', 'text/html');
+          const root = doc.body.firstElementChild;
+          [...root.querySelectorAll('*')].forEach(el => {
+            if (!TAGS.has(el.tagName) || (el.tagName === 'INPUT' && el.getAttribute('type') !== 'checkbox')) { el.replaceWith(doc.createTextNode(el.textContent)); return; }
+            [...el.attributes].forEach(a => { if (!ATTRS.has(a.name)) el.removeAttribute(a.name); });
+            if (el.tagName === 'A' && !/^(https?:|mailto:)/i.test(el.getAttribute('href') || '')) el.removeAttribute('href');
+            if (el.tagName === 'INPUT') el.setAttribute('disabled', '');
+          });
+          return root.innerHTML;
+        },
+
+        openCellView(column, value) {
+          const text = typeof value === 'string' ? value : JSON.stringify(value, null, 2);
+          const now = new Date(), p = (n) => String(n).padStart(2, '0');
+          const stamp = `${now.getFullYear()}${p(now.getMonth() + 1)}${p(now.getDate())}-${p(now.getHours())}${p(now.getMinutes())}`;
+          const base = String(column || 'value').replace(/[^A-Za-z0-9_.-]+/g, '_').replace(/^[._]+/, '') || 'value';
+          this.cellView = { open: true, column: String(column || ''), text, html: this.renderUntrustedMarkdown(text), tab: 'preview',
+                            name: `${base}-${stamp}.md`, saving: false, error: '', savedPath: '' };
+        },
+
+        closeCellView() {
+          this.cellView = { open: false, column: '', text: '', html: '', tab: 'preview', name: '', saving: false, error: '', savedPath: '' };
+        },
+
+        cellFileName() {
+          let n = String(this.cellView.name || '').trim() || 'answer';
+          if (!/\.md$/i.test(n)) n += '.md';
+          return n;
+        },
+
+        downloadCellMarkdown() {
+          const blob = new Blob([this.cellView.text], { type: 'text/markdown;charset=utf-8' });
+          const a = document.createElement('a');
+          a.href = URL.createObjectURL(blob);
+          a.download = this.cellFileName();
+          document.body.appendChild(a); a.click(); a.remove();
+          setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+        },
+
+        async saveCellToWorkspace() {
+          const v = this.cellView;
+          if (v.saving) return;
+          v.saving = true; v.error = '';
+          try {
+            const res = await fetch('/api/workspace/item', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ target_dir: 'Users/' + (this.currentUser?.username || ''), name: this.cellFileName(), type: 'file', content: v.text })
+            });
+            if (res.status === 401) return;
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) { v.error = 'Not saved: ' + (typeof data.detail === 'string' ? data.detail : 'HTTP ' + res.status); return; }
+            v.savedPath = data.rel_path;
+            this.showToast('Saved to your workspace: ' + data.rel_path, 'success');
+            if (typeof this.fetchWorkspaceTree === 'function') this.fetchWorkspaceTree();
+          } catch (e) {
+            v.error = 'Not saved: ' + e.message;
+          } finally {
+            v.saving = false;
+          }
+        },
+
+        openSavedCellFile() {
+          const path = this.cellView.savedPath;
+          if (!path) return;
+          this.closeCellView();
+          this.currentView = 'workspace';
+          this.selectWorkspaceFileByPath(path);
         },
 
         // A long text (an ai_query answer, hand test H2) or one with line breaks wraps in its result-grid cell instead of

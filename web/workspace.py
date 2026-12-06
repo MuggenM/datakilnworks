@@ -483,9 +483,22 @@ def save_text_file(rel_path: str, content: str, base_sha256: str) -> Dict[str, A
     return get_file_details(rel_path)
 
 
-def create_workspace_item(target_dir: str, name: str, item_type: str = "notebook", notebook_template: str = "pyspark") -> Dict[str, Any]:
+def _write_new_file(full_path: str, text: str, what: str) -> None:
+    """Create a NEW file: O_EXCL never replaces an existing name and, with O_NOFOLLOW, never writes through a link (a dangling
+    link at the name used to be followed by open(..., "w"))."""
+    try:
+        fd = os.open(full_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o666)
+    except FileExistsError:
+        raise FileExistsError(f"{what} already exists: {os.path.basename(full_path)}")
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+def create_workspace_item(target_dir: str, name: str, item_type: str = "notebook", notebook_template: str = "pyspark",
+                          content: Optional[str] = None) -> Dict[str, Any]:
     """
-    Creates a new notebook, directory, SQL script, or Python file in the target directory.
+    Creates a new notebook, directory, SQL script, or Python file in the target directory. `content` is only for a new
+    Markdown file (type "file", name ending in .md: an ai_query answer saved from the result grid), at most TEXT_EDIT_MAX_BYTES.
     """
     parent_path = get_safe_path(target_dir)
     os.makedirs(parent_path, exist_ok=True)
@@ -495,6 +508,11 @@ def create_workspace_item(target_dir: str, name: str, item_type: str = "notebook
     item_name = clean_name(name)
 
     itype = item_type.lower()
+    if content is not None:
+        if itype != "file" or not item_name.lower().endswith(".md"):
+            raise ValueError("Content can only be given for a new Markdown (.md) file")
+        if len(content.encode("utf-8")) > TEXT_EDIT_MAX_BYTES:
+            raise TextTooLarge(f"The text is larger than {TEXT_EDIT_MAX_BYTES // 1024} KB")
     if itype == "notebook":
         if not item_name.lower().endswith(".ipynb"):
             item_name += ".ipynb"
@@ -513,36 +531,25 @@ def create_workspace_item(target_dir: str, name: str, item_type: str = "notebook
         if not item_name.lower().endswith(".sql"):
             item_name += ".sql"
         full_path = os.path.join(parent_path, item_name)
-        if os.path.exists(full_path):
-            raise FileExistsError(f"SQL file already exists: {item_name}")
-        with open(full_path, "w", encoding="utf-8") as f:
-            f.write(
-                f"-- {item_name}\n"
-                "-- Edit this file in the workspace; \"Open in SQL Editor\" runs it.\n\n"
-                "SELECT current_date AS today;\n"
-            )
+        _write_new_file(full_path,
+            f"-- {item_name}\n"
+            "-- Edit this file in the workspace; \"Open in SQL Editor\" runs it.\n\n"
+            "SELECT current_date AS today;\n", "SQL file")
 
     elif itype == "python":
         if not item_name.lower().endswith(".py"):
             item_name += ".py"
         full_path = os.path.join(parent_path, item_name)
-        if os.path.exists(full_path):
-            raise FileExistsError(f"Python file already exists: {item_name}")
-        with open(full_path, "w", encoding="utf-8") as f:
-            f.write(
-                f"# {item_name}\n"
-                "# A Python file in your workspace: edit and save it here. It is not run on its own;\n"
-                "# copy its code into a notebook cell to run it.\n\n\n"
-                "def greet(name: str) -> str:\n"
-                "    return f\"Hello, {name}!\"\n"
-            )
+        _write_new_file(full_path,
+            f"# {item_name}\n"
+            "# A Python file in your workspace: edit and save it here. It is not run on its own;\n"
+            "# copy its code into a notebook cell to run it.\n\n\n"
+            "def greet(name: str) -> str:\n"
+            "    return f\"Hello, {name}!\"\n", "Python file")
 
     else:
         full_path = os.path.join(parent_path, item_name)
-        if os.path.exists(full_path):
-            raise FileExistsError(f"File already exists: {item_name}")
-        with open(full_path, "w", encoding="utf-8") as f:
-            f.write("")
+        _write_new_file(full_path, content or "", "File")
 
     rel_path = os.path.relpath(full_path, NOTEBOOKS_DIR).replace("\\", "/")
     return {

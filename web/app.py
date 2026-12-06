@@ -7818,10 +7818,11 @@ class WorkspaceCreatePayload(BaseModel):
     name: str
     type: Optional[str] = "notebook"
     notebook_template: Optional[str] = "pyspark"
+    content: Optional[str] = None       # only for a new .md file (an ai_query answer saved from the result grid)
 
 @app.post("/api/workspace/item")
 async def create_workspace_item_endpoint(payload: WorkspaceCreatePayload, request: Request):
-    from web.workspace import create_workspace_item, can_access_workspace_path
+    from web.workspace import create_workspace_item, can_access_workspace_path, TextTooLarge
     from web.auth import get_current_user
     current_user = await resolve_principal(request)
     # If target_dir is empty, default to user's home folder
@@ -7833,8 +7834,11 @@ async def create_workspace_item_endpoint(payload: WorkspaceCreatePayload, reques
             target_dir,
             payload.name,
             payload.type,
-            payload.notebook_template or "pyspark"
+            payload.notebook_template or "pyspark",
+            content=payload.content,
         )
+    except TextTooLarge as e:
+        raise HTTPException(status_code=413, detail=str(e))
     except Exception as e:
         logger.error(f"Failed to create workspace item: {e}")
         raise HTTPException(status_code=400, detail=str(e))
