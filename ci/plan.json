@@ -411,6 +411,14 @@
   {
    "name": "demo_samples",
    "extras": ""
+  },
+  {
+   "name": "ray_warm_start",
+   "extras": ""
+  },
+  {
+   "name": "workspace_text_edit",
+   "extras": ""
   }
  ],
  "ui": [
@@ -473,6 +481,12 @@
   {
    "name": "group_sync_ui",
    "services": "ldap"
+  },
+  {
+   "name": "version_notice_ui"
+  },
+  {
+   "name": "workspace_edit_ui"
   }
  ]
 }

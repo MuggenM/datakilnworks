@@ -78,6 +78,7 @@ from web.warehouses import (
     scan_all_catalogs_and_tables
 )
 from web.ray_engine import ray_manager, RAY_INSTALLED
+from web import studio_version
 
 logger = logging.getLogger("databricks_studio")
 logging.basicConfig(level=logging.INFO)
@@ -590,12 +591,19 @@ def _csp_nonce(request: Request) -> str:
     return getattr(request.state, "csp_nonce", "") or ""
 
 
+@app.get("/api/studio/version")
+async def get_studio_version():
+    """The version of the studio page (web/studio_version.py): an open page compares it with the one it was rendered with and
+    offers a reload after an update. Signed-in only (the API gate)."""
+    return {"version": studio_version.current()}
+
+
 @app.get("/", response_class=HTMLResponse)
 async def index(request: Request):
     resp = templates.TemplateResponse(
         request=request,
         name="index.html",
-        context={"warehouse_dir": WAREHOUSE_DIR, "csp_nonce": _csp_nonce(request), "brand": _page_brand()}
+        context={"warehouse_dir": WAREHOUSE_DIR, "csp_nonce": _csp_nonce(request), "brand": _page_brand(), "studio_version": studio_version.current()}
     )
     resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate, max-age=0"
     resp.headers["Pragma"] = "no-cache"
@@ -3631,7 +3639,10 @@ async def run_sql_as(payload: QueryRequest, current_user: Dict[str, Any], client
                     logger.warning(f"Remote compute node dispatch failed for {wh.get('endpoint')}: {e_rem}")
 
             # 2. Attempt Ray Actor Pool Dispatch (if Ray is active or warehouse has ray_workers configured)
-            if llm_budget is None and wh and RAY_INSTALLED and not sql_kind.needs_duckrun(run_sql) and (wh.get("id") in ray_manager.actor_pools or wh.get("ray_workers", 0) > 0):
+            # use_pool never waits: a pool that is not ready yet is started in the background and this query runs in-process
+            # (it used to start Ray inside the query: ~15 s for the first query after a studio start, hand test F7).
+            if llm_budget is None and wh and RAY_INSTALLED and not sql_kind.needs_duckrun(run_sql) and (wh.get("id") in ray_manager.actor_pools or wh.get("ray_workers", 0) > 0) \
+                    and ray_manager.use_pool(wh["id"], 1 if wh.get("ray_workers", 0) > 0 else 0):
                 try:
                     ray_res = ray_manager.execute_query(wh["id"], run_sql)
                     if ray_res and ray_res.get("success"):
@@ -3669,10 +3680,17 @@ async def run_sql_as(payload: QueryRequest, current_user: Dict[str, Any], client
                     llm_timer.daemon = True
                     llm_timer.start()
                 try:
-                    try:                              # where unqualified and two-part names resolve, as on a compute node
-                        cur.sql(f'USE "{payload.catalog or "warehouse"}"')
+                    # Where unqualified and two-part names resolve, as on a compute node and a Ray actor: the catalog's `dbo`
+                    # schema (duckrun's default) when it has one. A plain `USE "<catalog>"` lands in `main`, so `FROM people`
+                    # failed in-process ("did you mean dbo.people"); it went unnoticed while Ray answered nearly every query.
+                    cat_q = '"' + (payload.catalog or "warehouse").replace('"', '""') + '"'
+                    try:
+                        cur.sql(f'USE {cat_q}.dbo')
                     except Exception:
-                        pass
+                        try:
+                            cur.sql(f'USE {cat_q}')
+                        except Exception:
+                            pass
                     res = cur.sql(run_sql)
                     if res is not None and hasattr(res, "df"):
                         df = res.df()
@@ -5433,7 +5451,7 @@ async def view_shared_dashboard(share_token: str, request: Request):
 
     # Return the main index page with share token in URL
     # The frontend will detect the share token and load the dashboard. Rendered (not read raw), so the scripts carry the CSP nonce.
-    return templates.TemplateResponse(request=request, name="index.html", context={"warehouse_dir": WAREHOUSE_DIR, "csp_nonce": _csp_nonce(request), "brand": _page_brand()})
+    return templates.TemplateResponse(request=request, name="index.html", context={"warehouse_dir": WAREHOUSE_DIR, "csp_nonce": _csp_nonce(request), "brand": _page_brand(), "studio_version": studio_version.current()})
 
 @app.get("/api/dashboards/templates/{template_id}")
 async def get_dashboard_template(template_id: str, current_user: dict = Depends(get_current_user)):
@@ -7768,6 +7786,32 @@ async def get_workspace_file_endpoint(path: str, request: Request):
     except Exception as e:
         logger.error(f"Failed to get workspace file details: {e}")
         raise HTTPException(status_code=400, detail=str(e))
+
+class WorkspaceTextSavePayload(BaseModel):
+    path: str
+    content: str
+    base_sha256: str = ""
+
+
+@app.put("/api/workspace/file")
+async def save_workspace_text_file(payload: WorkspaceTextSavePayload, request: Request):
+    """Save a workspace text file (.py, .sql, .md, ...) edited in the studio. Same rule as creating one: the caller's own folder,
+    Shared, or any folder for an admin. 409 when the file changed since the editor loaded it."""
+    from web import workspace as ws
+    current_user = await resolve_principal(request)
+    if not current_user or not ws.can_access_workspace_path(payload.path, current_user, write=True):
+        raise HTTPException(status_code=403, detail="Access denied: you cannot change this file.")
+    try:
+        return await asyncio.to_thread(ws.save_text_file, payload.path, payload.content, payload.base_sha256)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail=f"File not found: {payload.path}")
+    except ws.EditConflict as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    except ws.TextTooLarge as e:
+        raise HTTPException(status_code=413, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
 
 class WorkspaceCreatePayload(BaseModel):
     target_dir: Optional[str] = ""
