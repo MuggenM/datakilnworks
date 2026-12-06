@@ -1411,6 +1411,7 @@ WHERE active = true;</code></pre>
           <li>The answer counts the calls (<code>llm_calls</code>), and the studio log notes who made how many calls to which model. An LLM call can't be stored in a view, and can't run in <code>CREATE TABLE ... AS</code>: select the answers first.</li>
           <li>Pick a general chat model. A model trained to write SQL answers ordinary questions poorly.</li>
           <li>In the SQL editor's result grid a long answer, or one with line breaks, wraps inside a cell of limited width; short values stay on one line.</li>
+          <li>Such a cell has an <strong>open</strong> button: the answer is shown as rendered Markdown (or <em>Raw</em>), and can be copied, saved to your computer with <strong>Download .md</strong>, or stored as a <code>.md</code> file in your workspace folder with <strong>Save to workspace</strong> (an existing name is never overwritten). The answer is treated as untrusted text: HTML in it is shown as text, images are not loaded, and only <code>https</code>/<code>mailto</code> links work.</li>
         </ul>
         <div class="code-container">
           <div class="code-header">

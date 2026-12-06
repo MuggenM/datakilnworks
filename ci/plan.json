@@ -487,6 +487,9 @@
   },
   {
    "name": "workspace_edit_ui"
+  },
+  {
+   "name": "result_markdown_ui"
   }
  ]
 }

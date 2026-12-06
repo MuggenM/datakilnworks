@@ -94,7 +94,7 @@ try:
         page.wait_for_timeout(500)
         cells = page.evaluate("""() => { const g = document.querySelector('.sql-results-grid'); const tds = g.querySelector('tbody tr').querySelectorAll('td');
             const cols = Alpine.$data(document.body).queryResult.columns.map(c => c.name);
-            const box = n => { const td = tds[cols.indexOf(n) + 1]; const rg = document.createRange(); rg.selectNodeContents(td); const r = rg.getBoundingClientRect(); return { w: r.width, h: r.height }; };
+            const box = n => { const td = tds[cols.indexOf(n) + 1]; const el = td.querySelector('.flex > div') || td; const rg = document.createRange(); rg.selectNodeContents(el); const r = rg.getBoundingClientRect(); return { w: r.width, h: r.height }; };
             return { long: box('long_text'), two: box('two_lines'), n: box('n'), short: box('short_text') }; }""")
         check("a long text wraps in its cell instead of one long line", cells["long"]["w"] <= 660 and cells["long"]["h"] > 3 * cells["n"]["h"], cells)
         check("...line breaks in a value are shown", cells["two"]["h"] > 1.5 * cells["n"]["h"], cells)
