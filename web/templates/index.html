@@ -4685,6 +4685,9 @@
                           </div>
                         </div>
                         <template x-if="wsEdit.active">
+                          <div data-testid="ws-monaco" x-show="wsEdit.monaco" class="w-full h-[60vh] border-0"></div>
+                        </template>
+                        <template x-if="wsEdit.active && !wsEdit.monaco">
                           <textarea data-testid="ws-editor" x-model="wsEdit.text" spellcheck="false" autocomplete="off"
                                     @keydown.ctrl.s.prevent="saveWsEdit()" @keydown.meta.s.prevent="saveWsEdit()"
                                     @keydown.tab.prevent="$el.setRangeText('    ', $el.selectionStart, $el.selectionEnd, 'end'); wsEdit.text = $el.value"
@@ -19072,7 +19075,7 @@
         showLoginModal: false,
         sessionCheckRunning: false,
         studioUpdate: { available: false, latest: '', dismissed: '' },
-        wsEdit: { active: false, text: '', saving: false, path: '' },
+        wsEdit: { active: false, text: '', saving: false, path: '', monaco: false },
         loginForm: { username: '', password: '', error: null, loading: false, mfaToken: null, mfaCode: '', mfaMethods: [] },
         passkeyLoginAvailable: false,
         enroll: { open: false, token: '', username: '', display_name: '', name: '', busy: false, error: '', failed: false, options: null },
@@ -23709,20 +23712,79 @@
           this.workspaceExpandedDirs[relPath] = !this.workspaceExpandedDirs[relPath];
         },
 
-        // Text files (.py, .sql, .md, ...) are edited in a plain text area and saved with PUT /api/workspace/file, which refuses
-        // the save (409) when the file changed since it was opened.
+        // Text files (.py, .sql, .md, ...) are edited in Monaco (the SQL editor's library, language from the extension) or, when
+        // it cannot load, a plain text area; saved with PUT /api/workspace/file, which refuses the save (409) when the file
+        // changed since it was opened. The Monaco instance lives in window.__dkwWsEditor, never in Alpine data.
         get wsEditDirty() {
           return this.wsEdit.active && this.wsEdit.text !== (this.workspaceFileDetail?.content ?? '');
         },
 
-        startWsEdit() {
+        wsEditLanguage(name) {
+          const ext = (String(name || '').match(/\.([^.\/]+)$/) || [])[1]?.toLowerCase() || '';
+          return { py: 'python', sql: 'sql', md: 'markdown', json: 'json', yml: 'yaml', yaml: 'yaml', sh: 'shell', bash: 'shell',
+                   js: 'javascript', ts: 'typescript', css: 'css', html: 'html', xml: 'xml', ini: 'ini', cfg: 'ini', toml: 'ini',
+                   r: 'r', scala: 'scala' }[ext] || 'plaintext';
+        },
+
+        loadMonaco(timeoutMs = 20000) {
+          if (window.monaco?.editor) return Promise.resolve(window.monaco);
+          if (!window.__dkwMonacoLoad) {
+            window.__dkwMonacoLoad = new Promise((resolve, reject) => {
+              if (typeof require === 'undefined' || !require.config) { reject(new Error('no loader')); return; }
+              const timer = setTimeout(() => reject(new Error('timeout')), timeoutMs);
+              require.config({ paths: { 'vs': 'https://cdnjs.cloudflare.com/ajax/libs/monaco-editor/0.45.0/min/vs' }});
+              require(['vs/editor/editor.main'], () => { clearTimeout(timer); resolve(window.monaco); },
+                      (err) => { clearTimeout(timer); reject(err || new Error('load failed')); });
+            }).catch((e) => { window.__dkwMonacoLoad = null; throw e; });
+          }
+          return window.__dkwMonacoLoad;
+        },
+
+        disposeWsEditor() {
+          const ed = window.__dkwWsEditor;
+          window.__dkwWsEditor = null;
+          try { ed?.getModel()?.dispose(); ed?.dispose(); } catch (e) {}
+        },
+
+        resetWsEdit() {
+          this.disposeWsEditor();
+          this.wsEdit = { active: false, text: '', saving: false, path: '', monaco: false };
+        },
+
+        async startWsEdit() {
           if (!this.workspaceFileDetail?.editable) return;
-          this.wsEdit = { active: true, text: this.workspaceFileDetail.content || '', saving: false, path: this.workspaceFileDetail.rel_path };
+          this.disposeWsEditor();
+          const path = this.workspaceFileDetail.rel_path;
+          this.wsEdit = { active: true, text: this.workspaceFileDetail.content || '', saving: false, path, monaco: false };
+          let monaco;
+          try { monaco = await this.loadMonaco(); } catch (e) { return; }      // keep the plain text area
+          if (!this.wsEdit.active || this.wsEdit.path !== path || window.__dkwWsEditor) return;
+          this.wsEdit.monaco = true;                                          // show the box first: Monaco measures it
+          await this.$nextTick();
+          const box = document.querySelector('[data-testid=ws-monaco]');
+          if (!box || !this.wsEdit.active || this.wsEdit.path !== path || window.__dkwWsEditor) return;
+          let ed;
+          try {
+            const model = monaco.editor.createModel(this.wsEdit.text, this.wsEditLanguage(path));
+            model.updateOptions({ tabSize: 4, insertSpaces: true });
+            ed = monaco.editor.create(box, {
+              model, theme: this.isDarkMode ? 'vs-dark' : 'vs', fontSize: 13, minimap: { enabled: false },
+              scrollBeyondLastLine: false, automaticLayout: true, padding: { top: 10 }, tabSize: 4, insertSpaces: true,
+              detectIndentation: false, renderWhitespace: 'selection'
+            });
+          } catch (e) {
+            this.wsEdit.monaco = false;
+            return;
+          }
+          window.__dkwWsEditor = ed;
+          ed.onDidChangeModelContent(() => { if (window.__dkwWsEditor === ed) this.wsEdit.text = ed.getValue(); });
+          ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => this.saveWsEdit());
+          ed.focus();
         },
 
         cancelWsEdit() {
           if (this.wsEditDirty && !confirm('Discard your unsaved changes?')) return;
-          this.wsEdit = { active: false, text: '', saving: false, path: '' };
+          this.resetWsEdit();
         },
 
         async saveWsEdit() {
@@ -23740,7 +23802,7 @@
               return;
             }
             if (this.selectedWorkspaceItem?.rel_path === this.wsEdit.path) this.workspaceFileDetail = data;
-            this.wsEdit = { active: false, text: '', saving: false, path: '' };
+            this.resetWsEdit();
             this.showToast('Saved', 'success');
           } catch (e) {
             this.showToast('Not saved: ' + e.message, 'error');
@@ -23751,7 +23813,7 @@
 
         selectWorkspaceItem(item) {
           if (this.wsEditDirty && item?.rel_path !== this.wsEdit.path && !confirm('Discard your unsaved changes to ' + this.wsEdit.path + '?')) return;
-          if (item?.rel_path !== this.wsEdit.path) this.wsEdit = { active: false, text: '', saving: false, path: '' };
+          if (item?.rel_path !== this.wsEdit.path) this.resetWsEdit();
           this.selectedWorkspaceItem = item;
           if (item.type === 'directory') {
             this.workspaceFileDetail = null;
@@ -23767,7 +23829,7 @@
 
         async selectWorkspaceFileByPath(relPath) {
           if (this.wsEditDirty && relPath !== this.wsEdit.path && !confirm('Discard your unsaved changes to ' + this.wsEdit.path + '?')) return;
-          if (relPath !== this.wsEdit.path) this.wsEdit = { active: false, text: '', saving: false, path: '' };
+          if (relPath !== this.wsEdit.path) this.resetWsEdit();
           const parts = relPath.split('/');
           let acc = '';
           for (let i = 0; i < parts.length - 1; i++) {
