@@ -184,6 +184,77 @@ try:
     r = c.post("/portal/api/auth/logout", headers={"Origin": "https://evil.example"})
     check("a cross-site POST with the portal cookie is refused", r.status_code == 403 and r.json().get("csrf"), r.status_code)
 
+    print("security check P1: sign-in flooding")
+    def from_addr(ip):
+        return TestClient(portal, client=(ip, 40000))
+    with webauthn_auth._conn() as c:
+        c.execute("DELETE FROM webauthn_challenges")
+    portal_module.SIGNIN_LIMITER.reset()
+    os.environ["PORTAL_SIGNIN_PER_MINUTE"] = "5"
+    a = from_addr("198.51.100.1")
+    codes = [a.post("/portal/api/auth/passkey/options", headers=H).status_code for _ in range(5)]
+    codes.append(a.post("/portal/api/auth/passkey/login", json={"challenge_id": "x", "credential": {}}, headers=H).status_code)
+    check("one address gets 5 sign-in steps a minute, then 429 (all sign-in routes count)", codes[:5] == [200] * 5 and codes[5] == 429, codes)
+    check("...another address is not affected", from_addr("198.51.100.2").post("/portal/api/auth/passkey/options", headers=H).status_code == 200)
+    os.environ.pop("PORTAL_SIGNIN_PER_MINUTE")
+    portal_module.SIGNIN_LIMITER.reset()
+    with webauthn_auth._conn() as c:
+        c.execute("DELETE FROM webauthn_challenges")
+    os.environ["WEBAUTHN_MAX_OPEN_PER_ADDRESS"] = "3"
+    b = from_addr("198.51.100.3")
+    codes = [b.post("/portal/api/auth/passkey/options", headers=H).status_code for _ in range(4)]
+    check("one address holds at most 3 open sign-ins", codes == [200, 200, 200, 429], codes)
+    check("...others still sign in", from_addr("198.51.100.4").post("/portal/api/auth/passkey/options", headers=H).status_code == 200)
+    os.environ.pop("WEBAUTHN_MAX_OPEN_PER_ADDRESS")
+    with webauthn_auth._conn() as c:
+        c.execute("DELETE FROM webauthn_challenges")
+    saved = webauthn_auth.MAX_OPEN_CHALLENGES
+    webauthn_auth.MAX_OPEN_CHALLENGES = 5
+    try:
+        codes = [from_addr(f"203.0.113.{i}").post("/portal/api/auth/passkey/options", headers=H).status_code for i in range(1, 7)]
+        check("the portal's open sign-ins have their own budget (full = 429)", codes[:5] == [200] * 5 and codes[5] == 429, codes)
+        r = TestClient(app_module.app).post("/api/auth/passkey/options", headers=H)
+        check("...a full portal budget never blocks the studio's sign-in", r.status_code == 200 and r.json().get("challenge_id"), (r.status_code, r.text[:200]))
+    finally:
+        webauthn_auth.MAX_OPEN_CHALLENGES = saved
+        portal_module.SIGNIN_LIMITER.reset()
+        with webauthn_auth._conn() as c:
+            c.execute("DELETE FROM webauthn_challenges")
+
+    print("security check P4: an enrolment link is used up before the passkey is stored")
+    seen = []
+    real_finish = webauthn_auth.finish_registration
+    def spy(u, *a, **k):
+        with webauthn_auth._conn() as c:
+            seen.append(c.execute("SELECT used_at FROM webauthn_enrollments WHERE user_id = ? ORDER BY expires DESC LIMIT 1", (u["id"],)).fetchone()[0])
+        return real_finish(u, *a, **k)
+    webauthn_auth.finish_registration = spy
+    try:
+        for label, client, base, uname in (("portal", TestClient(portal), "/portal/api/auth/enroll", "supplier_race"), ("studio", TestClient(app_module.app), "/api/auth/enroll", "internal_race")):
+            uu = auth.create_passwordless_user(uname, uname, role="external" if label == "portal" else "user")
+            tok = webauthn_auth.issue_enrollment(uu["id"], "admin")["token"]
+            o = client.post(f"{base}/options", json={"token": tok}, headers=H).json()
+            seen.clear()
+            r = client.post(f"{base}/verify", json={"token": tok, "challenge_id": o["challenge_id"], "credential": Authenticator().create(o), "name": "k"}, headers=H)
+            check(f"{label}: the link is marked used before the passkey is registered", r.status_code == 200 and seen and seen[0], (r.status_code, seen))
+            tok2 = webauthn_auth.issue_enrollment(uu["id"], "admin")["token"]
+            o = client.post(f"{base}/options", json={"token": tok2}, headers=H).json()
+            r = client.post(f"{base}/verify", json={"token": tok2, "challenge_id": o["challenge_id"], "credential": Authenticator().create(o, uv=False), "name": "k"}, headers=H)
+            check(f"{label}: a failed registration gives the link back", r.status_code == 400 and client.post(f"{base}/options", json={"token": tok2}, headers=H).status_code == 200,
+                  (r.status_code, r.text[:200]))
+    finally:
+        webauthn_auth.finish_registration = real_finish
+
+    print("security check P6: the refusal page escapes the address")
+    from web import ip_allowlist
+    real_check = ip_allowlist.check_request
+    ip_allowlist.check_request = lambda *a, **k: ("block", {"text": "<script>alert(1)</script>", "ip": None}, "test")
+    try:
+        r = TestClient(portal).get("/")
+        check("the access-denied page shows the address as text", r.status_code == 403 and "<script>alert(1)</script>" not in r.text and "&lt;script&gt;" in r.text, r.text[:300])
+    finally:
+        ip_allowlist.check_request = real_check
+
     print("portal_off")
     os.environ["PORTAL"] = "off"
     try:

@@ -69,6 +69,10 @@ the studio's node. Spreading them needs `ReadWriteMany` storage; check its file 
 - [ ] Nothing but `container-controller` has the Docker socket. Leave that service out if you do not need it.
 - [ ] Supplier portal: its own host name, `PORTAL_PUBLIC_URL` and `PORTAL_RP_ID` set before the first invitation (passkeys belong to that
       host name). Set `PORTAL=off` when you do not use it.
+- [ ] Supplier portal on the internet: keep the Compose lockdown of `datakilnworks-portal` (no capabilities, read-only root and code,
+      warehouse read-only except `.metadata`, rotated logs; `scratch/test_portal_compose.py` checks it) and add a rate limit at your
+      proxy too (the portal limits sign-in steps per address itself, `PORTAL_SIGNIN_PER_MINUTE`). Keep the studio's own host on an
+      internal network: the global IP allowlist applies to both, so lock the studio down at the proxy, not with that list.
 - [ ] On Kubernetes, `networkPolicy.enabled` with a network plugin that enforces it.
 
 ## Backups

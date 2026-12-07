@@ -851,7 +851,8 @@ class PasskeyLoginPayload(BaseModel):
 
 
 def _webauthn_error(exc) -> HTTPException:
-    return HTTPException(status_code=400, detail=str(exc))
+    from web import webauthn_auth
+    return HTTPException(status_code=429 if isinstance(exc, webauthn_auth.TooManyChallenges) else 400, detail=str(exc))
 
 
 async def _verify_reauth(user: Dict[str, Any], password: Optional[str], payload: Optional[PasskeyPasswordPayload] = None, headers: Optional[Dict[str, str]] = None) -> None:
@@ -1101,8 +1102,7 @@ async def enroll_verify(payload: EnrollVerifyPayload, request: Request):
         u = await asyncio.to_thread(webauthn_auth.enrollment_user, payload.token)
         if u.get("role") == "external":
             raise webauthn_auth.WebAuthnError("This enrolment link is not valid.")
-        await asyncio.to_thread(webauthn_auth.finish_registration, u, payload.challenge_id, payload.credential, payload.name, dict(request.headers), True, "enroll")
-        await asyncio.to_thread(webauthn_auth.consume_enrollment, payload.token)
+        await asyncio.to_thread(webauthn_auth.register_with_link, u, payload.token, payload.challenge_id, payload.credential, payload.name, dict(request.headers))
     except webauthn_auth.WebAuthnError as exc:
         raise _webauthn_error(exc)
     mfa_policy._audit(u["username"], "PASSKEY_ENROLL_USED", f"user:{u['username']}", {})

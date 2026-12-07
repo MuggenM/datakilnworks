@@ -48,7 +48,8 @@ logger = logging.getLogger("localspark.webauthn")
 RP_NAME = "Data Kiln Works"
 CHALLENGE_TTL = 300
 MAX_CREDENTIALS = 10
-MAX_OPEN_CHALLENGES = 2000
+MAX_OPEN_CHALLENGES = 2000          # per surface (studio / portal): a flood on the public portal never blocks the studio's sign-in
+DEFAULT_MAX_OPEN_PER_ADDRESS = 20   # open challenges one client address may hold (WEBAUTHN_MAX_OPEN_PER_ADDRESS), when the caller names it
 _PURPOSES = ("register", "enroll", "second_factor", "passwordless", "reauth")
 ENROLL_TTL_HOURS = float(os.getenv("WEBAUTHN_ENROLL_TTL_HOURS", "24"))
 
@@ -105,7 +106,21 @@ def relying_party(headers: Dict[str, str]) -> Tuple[str, List[str]]:
 
 # ---------------------------------------------------------------- challenges (single use, server side)
 
-def _new_challenge(purpose: str, user_id: Optional[str]) -> Tuple[str, bytes]:
+class TooManyChallenges(WebAuthnError):
+    """Too many sign-ins in progress (for this surface or this address): HTTP 429."""
+
+
+def _max_open_per_address() -> int:
+    try:
+        return max(1, int(os.getenv("WEBAUTHN_MAX_OPEN_PER_ADDRESS", str(DEFAULT_MAX_OPEN_PER_ADDRESS))))
+    except ValueError:
+        return DEFAULT_MAX_OPEN_PER_ADDRESS
+
+
+def _new_challenge(purpose: str, user_id: Optional[str], surface: str = "studio", client: Optional[str] = None) -> Tuple[str, bytes]:
+    """A single-use challenge. The open ones are capped per surface (the portal's public sign-in cannot use up the studio's) and,
+    when `client` (the caller's address) is given, per address (security check P1: one address flooding the table blocked every
+    passkey sign-in)."""
     assert purpose in _PURPOSES
     challenge = secrets.token_bytes(32)
     cid = secrets.token_urlsafe(24)
@@ -113,9 +128,12 @@ def _new_challenge(purpose: str, user_id: Optional[str]) -> Tuple[str, bytes]:
     try:
         with c:
             c.execute("DELETE FROM webauthn_challenges WHERE expires < ?", (_now(),))
-            if c.execute("SELECT COUNT(*) FROM webauthn_challenges").fetchone()[0] >= MAX_OPEN_CHALLENGES:
-                raise WebAuthnError("Too many sign-ins are in progress. Try again in a minute.")
-            c.execute("INSERT INTO webauthn_challenges (id, challenge, purpose, user_id, expires) VALUES (?,?,?,?,?)", (cid, _b64u(challenge), purpose, user_id, _now() + CHALLENGE_TTL))
+            if c.execute("SELECT COUNT(*) FROM webauthn_challenges WHERE COALESCE(surface, 'studio') = ?", (surface,)).fetchone()[0] >= MAX_OPEN_CHALLENGES:
+                raise TooManyChallenges("Too many sign-ins are in progress. Try again in a minute.")
+            if client and c.execute("SELECT COUNT(*) FROM webauthn_challenges WHERE client = ?", (client,)).fetchone()[0] >= _max_open_per_address():
+                raise TooManyChallenges("Too many sign-ins are in progress from your address. Try again in a few minutes.")
+            c.execute("INSERT INTO webauthn_challenges (id, challenge, purpose, user_id, expires, surface, client) VALUES (?,?,?,?,?,?,?)",
+                      (cid, _b64u(challenge), purpose, user_id, _now() + CHALLENGE_TTL, surface, client))
     finally:
         c.close()
     return cid, challenge
@@ -323,7 +341,8 @@ def pol_mode() -> str:
         return "none"
 
 
-def registration_options(user: Dict[str, Any], headers: Dict[str, str], require_uv: bool = False, purpose: str = "register") -> Dict[str, Any]:
+def registration_options(user: Dict[str, Any], headers: Dict[str, str], require_uv: bool = False, purpose: str = "register",
+                         surface: str = "studio", client: Optional[str] = None) -> Dict[str, Any]:
     if not available():
         raise WebAuthnError("Passkeys are not available on this server (the webauthn package is not installed).")
     from webauthn import generate_registration_options, options_to_json
@@ -333,7 +352,7 @@ def registration_options(user: Dict[str, Any], headers: Dict[str, str], require_
     rp_id, _ = relying_party(headers)
     if not rp_id or rp_id.replace(".", "").isdigit():
         raise WebAuthnError("Passkeys need the studio to be opened by a host name (not an IP address).")
-    cid, challenge = _new_challenge(purpose, user["id"])
+    cid, challenge = _new_challenge(purpose, user["id"], surface, client)
     pol = get_policy()
     needs_attestation = pol["mode"] != "none" or user.get("role") in pol["hardware_roles"]      # a role's hardware requirement asks for
     opts = generate_registration_options(                                                       # attestation even while the global mode is lenient
@@ -436,7 +455,8 @@ def finish_registration(user: Dict[str, Any], challenge_id: str, credential: Dic
 
 # ---------------------------------------------------------------- authentication
 
-def authentication_options(headers: Dict[str, str], user_id: Optional[str] = None, reauth: bool = False) -> Dict[str, Any]:
+def authentication_options(headers: Dict[str, str], user_id: Optional[str] = None, reauth: bool = False,
+                           surface: str = "studio", client: Optional[str] = None) -> Dict[str, Any]:
     """user_id given = second factor for that account (its credentials are named); None = passwordless (discoverable credentials, UV required)."""
     if not available():
         raise WebAuthnError("Passkeys are not available on this server.")
@@ -445,7 +465,7 @@ def authentication_options(headers: Dict[str, str], user_id: Optional[str] = Non
     rp_id, _ = relying_party(headers)
     if user_id is None and not passwordless_enabled():
         raise WebAuthnError("Signing in with a passkey is switched off on this server.")
-    cid, challenge = _new_challenge("reauth" if reauth else "second_factor" if user_id else "passwordless", user_id)
+    cid, challenge = _new_challenge("reauth" if reauth else "second_factor" if user_id else "passwordless", user_id, surface, client)
     opts = generate_authentication_options(rp_id=rp_id, challenge=challenge, allow_credentials=_descriptors(user_id) if user_id else None,
                                            user_verification=UserVerificationRequirement.PREFERRED if (user_id and not reauth) else UserVerificationRequirement.REQUIRED)
     return {"challenge_id": cid, "options": json.loads(options_to_json(opts))}
@@ -536,6 +556,42 @@ def enrollment_user(token: str) -> Dict[str, Any]:
     if account_expired(u):                                  # a supplier past expires_at: renew first (an unused link then works again)
         raise bad
     return u
+
+
+def claim_enrollment(token: str) -> int:
+    """Marks an unused, unexpired link used BEFORE its passkey is registered (security check P4: registering first let two
+    simultaneous uses of one link both store a passkey). Returns the stamp for `release_enrollment`."""
+    stamp = _now()
+    c = _conn()
+    try:
+        with c:
+            n = c.execute("UPDATE webauthn_enrollments SET used_at = ? WHERE id = ? AND used_at IS NULL AND expires >= ?",
+                          (stamp, _hash_token(token), stamp)).rowcount
+    finally:
+        c.close()
+    if not n:
+        raise WebAuthnError("This link is not valid any more (used, expired or replaced). Ask an administrator for a new one.")
+    return stamp
+
+
+def release_enrollment(token: str, stamp: int) -> None:
+    """Gives a claimed link back after a registration that failed (wrong PIN, cancelled): the supplier can try again."""
+    c = _conn()
+    try:
+        with c:
+            c.execute("UPDATE webauthn_enrollments SET used_at = NULL WHERE id = ? AND used_at = ?", (_hash_token(token), stamp))
+    finally:
+        c.close()
+
+
+def register_with_link(user: Dict[str, Any], token: str, challenge_id: str, credential: Dict[str, Any], name: str, headers: Dict[str, str]) -> None:
+    """Enrolment through a link: claim the link, register the passkey (user verification required), give the link back on failure."""
+    stamp = claim_enrollment(token)
+    try:
+        finish_registration(user, challenge_id, credential, name, headers, True, "enroll")
+    except BaseException:
+        release_enrollment(token, stamp)
+        raise
 
 
 def consume_enrollment(token: str) -> None:

@@ -73,7 +73,35 @@ def _view(u: Dict[str, Any]) -> Dict[str, Any]:
     return {"id": u["id"], "username": u["username"], "display_name": u.get("display_name") or u["username"], "role": u["role"]}
 
 
+def client_address(request: Request) -> str:
+    """The caller's address as the IP allowlist sees it: the TCP peer, or X-Forwarded-For only from a trusted proxy (Traefik)."""
+    from web import ip_allowlist
+    try:
+        c = ip_allowlist.resolve_client(request.client.host if request.client else None, dict(request.headers))
+        return c.get("text") or "?"
+    except Exception:
+        return request.client.host if request.client else "?"
+
+
+def _signin_limiter():
+    from web.portal_apps import RateLimiter
+    return RateLimiter("PORTAL_SIGNIN_PER_MINUTE", 30, 60)
+
+
+SIGNIN_LIMITER = _signin_limiter()
+
+
 # ---------------------------------------------------------------- the portal's own gates (registered first = innermost)
+
+@portal.middleware("http")
+async def _portal_signin_rate(request: Request, call_next):
+    """The public sign-in steps are limited per client address (PORTAL_SIGNIN_PER_MINUTE, default 30 together): they need no
+    session, so before this an anonymous flood could fill the challenge table (security check P1)."""
+    if (request.method, request.url.path) in _PUBLIC and not SIGNIN_LIMITER.check(client_address(request)):
+        return JSONResponse(status_code=429, content={"detail": "Too many sign-in attempts. Wait a minute and try again."},
+                            headers={"Retry-After": "60"})
+    return await call_next(request)
+
 
 @portal.middleware("http")
 async def _portal_gate(request: Request, call_next):
@@ -155,6 +183,11 @@ def _supplier_or_none(uid: Optional[str]) -> Optional[Dict[str, Any]]:
     return u
 
 
+def _error(exc) -> HTTPException:
+    from web import webauthn_auth
+    return HTTPException(status_code=429 if isinstance(exc, webauthn_auth.TooManyChallenges) else 400, detail=str(exc))
+
+
 def _enrollment_supplier(token: str) -> Dict[str, Any]:
     from web import webauthn_auth
     u = webauthn_auth.enrollment_user(token)
@@ -169,9 +202,9 @@ async def enroll_options(payload: EnrollOptionsPayload, request: Request):
     from web import webauthn_auth
     try:
         u = await asyncio.to_thread(_enrollment_supplier, payload.token)
-        out = await asyncio.to_thread(webauthn_auth.registration_options, u, dict(request.headers), True, "enroll")
+        out = await asyncio.to_thread(webauthn_auth.registration_options, u, dict(request.headers), True, "enroll", "portal", client_address(request))
     except webauthn_auth.WebAuthnError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        raise _error(exc)
     return {**out, "username": u["username"], "display_name": u.get("display_name") or u["username"]}
 
 
@@ -181,10 +214,9 @@ async def enroll_verify(payload: EnrollVerifyPayload, request: Request):
     from web import webauthn_auth
     try:
         u = await asyncio.to_thread(_enrollment_supplier, payload.token)
-        await asyncio.to_thread(webauthn_auth.finish_registration, u, payload.challenge_id, payload.credential, payload.name, dict(request.headers), True, "enroll")
-        await asyncio.to_thread(webauthn_auth.consume_enrollment, payload.token)
+        await asyncio.to_thread(webauthn_auth.register_with_link, u, payload.token, payload.challenge_id, payload.credential, payload.name, dict(request.headers))
     except webauthn_auth.WebAuthnError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        raise _error(exc)
     _audit(u["username"], "PASSKEY_ENROLL_USED", f"user:{u['username']}", {"surface": "portal"})
     return _session(auth.get_user_by_id(u["id"]), request, "passkey enrolment (portal)")
 
@@ -194,9 +226,9 @@ async def passkey_options(request: Request):
     """Sign-in step 1 (public): a challenge for a discoverable passkey; nothing about any account is revealed."""
     from web import webauthn_auth
     try:
-        return await asyncio.to_thread(webauthn_auth.authentication_options, dict(request.headers), None)
+        return await asyncio.to_thread(webauthn_auth.authentication_options, dict(request.headers), None, False, "portal", client_address(request))
     except webauthn_auth.WebAuthnError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        raise _error(exc)
 
 
 @portal.post("/portal/api/auth/passkey/login")

@@ -124,9 +124,24 @@ services:
       timeout: 5s
       retries: 5
       start_period: 30s
-    command: ["python", "-m", "uvicorn", "web.portal:portal", "--host", "0.0.0.0", "--port", "8000", "--no-proxy-headers"]
+    command: ["python", "-m", "uvicorn", "web.portal:portal", "--host", "0.0.0.0", "--port", "8000", "--no-proxy-headers", "--no-server-header"]
     ports:
       - "${PORTAL_PORT:-8892}:8000"
+    # The portal faces outside suppliers: a code bug in it (or one of its libraries) must not become the studio's (security check
+    # 2026-12-06, scratch/test_portal_compose.py). No capabilities, no new privileges, a read-only root (temp files and DuckDB's
+    # downloaded extensions in tmpfs), its code read-only, the warehouse read-only except `.metadata` (sessions live in auth.db, audit
+    # rows in portal.db and governance.db), the compute-node keys read-only. scratch/verify_portal_ui.py runs it this way.
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m
+      - /root/.duckdb:size=512m,exec
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     environment:
       - WAREHOUSE_DIR=/workspace/warehouse
       - DKW_SECRETS_DIR=/workspace/secrets
@@ -140,10 +155,11 @@ services:
       - IP_ALLOWLIST_OVERRIDE=${IP_ALLOWLIST_OVERRIDE:-}
       - COOKIE_SECURE=${PORTAL_COOKIE_SECURE:-auto}
     volumes:
-      - ./warehouse:/workspace/warehouse
-      - ./web:/workspace/web
+      - ./warehouse:/workspace/warehouse:ro
+      - ./warehouse/.metadata:/workspace/warehouse/.metadata
+      - ./web:/workspace/web:ro
       - dkw-secrets:/workspace/secrets
-      - dkw-compute-secrets:/workspace/compute-secrets
+      - dkw-compute-secrets:/workspace/compute-secrets:ro
     networks:
       - default
       - proxy-net
@@ -151,6 +167,7 @@ services:
       resources:
         limits:
           memory: 1G
+          pids: 1024
     restart: unless-stopped
 
   # Optional TLS reverse proxy: `docker compose --profile proxy up -d` (see deploy/traefik/README.md). File provider only: Traefik never gets the Docker

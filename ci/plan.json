@@ -422,6 +422,11 @@
   },
   {
    "name": "copilot_llm"
+  },
+  {
+   "name": "portal_compose",
+   "extras": "",
+   "host": true
   }
  ],
  "ui": [

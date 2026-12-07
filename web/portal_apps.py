@@ -41,6 +41,16 @@ logger = logging.getLogger("localspark.portal_apps")
 WIDGET_TYPES = ("kpi", "table", "bar", "line", "text")
 MAX_ROWS = 5000
 MAX_EXPORT_ROWS = 1_000_000
+DEFAULT_XLSX_MAX_ROWS = 100_000     # an Excel file is built in memory (PORTAL_XLSX_MAX_ROWS); CSV / Parquet go to MAX_EXPORT_ROWS
+_EXPORTING: set = set()             # suppliers with a download running: one at a time each (security check P3)
+_EXPORTING_LOCK = threading.Lock()
+
+
+def xlsx_max_rows() -> int:
+    try:
+        return max(1, int(os.getenv("PORTAL_XLSX_MAX_ROWS", str(DEFAULT_XLSX_MAX_ROWS))))
+    except ValueError:
+        return DEFAULT_XLSX_MAX_ROWS
 CACHE_TTL = 120
 EXPORT_FORMATS = {"csv": "text/csv; charset=utf-8", "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                   "parquet": "application/octet-stream"}
@@ -484,6 +494,15 @@ def _connection():
     from web.governance import gateway
     os.makedirs(_EMPTY_DIR, exist_ok=True)
     conn = duckrun.connect(_EMPTY_DIR, read_only=True)
+    raw = getattr(conn, "con", conn)
+    # duckrun sizes DuckDB by the HOST (85% of its RAM, a thread per core), not by the portal's container: a few queries then
+    # exceeded the container's memory and process limits. Each query gets PORTAL_QUERY_THREADS (4) and PORTAL_QUERY_MEMORY (512MB).
+    threads = max(1, min(64, int(os.getenv("PORTAL_QUERY_THREADS", "4") or 4)))
+    memory = os.getenv("PORTAL_QUERY_MEMORY", "512MB").strip()
+    if not re.fullmatch(r"\d+(\.\d+)?\s*(KB|MB|GB|KiB|MiB|GiB)", memory, re.I):
+        memory = "512MB"
+    raw.execute(f"SET threads = {threads}")
+    raw.execute(f"SET memory_limit = '{memory}'")
     conn.attach(portal_store.catalog_path(), name=portal_store.CATALOG_ID, read_only=True)
     gateway.ensure_masks(conn)
     return conn
@@ -614,11 +633,26 @@ def export(user: Dict[str, Any], app_id: str, widget_id: str, params: Optional[D
         raise PortalError(400, "A text block has nothing to download.")
     if not all(d.get("downloadable") for d in datasets.values()):
         raise PortalError(403, "This data is not released for download.")
+    with _EXPORTING_LOCK:
+        if user["id"] in _EXPORTING:
+            raise PortalError(429, "A download is already running. Wait for it to finish.")
+        _EXPORTING.add(user["id"])
+    try:
+        return _export_locked(user, app_id, widget_id, fmt, gid, dash, w, sql, datasets)
+    finally:
+        with _EXPORTING_LOCK:
+            _EXPORTING.discard(user["id"])
+
+
+def _export_locked(user, app_id, widget_id, fmt, gid, dash, w, sql, datasets) -> Tuple[bytes, str, str]:
     if not EXPORT_LIMITER.check(user["id"]):
         raise PortalError(429, "Too many downloads. Try again later.")
+    cap = xlsx_max_rows() if fmt == "xlsx" else MAX_EXPORT_ROWS
     raw, gov = _govern(user, sql)
-    table = _execute(raw, gov, MAX_EXPORT_ROWS)
-    table = table.slice(0, MAX_EXPORT_ROWS)
+    table = _execute(raw, gov, cap)
+    if fmt == "xlsx" and table.num_rows > cap:
+        raise PortalError(413, f"Too many rows for an Excel file (more than {cap:,}). Download CSV or Parquet instead.")
+    table = table.slice(0, cap)
     name = re.sub(r"[^A-Za-z0-9_-]+", "_", f"{dash.get('name') or 'app'}_{w.get('title') or widget_id}")[:80]
     if fmt == "parquet":
         import pyarrow.parquet as pq
@@ -634,15 +668,22 @@ def export(user: Dict[str, Any], app_id: str, widget_id: str, params: Optional[D
         data = buf.getvalue().encode("utf-8")
     else:
         import openpyxl
-        wb = openpyxl.Workbook(write_only=False)
-        ws = wb.active
-        ws.append([escape_cell(c) for c in table.column_names])
-        for r in table.to_pylist():
-            ws.append([escape_cell(_json_value(r[c])) for c in table.column_names])
-        for row in ws.iter_rows():
-            for cell in row:
-                if isinstance(cell.value, str):
-                    cell.data_type = "s"                     # never a formula, whatever the text
+        from openpyxl.cell import WriteOnlyCell
+        wb = openpyxl.Workbook(write_only=True)          # rows are streamed to the file, not kept as cell objects in memory
+        ws = wb.create_sheet()
+
+        def cells(values):
+            out = []
+            for v in values:
+                cell = WriteOnlyCell(ws, value=v)
+                if isinstance(v, str):
+                    cell.data_type = "s"                 # never a formula, whatever the text
+                out.append(cell)
+            return out
+        ws.append(cells([escape_cell(c) for c in table.column_names]))
+        for batch in table.to_batches(max_chunksize=10_000):
+            for r in batch.to_pylist():
+                ws.append(cells([escape_cell(_json_value(r[c])) for c in table.column_names]))
         buf = io.BytesIO()
         wb.save(buf)
         data = buf.getvalue()

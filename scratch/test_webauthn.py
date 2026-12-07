@@ -215,7 +215,7 @@ r = carol.post(f"/api/auth/webauthn/credentials/{b64u(ca.cred_id)}/delete", json
 ca2, _, r = register(carol, "carolpassword1", name="Second"); check("...but another passkey can be added, and then one removed", r.status_code == 200 and carol.post(f"/api/auth/webauthn/credentials/{b64u(ca.cred_id)}/delete", json={"password": "carolpassword1"}, headers=H).status_code == 200)
 r = admin.post(f"/api/users/{carol_id}/mfa/reset"); check("an admin reset removes the passkeys too (a lost device)", r.status_code == 200 and wa.count(carol_id) == 0, r.text)
 check("(the reset is audited)", "PASSKEY_RESET" in str(__import__("sqlite3").connect(TMP + "/.metadata/governance.db").execute("SELECT action FROM governance_audit").fetchall()) and "PASSKEY_ADD" in str(__import__("sqlite3").connect(TMP + "/.metadata/governance.db").execute("SELECT action FROM governance_audit").fetchall()))
-check("challenges do not pile up: expired ones are purged when a new one is made", (lambda c: (c.execute("INSERT INTO webauthn_challenges VALUES ('old','x','register',NULL,1)"), c.commit(), wa._new_challenge("register", None), c.execute("SELECT COUNT(*) FROM webauthn_challenges WHERE id = 'old'").fetchone()[0] == 0)[-1])(auth.get_db_connection()))
+check("challenges do not pile up: expired ones are purged when a new one is made", (lambda c: (c.execute("INSERT INTO webauthn_challenges (id, challenge, purpose, user_id, expires) VALUES ('old','x','register',NULL,1)"), c.commit(), wa._new_challenge("register", None), c.execute("SELECT COUNT(*) FROM webauthn_challenges WHERE id = 'old'").fetchone()[0] == 0)[-1])(auth.get_db_connection()))
 wa.MAX_OPEN_CHALLENGES = 3; ok = True
 try:
     for _ in range(5): wa._new_challenge("register", None)

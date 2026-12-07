@@ -206,7 +206,8 @@ def install(app, surface: str, *, cookie_name: str) -> None:
             return await call_next(request)
         if request.url.path.startswith("/api/") or request.url.path.startswith("/portal/api/"):
             return JSONResponse(status_code=403, content={"detail": "Access from your network address is not allowed.", "ip_blocked": True, "your_address": client["text"]})
-        return HTMLResponse(status_code=403, content=f"<!doctype html><title>Access denied</title><body style='font-family:sans-serif;margin:3rem'><h2>Access denied</h2><p>This Data Kiln Works Studio only accepts connections from approved networks. Your address is <code>{client['text'] or 'unknown'}</code>.</p><p>Ask an administrator to add it.</p></body>")
+        import html as _html                      # the address can be a raw X-Forwarded-For hop (security check P6): always escaped
+        return HTMLResponse(status_code=403, content=f"<!doctype html><title>Access denied</title><body style='font-family:sans-serif;margin:3rem'><h2>Access denied</h2><p>This Data Kiln Works Studio only accepts connections from approved networks. Your address is <code>{_html.escape(client.get('text') or 'unknown')}</code>.</p><p>Ask an administrator to add it.</p></body>")
 
     @app.middleware("http")
     async def _security_headers(request: Request, call_next):

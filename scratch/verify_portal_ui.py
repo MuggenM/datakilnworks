@@ -59,13 +59,28 @@ try:
             break
         time.sleep(1)
     time.sleep(2)
-    r = sh("docker", "run", "-d", "--name", "puiportal", "-p", "127.0.0.1:8124:8000", *common, "-e", "WEBAUTHN_RP_ID=localhost", "-e", f"WEBAUTHN_ORIGINS={PORTAL}",
-           IMAGE, "python", "-m", "uvicorn", "web.portal:portal", "--host", "0.0.0.0", "--port", "8000", "--no-proxy-headers")
+    # The portal runs locked down like the compose service (security check P2): no capabilities, no new privileges, a read-only root
+    # (temp files and DuckDB's downloaded extensions in tmpfs), its code read-only, the warehouse read-only except `.metadata`.
+    portal_common = [a.replace("pui_wh:/workspace/warehouse", "pui_wh:/workspace/warehouse:ro").replace(f"{ROOT}/web:/workspace/web", f"{ROOT}/web:/workspace/web:ro")
+                     for a in common]
+    r = sh("docker", "run", "-d", "--name", "puiportal", "-p", "127.0.0.1:8124:8000", *portal_common,
+           "--mount", "type=volume,src=pui_wh,dst=/workspace/warehouse/.metadata,volume-subpath=.metadata",
+           "--read-only", "--tmpfs", "/tmp:size=256m", "--tmpfs", "/root/.duckdb:size=512m,exec", "--cap-drop", "ALL",
+           "--security-opt", "no-new-privileges:true", "--pids-limit", "1024",
+           "-e", "WEBAUTHN_RP_ID=localhost", "-e", f"WEBAUTHN_ORIGINS={PORTAL}",
+           IMAGE, "python", "-m", "uvicorn", "web.portal:portal", "--host", "0.0.0.0", "--port", "8000", "--no-proxy-headers", "--no-server-header")
     check("the portal container starts", r.returncode == 0, r.stderr[-300:])
     for _ in range(60):
         if sh("curl", "-s", "-o", "/dev/null", "-f", f"{PORTAL}/").returncode == 0:
             break
         time.sleep(1)
+    w = lambda path: sh("docker", "exec", "puiportal", "sh", "-c", f"touch {path} && rm -f {path}").returncode == 0
+    check("the portal cannot change its code", not w("/workspace/web/.probe"))
+    check("...nor the warehouse's tables", not w("/workspace/warehouse/.probe"))
+    check("...nor its own root file system", not w("/usr/local/.probe"))
+    check("...but writes its audit and sessions in .metadata", w("/workspace/warehouse/.metadata/.probe"))
+    hdr = sh("curl", "-s", "-D", "-", "-o", "/dev/null", f"{PORTAL}/").stdout.lower()
+    check("no Server header names the software", "\nserver:" not in hdr, hdr[:300])
     r = py(f"""
 import os, sqlite3, pyarrow as pa
 from deltalake import write_deltalake
