@@ -245,6 +245,10 @@ print(d['id'])
                 break
             time.sleep(1)
         check("the first build publishes the copy", state == "published", state)
+        rp.click("[data-testid=release-tab-reports]")
+        rp.wait_for_selector("[data-testid=report-since]", timeout=15000)
+        since = rp.inner_text("[data-testid=report-since]").strip()
+        check("the reports show 'since' as an ISO date and time", re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}", since) is not None, since)
 
         # ---------------- the release again, now from the Supplier portal page
         print("the admin takes the app off the portal and releases it again")
@@ -310,6 +314,8 @@ print(d['id'])
         sp.wait_for_function("() => document.querySelectorAll('[data-widget] [data-asof]').length === 2", timeout=20000)
         check("the app title is text, not markup", XSS in sp.inner_text("#app-title"))
         check("each data widget shows the copy's as-of time", sp.locator("[data-widget] [data-asof]").count() == 2)
+        asof = sp.locator("[data-widget] [data-asof]").first.inner_text().strip() if sp.locator("[data-widget] [data-asof]").count() else ""
+        check("...as an ISO date and time", re.fullmatch(r"Data as of \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}", asof) is not None, asof)
         rows = sp.locator("[data-widget] table tbody tr")
         check("the table shows the four rows", rows.count() == 4, rows.count())
         cells = sp.locator("[data-widget] table td").all_inner_texts()

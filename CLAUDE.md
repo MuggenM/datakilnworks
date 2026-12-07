@@ -246,7 +246,7 @@ docker compose exec datakilnworks-studio python scratch/test_sql_native_inferenc
   **Reports** (`web/portal_reports.py`, admin + approver team, `GET /api/portal/reports/audiences`, `/datasets/{id}`,
   `/downloads?from=&to=&audience=`, each `?format=csv` with `escape_cell`): built only from `portal_audit` and `portal_datasets`.
   The `approved` audit row carries the approved profile in its detail (no data), so the dataset report lists every approval with the
-  diff to the one before. UI: the Reports tab of the Releases view (`loadPortalReports`).
+  diff to the one before. UI: the Reports tab of the Releases view (`loadPortalReports`). Times: the CSVs give ISO 8601 UTC (`portal_reports.iso_utc`, `2026-11-30T17:18:43Z`), the screens local ISO (`isoTime` in index.html and portal.js, `2026-11-30 18:18:43`), never a locale format (hand test N5).
   **Helm** (`deploy/helm/datakilnworks/templates/portal.yaml`, values `portal.*`, off by default): Deployment + Service
   `<release>-portal`, `portal.publicUrl` and `portal.rpId` required, warehouse + keys PVC read-write (audit rows, shared session key),
   podAffinity to the studio for ReadWriteOnce volumes, `automountServiceAccountToken: false`; an ingress rule for `portal.host`; a
