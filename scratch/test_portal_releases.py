@@ -3,7 +3,7 @@
 profile) -> four-eyes approval by the approver team (never the preparer, membership checked at decision time, first decision wins)
 -> first build -> published; profile drift on a rebuild -> needs_reapproval with a diff, nothing published; withdrawal; audit rows.
     ci/run_test.sh portal_releases"""
-import os, sqlite3, sys, tempfile, threading, time
+import os, re, sqlite3, sys, tempfile, threading, time
 TMP = tempfile.mkdtemp(prefix="prel_")
 os.environ["WAREHOUSE_DIR"] = os.path.join(TMP, "warehouse"); os.makedirs(os.environ["WAREHOUSE_DIR"])
 os.environ["INIT_ADMIN_USERNAME"] = "admin"
@@ -257,6 +257,12 @@ try:
     r = A.get("/api/portal/reports/audiences", params={"format": "csv"})
     check("the CSV export of a report is a download", r.status_code == 200 and r.headers.get("content-type", "").startswith("text/csv"), (r.status_code, r.headers.get("content-type")))
     check("...whose formula-like cells are escaped", "'=HYPERLINK" in r.text and ',=HYPERLINK' not in r.text and '"=HYPERLINK' not in r.text, r.text[:400])
+    iso = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+    import csv as _csv, io as _io
+    since = [row["since"] for row in _csv.DictReader(_io.StringIO(r.text)) if row["since"]]
+    check("the audiences CSV gives 'since' as ISO 8601 UTC", since and all(iso.match(v) for v in since), since)
+    hist = [row["ts"] for row in _csv.DictReader(_io.StringIO(A.get(f"/api/portal/reports/datasets/{DID}", params={"format": "csv"}).text))]
+    check("the dataset history CSV gives 'ts' as ISO 8601 UTC", hist and all(iso.match(v) for v in hist), hist[:3])
     check("the other reports export as CSV too", A.get(f"/api/portal/reports/datasets/{DID}", params={"format": "csv"}).headers.get("content-type", "").startswith("text/csv")
           and A.get("/api/portal/reports/downloads", params={"format": "csv"}).headers.get("content-type", "").startswith("text/csv"))
 

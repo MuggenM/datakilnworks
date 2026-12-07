@@ -61,6 +61,12 @@
   // ---------------- the viewer: released apps, pages, parameters, widgets ----------------
   const view = { app: null, page: null, values: {}, charts: [] };
 
+  // Epoch seconds as a local ISO date and time (2026-11-30 18:18:43), never in a locale's format.
+  function isoTime(t) {
+    const d = new Date(Number(t) * 1000), p = (n) => String(n).padStart(2, '0');
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+  }
+
   function el(tag, attrs, text) {
     const e = document.createElement(tag);
     if (attrs) for (const [k, v] of Object.entries(attrs)) { if (k === 'class') e.className = v; else e.setAttribute(k, v); }
@@ -180,7 +186,7 @@
       t.appendChild(tb); wrap.appendChild(t); body.appendChild(wrap);
       if (data.truncated) body.appendChild(el('div', { class: 'muted' }, 'Showing the first ' + rows.length + ' rows.'));
     }
-    if (data.as_of) body.appendChild(el('div', { class: 'asof', 'data-asof': '1' }, 'Data as of ' + new Date(data.as_of * 1000).toLocaleString()));
+    if (data.as_of) body.appendChild(el('div', { class: 'asof', 'data-asof': '1' }, 'Data as of ' + isoTime(data.as_of)));
     if (w.downloadable) {
       const tools = el('div', { class: 'tools' });
       for (const fmt of ['csv', 'xlsx', 'parquet']) {

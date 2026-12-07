@@ -86,15 +86,23 @@ def to_csv(header: List[str], rows: List[List[Any]]) -> bytes:
     return buf.getvalue().encode("utf-8")
 
 
+def iso_utc(ts):
+    """An audit time (epoch seconds) as ISO 8601 UTC for the CSV exports, e.g. 2026-11-30T17:18:43Z; None stays empty."""
+    if ts is None or ts == "":
+        return None
+    import datetime
+    return datetime.datetime.fromtimestamp(float(ts), datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def audiences_csv() -> bytes:
-    rows = [[a["name"], d["name"], d["state"], d["since"], d["approved_by"], d["gdpr_ref"]] for a in audiences() for d in a["datasets"]]
+    rows = [[a["name"], d["name"], d["state"], iso_utc(d["since"]), d["approved_by"], d["gdpr_ref"]] for a in audiences() for d in a["datasets"]]
     return to_csv(["audience", "dataset", "state", "since", "approved_by", "gdpr_ref"], rows)
 
 
 def dataset_csv(dataset_id: str) -> bytes:
     r = dataset_report(dataset_id)
     return to_csv(["ts", "actor", "event", "profile_hash", "gdpr_ref", "outcome"],
-                  [[h["ts"], h["actor"], h["event"], h["profile_hash"], h["gdpr_ref"], h["outcome"]] for h in r["history"]])
+                  [[iso_utc(h["ts"]), h["actor"], h["event"], h["profile_hash"], h["gdpr_ref"], h["outcome"]] for h in r["history"]])
 
 
 def downloads_csv(frm=None, to=None, audience=None) -> bytes:
