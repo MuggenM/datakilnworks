@@ -128,10 +128,22 @@ def utcnow() -> str:
 
 
 def get_db() -> sqlite3.Connection:
-    os.makedirs(METADATA_DIR, exist_ok=True)
-    conn = sqlite3.connect(GOV_DB_PATH, timeout=15.0)
+    """A connection to governance.db. Rollback journal, not WAL (since 2026-12-07): the supplier portal reads this file from a
+    read-only mount, and a WAL database cannot be opened there whenever no writer holds it open (its -wal / -shm files are gone and
+    cannot be created). Writes here are rare; readers do not block each other. In the portal's process (DKW_STUDIO_DATA_READONLY)
+    the connection is read-only."""
+    from web.secrets_store import connect_sqlite, studio_data_readonly
+    ro = studio_data_readonly()
+    if not ro:
+        os.makedirs(METADATA_DIR, exist_ok=True)
+    conn = connect_sqlite(GOV_DB_PATH, timeout=15.0)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
+    if not ro:
+        try:
+            if conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal":
+                conn.execute("PRAGMA journal_mode=DELETE")      # needs no other connection open; tried again on the next one if busy
+        except sqlite3.Error as exc:
+            logger.debug(f"governance.db journal mode not changed yet: {exc}")
     conn.execute("PRAGMA foreign_keys=ON")
     return conn
 
@@ -167,7 +179,11 @@ def _migrate(conn: sqlite3.Connection) -> None:
 
 
 def init_governance_db() -> None:
-    """Creates the schema, the version counter and the seed tag definitions (once). Idempotent."""
+    """Creates the schema, the version counter and the seed tag definitions (once). Idempotent. Never in the supplier portal's
+    process (it reads governance.db only)."""
+    from web.secrets_store import studio_data_readonly
+    if studio_data_readonly():
+        return
     conn = get_db()
     try:
         conn.executescript(_SCHEMA)
@@ -231,10 +247,11 @@ def source_rules_version() -> int:
 
 
 def write_audit(conn: sqlite3.Connection, actor: str, action: str, obj: Optional[str] = None,
-                detail: Optional[Dict[str, Any]] = None) -> None:
+                detail: Optional[Dict[str, Any]] = None, ts: Optional[str] = None) -> None:
+    """`ts`: the event's own time when it is recorded later (the supplier portal's outbox, web/portal_state.py)."""
     conn.execute(
         "INSERT INTO governance_audit (ts, actor, action, object, detail) VALUES (?, ?, ?, ?, ?)",
-        (utcnow(), actor or "unknown", action, obj, json.dumps(detail or {}, default=str)))
+        (ts or utcnow(), actor or "unknown", action, obj, json.dumps(detail or {}, default=str)))
 
 
 def list_audit(since: Optional[str] = None, actor: Optional[str] = None, action: Optional[str] = None,

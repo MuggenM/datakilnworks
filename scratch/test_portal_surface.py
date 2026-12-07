@@ -185,10 +185,13 @@ try:
     check("a cross-site POST with the portal cookie is refused", r.status_code == 403 and r.json().get("csrf"), r.status_code)
 
     print("security check P1: sign-in flooding")
+    def clear_challenges():      # the portal's challenges are in its own store (web/portal_state.py), the studio's in auth.db
+        for st in ("studio", "portal"):
+            with webauthn_auth._conn(st) as c:
+                c.execute("DELETE FROM webauthn_challenges")
     def from_addr(ip):
         return TestClient(portal, client=(ip, 40000))
-    with webauthn_auth._conn() as c:
-        c.execute("DELETE FROM webauthn_challenges")
+    clear_challenges()
     portal_module.SIGNIN_LIMITER.reset()
     os.environ["PORTAL_SIGNIN_PER_MINUTE"] = "5"
     a = from_addr("198.51.100.1")
@@ -198,16 +201,14 @@ try:
     check("...another address is not affected", from_addr("198.51.100.2").post("/portal/api/auth/passkey/options", headers=H).status_code == 200)
     os.environ.pop("PORTAL_SIGNIN_PER_MINUTE")
     portal_module.SIGNIN_LIMITER.reset()
-    with webauthn_auth._conn() as c:
-        c.execute("DELETE FROM webauthn_challenges")
+    clear_challenges()
     os.environ["WEBAUTHN_MAX_OPEN_PER_ADDRESS"] = "3"
     b = from_addr("198.51.100.3")
     codes = [b.post("/portal/api/auth/passkey/options", headers=H).status_code for _ in range(4)]
     check("one address holds at most 3 open sign-ins", codes == [200, 200, 200, 429], codes)
     check("...others still sign in", from_addr("198.51.100.4").post("/portal/api/auth/passkey/options", headers=H).status_code == 200)
     os.environ.pop("WEBAUTHN_MAX_OPEN_PER_ADDRESS")
-    with webauthn_auth._conn() as c:
-        c.execute("DELETE FROM webauthn_challenges")
+    clear_challenges()
     saved = webauthn_auth.MAX_OPEN_CHALLENGES
     webauthn_auth.MAX_OPEN_CHALLENGES = 5
     try:
@@ -218,13 +219,16 @@ try:
     finally:
         webauthn_auth.MAX_OPEN_CHALLENGES = saved
         portal_module.SIGNIN_LIMITER.reset()
-        with webauthn_auth._conn() as c:
-            c.execute("DELETE FROM webauthn_challenges")
+        clear_challenges()
 
     print("security check P4: an enrolment link is used up before the passkey is stored")
     seen = []
     real_finish = webauthn_auth.finish_registration
     def spy(u, *a, **k):
+        if u.get("role") == "external":          # a supplier's claim is recorded in the portal store (the portal cannot write auth.db)
+            with webauthn_auth._conn("portal") as c:
+                seen.append((c.execute("SELECT claimed_at FROM enrollment_claims WHERE user_id = ? ORDER BY claimed_at DESC LIMIT 1", (u["id"],)).fetchone() or [None])[0])
+            return real_finish(u, *a, **k)
         with webauthn_auth._conn() as c:
             seen.append(c.execute("SELECT used_at FROM webauthn_enrollments WHERE user_id = ? ORDER BY expires DESC LIMIT 1", (u["id"],)).fetchone()[0])
         return real_finish(u, *a, **k)

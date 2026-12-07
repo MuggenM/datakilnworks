@@ -3,8 +3,9 @@ The supplier portal: a second ASGI app (`uvicorn web.portal:portal`, compose ser
 suppliers and mounts ONLY the portal routes (`PORTAL_ROUTES`, checked exactly by scratch/test_portal_surface.py). Design:
 proposals/supplier-portal.md.
 
-It shares the accounts, sessions and SQLite files with the studio but never imports web.app: nothing of the studio's 600+ routes
-can be reached through it. Only `external` accounts are served (`auth.session_user(..., surface="portal")`), and the studio
+It reads the studio's accounts (auth.db) and .metadata READ-ONLY (DKW_STUDIO_DATA_READONLY, read-only mounts) and never imports
+web.app: nothing of the studio's 600+ routes can be reached through it. What it writes (its sessions, signed with its own key; sign-in
+challenges; the suppliers' passkeys; claimed enrolment links; its audit events) is in its own store, web/portal_state.py. Only `external` accounts are served (`auth.session_user(..., surface="portal")`), and the studio
 refuses those, so each process only ever serves its own kind of account. Sessions travel in the portal's own cookie
 (`dkw_portal_session`; cookies ignore ports, so on one host the studio's cookie would otherwise reach the portal), never as a
 bearer token. There is no password sign-in: a supplier enrols through a single-use link and signs in with a passkey bound to the
@@ -27,7 +28,6 @@ from pydantic import BaseModel
 from web import auth, http_security
 
 logger = logging.getLogger("localspark.portal")
-os.umask(0o002)        # files the portal creates (its audit rows' database) stay group-writable like the studio's
 
 PORTAL_COOKIE = "dkw_portal_session"
 BODY_CAP = 64 * 1024
@@ -164,13 +164,15 @@ class PasskeyLoginPayload(BaseModel):
 
 
 def _audit(actor: str, action: str, target: str, detail: Dict[str, Any]) -> None:
-    from web import mfa_policy
-    mfa_policy._audit(actor, action, target, detail)
+    """A governance_audit row, through the portal's outbox (the studio moves it in: the portal does not write the studio's files)."""
+    from web import portal_state
+    portal_state.outbox_add("governance", {"actor": actor, "action": action, "object": target, "detail": detail})
 
 
 def _session(u: Dict[str, Any], request: Request, method: str) -> JSONResponse:
-    auth.record_user_login(u["id"])
-    token = auth.create_access_token(u, request=request, method=method)
+    from web import portal_state
+    portal_state.outbox_add("login", {"user_id": u["id"]})          # users.last_login_at, set by the studio
+    token = auth.create_access_token(u, request=request, method=method)      # an external account: the portal's key and store
     resp = JSONResponse(content={"success": True, "user": _view(u)})
     http_security.set_session_cookie(resp, token, request, cookie_name=PORTAL_COOKIE)
     return resp
@@ -236,7 +238,7 @@ async def passkey_login(payload: PasskeyLoginPayload, request: Request):
     """Sign-in step 2: a passkey assertion with user verification of an active supplier account is the whole sign-in."""
     from web import webauthn_auth
     try:
-        uid = await asyncio.to_thread(webauthn_auth.finish_authentication, payload.challenge_id, payload.credential, dict(request.headers), None)
+        uid = await asyncio.to_thread(webauthn_auth.finish_authentication, payload.challenge_id, payload.credential, dict(request.headers), None, False, "portal")
     except webauthn_auth.WebAuthnError as exc:
         raise HTTPException(status_code=401, detail=str(exc))
     u = _supplier_or_none(uid)
@@ -248,7 +250,7 @@ async def passkey_login(payload: PasskeyLoginPayload, request: Request):
 @portal.post("/portal/api/auth/logout")
 async def logout(request: Request):
     """Ends the session on the server (a copy of the token stops working too) and clears the cookie."""
-    await asyncio.to_thread(auth.end_session, _token(request), "signed out (portal)")
+    await asyncio.to_thread(auth.end_session, _token(request), "signed out (portal)", "portal")
     resp = JSONResponse(content={"success": True})
     resp.delete_cookie(PORTAL_COOKIE)
     return resp

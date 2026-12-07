@@ -33,6 +33,11 @@ typed their own label for that AAGUID in `webauthn_policy.allowed`.
 RP id and origin: WEBAUTHN_RP_ID (default: the request's Host without the port) and WEBAUTHN_ORIGINS (comma list; default: the request's Origin,
 accepted only when it is the same host as the Host header, so it works behind a reverse proxy that keeps the Host). Browsers need https, except on
 localhost. WEBAUTHN_PASSWORDLESS=off keeps passkeys as a second factor but switches "Sign in with a passkey" off.
+
+Two stores with the same tables (design docs/superpowers/specs/2026-12-07-portal-own-session-store-design.md): the passkeys of `external`
+(supplier) accounts and the challenges of the `portal` surface are in the portal's own store (web/portal_state.py), which the supplier
+portal writes; everything else is in auth.db, which the portal only reads. Enrolment links stay in auth.db (the studio issues them); a
+supplier's use of one is recorded in the portal store (`enrollment_claims`), and a link counts as used when either place says so.
 """
 import base64
 import json
@@ -78,9 +83,24 @@ def _unb64u(s: str) -> bytes:
     return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
 
 
-def _conn():
+def _conn(store: str = "studio"):
+    if store == "portal":
+        from web import portal_state
+        return portal_state.conn()
     from web.auth import get_db_connection
     return get_db_connection()
+
+
+def _store_of(user_id: Optional[str]) -> str:
+    """Where an account's passkeys are: the portal store for a supplier (`external`) account, auth.db for everyone else."""
+    if not user_id:
+        return "studio"
+    c = _conn()
+    try:
+        r = c.execute("SELECT role FROM users WHERE id = ?", (user_id,)).fetchone()
+    finally:
+        c.close()
+    return "portal" if r and r["role"] == "external" else "studio"
 
 
 def _now() -> int:
@@ -117,14 +137,15 @@ def _max_open_per_address() -> int:
         return DEFAULT_MAX_OPEN_PER_ADDRESS
 
 
-def _new_challenge(purpose: str, user_id: Optional[str], surface: str = "studio", client: Optional[str] = None) -> Tuple[str, bytes]:
+def _new_challenge(purpose: str, user_id: Optional[str], surface: str = "studio", client: Optional[str] = None,
+                   store: Optional[str] = None) -> Tuple[str, bytes]:
     """A single-use challenge. The open ones are capped per surface (the portal's public sign-in cannot use up the studio's) and,
     when `client` (the caller's address) is given, per address (security check P1: one address flooding the table blocked every
     passkey sign-in)."""
     assert purpose in _PURPOSES
     challenge = secrets.token_bytes(32)
     cid = secrets.token_urlsafe(24)
-    c = _conn()
+    c = _conn(store or ("portal" if surface == "portal" else "studio"))
     try:
         with c:
             c.execute("DELETE FROM webauthn_challenges WHERE expires < ?", (_now(),))
@@ -139,9 +160,9 @@ def _new_challenge(purpose: str, user_id: Optional[str], surface: str = "studio"
     return cid, challenge
 
 
-def _take_challenge(cid: str, purpose: str, user_id: Optional[str]) -> bytes:
+def _take_challenge(cid: str, purpose: str, user_id: Optional[str], store: str = "studio") -> bytes:
     """Consumes a challenge (it works once): it must exist, be unexpired, be for this purpose and, when bound, this user."""
-    c = _conn()
+    c = _conn(store)
     try:
         with c:
             row = c.execute("SELECT challenge, purpose, user_id, expires FROM webauthn_challenges WHERE id = ?", (cid or "",)).fetchone()
@@ -267,7 +288,7 @@ def set_policy(mode: str, allowed: Any, roots_pem: str, actor: str, hardware_rol
 
 
 def list_credentials(user_id: str) -> List[Dict[str, Any]]:
-    c = _conn()
+    c = _conn(_store_of(user_id))
     try:
         return [_view(r) for r in c.execute("SELECT * FROM webauthn_credentials WHERE user_id = ? ORDER BY created_at", (user_id,))]
     finally:
@@ -275,15 +296,15 @@ def list_credentials(user_id: str) -> List[Dict[str, Any]]:
 
 
 def count(user_id: str) -> int:
-    c = _conn()
+    c = _conn(_store_of(user_id))
     try:
         return c.execute("SELECT COUNT(*) FROM webauthn_credentials WHERE user_id = ?", (user_id,)).fetchone()[0]
     finally:
         c.close()
 
 
-def _get(credential_id: str):
-    c = _conn()
+def _get(credential_id: str, store: str = "studio"):
+    c = _conn(store)
     try:
         return c.execute("SELECT * FROM webauthn_credentials WHERE id = ?", (credential_id,)).fetchone()
     finally:
@@ -294,7 +315,7 @@ def rename(user_id: str, credential_id: str, name: str) -> None:
     name = (name or "").strip()[:60]
     if not name:
         raise WebAuthnError("Give the passkey a name.")
-    c = _conn()
+    c = _conn(_store_of(user_id))
     try:
         with c:
             n = c.execute("UPDATE webauthn_credentials SET name = ? WHERE id = ? AND user_id = ?", (name, credential_id, user_id)).rowcount
@@ -305,7 +326,7 @@ def rename(user_id: str, credential_id: str, name: str) -> None:
 
 
 def delete(user_id: str, credential_id: str) -> bool:
-    c = _conn()
+    c = _conn(_store_of(user_id))
     try:
         with c:
             return c.execute("DELETE FROM webauthn_credentials WHERE id = ? AND user_id = ?", (credential_id, user_id)).rowcount > 0
@@ -314,7 +335,7 @@ def delete(user_id: str, credential_id: str) -> bool:
 
 
 def delete_all(user_id: str) -> int:
-    c = _conn()
+    c = _conn(_store_of(user_id))
     try:
         with c:
             return c.execute("DELETE FROM webauthn_credentials WHERE user_id = ?", (user_id,)).rowcount
@@ -352,7 +373,7 @@ def registration_options(user: Dict[str, Any], headers: Dict[str, str], require_
     rp_id, _ = relying_party(headers)
     if not rp_id or rp_id.replace(".", "").isdigit():
         raise WebAuthnError("Passkeys need the studio to be opened by a host name (not an IP address).")
-    cid, challenge = _new_challenge(purpose, user["id"], surface, client)
+    cid, challenge = _new_challenge(purpose, user["id"], surface, client, store=_store_of(user["id"]))
     pol = get_policy()
     needs_attestation = pol["mode"] != "none" or user.get("role") in pol["hardware_roles"]      # a role's hardware requirement asks for
     opts = generate_registration_options(                                                       # attestation even while the global mode is lenient
@@ -406,7 +427,8 @@ def _verify_registration(credential, expected, rp_id, origins, require_uv: bool)
 
 def finish_registration(user: Dict[str, Any], challenge_id: str, credential: Dict[str, Any], name: str, headers: Dict[str, str], require_uv: bool = False,
                         purpose: str = "register") -> Dict[str, Any]:
-    expected = _take_challenge(challenge_id, purpose, user["id"])
+    store = _store_of(user["id"])
+    expected = _take_challenge(challenge_id, purpose, user["id"], store)
     rp_id, origins = relying_party(headers)
     try:
         v, attested, pol = _verify_registration(credential, expected, rp_id, origins, require_uv)
@@ -430,7 +452,7 @@ def finish_registration(user: Dict[str, Any], challenge_id: str, credential: Dic
     if user.get("role") in pol["hardware_roles"] and not attested:
         raise WebAuthnError("Your role requires a hardware security key or an authenticator that proves its make and model (attestation); this one did not. Synced passkeys are not accepted for this role. Use a security key such as a YubiKey.")
     cid = _b64u(v.credential_id)
-    if _get(cid):
+    if _get(cid, "studio") or _get(cid, "portal"):
         raise WebAuthnError("That passkey is already registered.")
     if count(user["id"]) >= MAX_CREDENTIALS:
         raise WebAuthnError(f"An account can have at most {MAX_CREDENTIALS} passkeys or security keys.")
@@ -440,7 +462,7 @@ def finish_registration(user: Dict[str, Any], challenge_id: str, credential: Dic
     except Exception:
         pass
     device = _enum_str(getattr(v, "credential_device_type", None)) or "single_device"
-    c = _conn()
+    c = _conn(store)
     try:
         with c:
             c.execute("INSERT INTO webauthn_credentials (id, user_id, public_key, sign_count, name, transports, device_type, backed_up, uv, created_at, aaguid, attestation_fmt, attested) "
@@ -465,23 +487,27 @@ def authentication_options(headers: Dict[str, str], user_id: Optional[str] = Non
     rp_id, _ = relying_party(headers)
     if user_id is None and not passwordless_enabled():
         raise WebAuthnError("Signing in with a passkey is switched off on this server.")
-    cid, challenge = _new_challenge("reauth" if reauth else "second_factor" if user_id else "passwordless", user_id, surface, client)
+    cid, challenge = _new_challenge("reauth" if reauth else "second_factor" if user_id else "passwordless", user_id, surface, client,
+                                    store="portal" if surface == "portal" else "studio")
     opts = generate_authentication_options(rp_id=rp_id, challenge=challenge, allow_credentials=_descriptors(user_id) if user_id else None,
                                            user_verification=UserVerificationRequirement.PREFERRED if (user_id and not reauth) else UserVerificationRequirement.REQUIRED)
     return {"challenge_id": cid, "options": json.loads(options_to_json(opts))}
 
 
-def finish_authentication(challenge_id: str, credential: Dict[str, Any], headers: Dict[str, str], user_id: Optional[str] = None, reauth: bool = False) -> str:
+def finish_authentication(challenge_id: str, credential: Dict[str, Any], headers: Dict[str, str], user_id: Optional[str] = None, reauth: bool = False,
+                          surface: str = "studio") -> str:
     """Verifies an assertion and returns the id of the account it proves. `user_id` (second factor) pins the account; without it (passwordless) the
-    account is the credential's owner and the response's user handle must name it."""
+    account is the credential's owner and the response's user handle must name it. `surface`: the store the challenge and the passkey are in
+    (the portal's sign-in finds only supplier passkeys, the studio's never finds one)."""
     from webauthn import verify_authentication_response
+    store = "portal" if surface == "portal" else "studio"
     purpose = "reauth" if reauth else "second_factor" if user_id else "passwordless"
-    expected = _take_challenge(challenge_id, purpose, user_id)
+    expected = _take_challenge(challenge_id, purpose, user_id, store)
     try:
         raw_id = str(credential.get("id") or credential.get("rawId") or "")
     except AttributeError:
         raise WebAuthnError("The response is not a passkey assertion.")
-    row = _get(raw_id) if raw_id else None
+    row = _get(raw_id, store) if raw_id else None
     if not row or (user_id and row["user_id"] != user_id):
         raise WebAuthnError("That passkey is not registered for this account.")
     if not user_id:
@@ -502,7 +528,7 @@ def finish_authentication(challenge_id: str, credential: Dict[str, Any], headers
         if _no_user_verification(exc):
             raise WebAuthnError(NO_USER_VERIFICATION)
         raise WebAuthnError("The passkey could not be verified." + (" Its signature counter went backwards: it may have been cloned." if "sign count" in str(exc).lower() else ""))
-    c = _conn()
+    c = _conn(store)
     try:
         with c:
             c.execute("UPDATE webauthn_credentials SET sign_count = ?, last_used_at = ?, backed_up = ? WHERE id = ?",
@@ -555,13 +581,37 @@ def enrollment_user(token: str) -> Dict[str, Any]:
         raise bad
     if account_expired(u):                                  # a supplier past expires_at: renew first (an unused link then works again)
         raise bad
+    if u.get("role") == "external" and _claimed(token):     # a supplier's use of the link is recorded in the portal store
+        raise bad
     return u
 
 
-def claim_enrollment(token: str) -> int:
+def _claimed(token: str) -> bool:
+    c = _conn("portal")
+    try:
+        return c.execute("SELECT 1 FROM enrollment_claims WHERE token_hash = ?", (_hash_token(token),)).fetchone() is not None
+    finally:
+        c.close()
+
+
+def claim_enrollment(token: str, user: Optional[Dict[str, Any]] = None) -> int:
     """Marks an unused, unexpired link used BEFORE its passkey is registered (security check P4: registering first let two
-    simultaneous uses of one link both store a passkey). Returns the stamp for `release_enrollment`."""
+    simultaneous uses of one link both store a passkey). Returns the stamp for `release_enrollment`. A supplier's link (`user` an
+    external account) is claimed in the portal store: the portal cannot write auth.db."""
     stamp = _now()
+    if user and user.get("role") == "external":
+        enrollment_user(token)                              # still unused, unexpired, the account still valid (auth.db, read)
+        c = _conn("portal")
+        try:
+            with c:
+                c.execute("DELETE FROM enrollment_claims WHERE claimed_at < ?", (stamp - 30 * 86400,))
+                try:
+                    c.execute("INSERT INTO enrollment_claims (token_hash, user_id, claimed_at) VALUES (?,?,?)", (_hash_token(token), user["id"], stamp))
+                except Exception:
+                    raise WebAuthnError("This link is not valid any more (used, expired or replaced). Ask an administrator for a new one.")
+        finally:
+            c.close()
+        return stamp
     c = _conn()
     try:
         with c:
@@ -574,8 +624,16 @@ def claim_enrollment(token: str) -> int:
     return stamp
 
 
-def release_enrollment(token: str, stamp: int) -> None:
+def release_enrollment(token: str, stamp: int, user: Optional[Dict[str, Any]] = None) -> None:
     """Gives a claimed link back after a registration that failed (wrong PIN, cancelled): the supplier can try again."""
+    if user and user.get("role") == "external":
+        c = _conn("portal")
+        try:
+            with c:
+                c.execute("DELETE FROM enrollment_claims WHERE token_hash = ? AND claimed_at = ?", (_hash_token(token), stamp))
+        finally:
+            c.close()
+        return
     c = _conn()
     try:
         with c:
@@ -586,11 +644,11 @@ def release_enrollment(token: str, stamp: int) -> None:
 
 def register_with_link(user: Dict[str, Any], token: str, challenge_id: str, credential: Dict[str, Any], name: str, headers: Dict[str, str]) -> None:
     """Enrolment through a link: claim the link, register the passkey (user verification required), give the link back on failure."""
-    stamp = claim_enrollment(token)
+    stamp = claim_enrollment(token, user)
     try:
         finish_registration(user, challenge_id, credential, name, headers, True, "enroll")
     except BaseException:
-        release_enrollment(token, stamp)
+        release_enrollment(token, stamp, user)
         raise
 
 

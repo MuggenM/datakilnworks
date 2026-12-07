@@ -24,6 +24,10 @@ services:
       # on the first start; removing these variables afterwards is refused (a `.moved` marker), never answered with fresh keys.
       - DKW_SECRETS_DIR=/workspace/secrets
       - DKW_COMPUTE_SECRETS_DIR=/workspace/compute-secrets
+      # auth.db in its own subfolder of dkw-secrets (moved there automatically), so the supplier portal can be given it read-only
+      # without any key; the portal's own store (its session key, supplier sessions and passkeys, its outbox) on dkw-portal-state.
+      - DKW_ACCOUNTS_DIR=/workspace/secrets/accounts
+      - DKW_PORTAL_STATE_DIR=/workspace/portal-state
       # Server-side sessions (web/sessions.py): minutes of inactivity after which a session ends (0 = only the 24 h lifetime).
       - SESSION_IDLE_MINUTES=${SESSION_IDLE_MINUTES:-0}
       # Users' own models (model.pkl / model.joblib) are opened only in the model-runner service (no network, no data, no keys), reached
@@ -91,6 +95,7 @@ services:
       - ./docs:/workspace/docs
       - dkw-secrets:/workspace/secrets
       - dkw-compute-secrets:/workspace/compute-secrets
+      - dkw-portal-state:/workspace/portal-state
       - sandbox-secret:/run/sandbox:ro
       - controller-secret:/run/controller:ro
       - model-runner-sock:/run/model-runner
@@ -129,8 +134,9 @@ services:
       - "${PORTAL_PORT:-8892}:8000"
     # The portal faces outside suppliers: a code bug in it (or one of its libraries) must not become the studio's (security check
     # 2026-12-06, scratch/test_portal_compose.py). No capabilities, no new privileges, a read-only root (temp files and DuckDB's
-    # downloaded extensions in tmpfs), its code read-only, the warehouse read-only except `.metadata` (sessions live in auth.db, audit
-    # rows in portal.db and governance.db), the compute-node keys read-only. scratch/verify_portal_ui.py runs it this way.
+    # downloaded extensions in tmpfs), its code read-only, the whole warehouse read-only (.metadata too), the accounts (auth.db) read-only
+    # and none of the studio's keys: it signs its sessions with its own key and writes only its own store, dkw-portal-state (web/portal_state.py;
+    # governance_salt is copied into its shared/ folder by the studio, the compute keys never reach it). scratch/verify_portal_ui.py runs it this way.
     read_only: true
     tmpfs:
       - /tmp:size=256m
@@ -144,8 +150,10 @@ services:
         max-file: "3"
     environment:
       - WAREHOUSE_DIR=/workspace/warehouse
-      - DKW_SECRETS_DIR=/workspace/secrets
-      - DKW_COMPUTE_SECRETS_DIR=/workspace/compute-secrets
+      - DKW_ACCOUNTS_DIR=/workspace/accounts
+      - DKW_PORTAL_STATE_DIR=/workspace/portal-state
+      - DKW_COMPUTE_SECRETS_DIR=/workspace/portal-state/shared
+      - DKW_STUDIO_DATA_READONLY=true
       - GOVERNANCE_REQUIRE_AUTH=${GOVERNANCE_REQUIRE_AUTH:-true}
       - PORTAL=${PORTAL:-on}
       - PORTAL_PUBLIC_URL=${PORTAL_PUBLIC_URL:-http://localhost:8892}
@@ -156,10 +164,14 @@ services:
       - COOKIE_SECURE=${PORTAL_COOKIE_SECURE:-auto}
     volumes:
       - ./warehouse:/workspace/warehouse:ro
-      - ./warehouse/.metadata:/workspace/warehouse/.metadata
       - ./web:/workspace/web:ro
-      - dkw-secrets:/workspace/secrets
-      - dkw-compute-secrets:/workspace/compute-secrets:ro
+      - type: volume
+        source: dkw-secrets
+        target: /workspace/accounts
+        read_only: true
+        volume:
+          subpath: accounts
+      - dkw-portal-state:/workspace/portal-state
     networks:
       - default
       - proxy-net
@@ -229,6 +241,7 @@ services:
       - ${DBT_PROJECT_HOST_DIR:-./dbt_project}:/workspace/dbt_project
       - dkw-secrets:/workspace/secrets
       - dkw-compute-secrets:/workspace/compute-secrets
+      - dkw-portal-state:/workspace/portal-state
     restart: "no"
 
   # Runs the notebook kernels of users a masking policy applies to. It has no warehouse mount, is alone with the studio on an
@@ -457,6 +470,7 @@ volumes:
   # cannot be decrypted; without dkw-compute-secrets hashed masks change.
   dkw-secrets:
   dkw-compute-secrets:
+  dkw-portal-state:          # the supplier portal's own store: its session key, supplier sessions and passkeys, outbox (back it up too)
   traefik-acme:
   controller-secret:
   sandbox-secret:

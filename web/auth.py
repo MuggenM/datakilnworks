@@ -17,19 +17,42 @@ from datetime import timedelta
 import jwt
 from fastapi import Request, HTTPException, Depends, status
 
-from web.secrets_store import load_or_create_secret, secret_path
+from web.secrets_store import connect_sqlite, load_or_create_secret, secret_path, studio_data_readonly
 
 logger = logging.getLogger("localspark.auth")
 
 WAREHOUSE_DIR = os.getenv("WAREHOUSE_DIR", "/workspace/warehouse")
 METADATA_DIR = os.path.join(WAREHOUSE_DIR, ".metadata")
-# The accounts database lives with the keys (DKW_SECRETS_DIR, web/secrets_store.py), not on the data volume; unset = .metadata as before.
+# The accounts database: DKW_ACCOUNTS_DIR, else with the keys (DKW_SECRETS_DIR, web/secrets_store.py), else .metadata as before.
 AUTH_DB_FILE = secret_path("auth.db")
 
+_STUDIO_KEY: Optional[str] = None
 
 
-# The previous hard-coded default key lived in the public repository, so anyone could forge an admin token.
-JWT_SECRET_KEY = os.getenv("JWT_SECRET_KEY") or load_or_create_secret("jwt_secret")
+def _studio_key() -> str:
+    """The studio's session signing key (jwt_secret), loaded on first use: the supplier portal's process never loads it (it signs and
+    checks with its own key, web/portal_state.py) and is not given the volume it is in. The previous hard-coded default key lived in
+    the public repository, so anyone could forge an admin token."""
+    global _STUDIO_KEY
+    if _STUDIO_KEY is None:
+        _STUDIO_KEY = os.getenv("JWT_SECRET_KEY") or load_or_create_secret("jwt_secret")
+    return _STUDIO_KEY
+
+
+def __getattr__(name: str):
+    if name == "JWT_SECRET_KEY":          # `from web.auth import JWT_SECRET_KEY` (apps, mfa, oidc) still works, lazily
+        return _studio_key()
+    raise AttributeError(name)
+
+
+def signing_key(surface: str = "studio") -> str:
+    """The key a surface's session tokens are signed and checked with: the studio's jwt_secret, or the portal's own key."""
+    if surface == "portal":
+        from web import portal_state
+        return portal_state.signing_key()
+    return _studio_key()
+
+
 JWT_ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24  # 24 hours
 
@@ -37,9 +60,10 @@ COOKIE_NAME = "localspark_session"
 
 
 def get_db_connection() -> sqlite3.Connection:
-    """Returns a SQLite connection to the auth database."""
-    os.makedirs(os.path.dirname(AUTH_DB_FILE), exist_ok=True)
-    conn = sqlite3.connect(AUTH_DB_FILE)
+    """Returns a SQLite connection to the auth database (read-only in the supplier portal's process: DKW_STUDIO_DATA_READONLY)."""
+    if not studio_data_readonly():
+        os.makedirs(os.path.dirname(AUTH_DB_FILE), exist_ok=True)
+    conn = connect_sqlite(AUTH_DB_FILE)
     conn.row_factory = sqlite3.Row
     return conn
 
@@ -331,9 +355,10 @@ def create_access_token(user: Dict[str, Any], expires_delta: Optional[timedelta]
         expire = now + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
 
     extra = dict(extra_claims or {})
+    surface = "portal" if user.get("role") == "external" else "studio"       # a supplier's session: the portal's store and key
     sid = sessions.create(user["id"], int(expire.timestamp()), method=method, meta=sessions.client_meta(request),
                           saml_name_id=str(extra.get("saml_name_id") or ""), saml_session_index=str(extra.get("saml_session_index") or ""),
-                          idle_limit=role_idle_seconds(user.get("role")))
+                          idle_limit=role_idle_seconds(user.get("role")), store=surface)
     to_encode = extra
     to_encode.update({
         "sub": user["id"],
@@ -345,13 +370,13 @@ def create_access_token(user: Dict[str, Any], expires_delta: Optional[timedelta]
         "exp": int(expire.timestamp())
     })
 
-    return jwt.encode(to_encode, JWT_SECRET_KEY, algorithm=JWT_ALGORITHM)
+    return jwt.encode(to_encode, signing_key(surface), algorithm=JWT_ALGORITHM)
 
 
-def decode_access_token(token: str) -> Optional[Dict[str, Any]]:
-    """Decodes and validates a JWT token, returning payload dict or None if invalid/expired."""
+def decode_access_token(token: str, surface: str = "studio") -> Optional[Dict[str, Any]]:
+    """Decodes and validates a JWT token of that surface (its own key), returning payload dict or None if invalid/expired."""
     try:
-        payload = jwt.decode(token, JWT_SECRET_KEY, algorithms=[JWT_ALGORITHM])
+        payload = jwt.decode(token, signing_key(surface), algorithms=[JWT_ALGORITHM])
         if "purpose" in payload:
             return None           # single-purpose tokens (MFA step, OIDC state) are never sessions, whatever they are signed with
         return payload
@@ -370,11 +395,11 @@ def session_user(token: Optional[str], surface: str = "studio") -> Optional[Dict
         raise ValueError(f"unknown surface {surface!r}")
     if not token:
         return None
-    payload = decode_access_token(token)
+    payload = decode_access_token(token, surface)
     if not payload or "sub" not in payload or not payload.get("sid"):
         return None
     from web import sessions
-    if not sessions.validate(payload["sid"], payload["sub"]):
+    if not sessions.validate(payload["sid"], payload["sub"], store=surface):
         return None
     user = get_user_by_id(payload["sub"])
     if not user or user.get("is_active", 1) != 1 or user.get("deleted_at"):
@@ -402,18 +427,19 @@ def current_session_id(request: Request) -> Optional[str]:
     return sessions.public_id_of(payload["sid"])
 
 
-def end_session(token: Optional[str], reason: str = "signed out") -> bool:
-    """Revokes the server-side session behind a token (logout). Signature-checked, expiry ignored: an expired token is harmless anyway."""
+def end_session(token: Optional[str], reason: str = "signed out", surface: str = "studio") -> bool:
+    """Revokes the server-side session behind a token of that surface (logout). Signature-checked, expiry ignored: an expired token is
+    harmless anyway."""
     if not token:
         return False
     try:
-        payload = jwt.decode(token, JWT_SECRET_KEY, algorithms=[JWT_ALGORITHM], options={"verify_exp": False})
+        payload = jwt.decode(token, signing_key(surface), algorithms=[JWT_ALGORITHM], options={"verify_exp": False})
     except Exception:
         return False
     if "purpose" in payload or not payload.get("sid"):
         return False
     from web import sessions
-    return sessions.revoke_secret(payload["sid"], reason)
+    return sessions.revoke_secret(payload["sid"], reason, store=surface)
 
 
 def revoke_user_sessions(user_id: str, reason: str, except_id: Optional[str] = None) -> int:
@@ -428,6 +454,18 @@ def revoke_user_sessions(user_id: str, reason: str, except_id: Optional[str] = N
 _MFA_SECRET_COLUMNS = ("totp_secret", "totp_pending", "totp_last_step", "totp_backup", "totp_failures", "totp_locked_until", "totp_enrolled_at")
 
 
+def _portal_passkeys(u: Dict[str, Any]) -> int:
+    """A supplier's passkeys are in the portal's store (web/portal_state.py), not in auth.db."""
+    if u.get("role") != "external":
+        return 0
+    try:
+        from web import portal_state
+        return portal_state.count_credentials(u["id"])
+    except Exception as exc:
+        logger.warning(f"could not count the portal passkeys of {u.get('username')!r}: {exc}")
+        return 0
+
+
 def _public_user(u: Dict[str, Any]) -> Dict[str, Any]:
     """A user row without credentials: no password hash and none of the TOTP secret material (the getters feed
     /api/auth/me and friends). Exposes only whether MFA is on."""
@@ -435,7 +473,7 @@ def _public_user(u: Dict[str, Any]) -> Dict[str, Any]:
     for col in _MFA_SECRET_COLUMNS:
         u.pop(col, None)
     u["passwordless"] = bool(u.get("passwordless"))
-    passkeys = int(u.pop("webauthn_count", 0) or 0)
+    passkeys = int(u.pop("webauthn_count", 0) or 0) + _portal_passkeys(u)
     u["mfa_enabled"] = bool(u.pop("totp_enabled", 0)) or passkeys > 0          # any second factor: an authenticator app or a passkey / security key
     u["passkey_count"] = passkeys
     return u
@@ -481,7 +519,7 @@ def list_users(include_deleted: bool = False) -> List[Dict[str, Any]]:
         for r in rows:
             d = dict(r)
             d["passwordless"] = bool(d.get("passwordless"))
-            passkeys = int(d.pop("webauthn_count", 0) or 0)
+            passkeys = int(d.pop("webauthn_count", 0) or 0) + _portal_passkeys(d)
             d["mfa_enabled"] = bool(d.pop("totp_enabled", 0)) or passkeys > 0
             d["passkey_count"] = passkeys
             d["full_name"] = d.get("display_name") or d["username"]
@@ -910,5 +948,7 @@ if __name__ == "__main__":
     _cli()
 else:
     # Auto-initialize database tables on module load (skipped for `python -m web.auth hash-password`, above:
-    # that must work before any bootstrap configuration exists, so it never touches auth.db at all).
-    init_auth_db()
+    # that must work before any bootstrap configuration exists, so it never touches auth.db at all). Never in the supplier portal's
+    # process (DKW_STUDIO_DATA_READONLY): it only reads the accounts, the studio and the init container own their schema.
+    if not studio_data_readonly():
+        init_auth_db()

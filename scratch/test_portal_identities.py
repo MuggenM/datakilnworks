@@ -135,15 +135,19 @@ try:
     year = 365 * 86400
     check("the invitation sets the account expiry about 12 months ahead", kim.get("expires_at") and abs(int(kim["expires_at"]) - (time.time() + year)) < 3 * 86400, kim.get("expires_at"))
 
+    def store_of(tok):          # a supplier's session is in the portal's own store (web/portal_state.py), everyone else's in auth.db
+        import jwt as _jwt
+        return "portal" if _jwt.decode(tok, options={"verify_signature": False}).get("role") == "external" else "studio"
+
     def sid_row(tok):
         import jwt as _jwt
         sid = _jwt.decode(tok, options={"verify_signature": False})["sid"]
-        with auth.get_db_connection() as c:
+        with sessions._conn(store_of(tok)) as c:
             return c.execute("SELECT * FROM sessions WHERE secret_hash = ?", (sessions._hash(sid),)).fetchone()
 
     def age(tok, minutes):
         row = sid_row(tok)
-        with auth.get_db_connection() as c:
+        with sessions._conn(store_of(tok)) as c:
             c.execute("UPDATE sessions SET last_seen_at = ? WHERE id = ?", (int(time.time()) - minutes * 60, row["id"]))
         sessions._last_touch.clear()
 
