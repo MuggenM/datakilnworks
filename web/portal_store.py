@@ -49,8 +49,11 @@ def _now() -> int:
 
 
 def _conn() -> sqlite3.Connection:
-    os.makedirs(os.path.dirname(db_path()), exist_ok=True)
-    c = sqlite3.connect(db_path(), timeout=30)
+    """portal.db; read-only in the supplier portal's process (DKW_STUDIO_DATA_READONLY): it writes its audit rows to its own outbox."""
+    from web.secrets_store import connect_sqlite, studio_data_readonly
+    if not studio_data_readonly():
+        os.makedirs(os.path.dirname(db_path()), exist_ok=True)
+    c = connect_sqlite(db_path(), timeout=30)
     c.row_factory = sqlite3.Row
     return c
 
@@ -88,6 +91,9 @@ def _migrate_dataset_names(c: sqlite3.Connection) -> None:
 
 
 def init_portal_db() -> None:
+    from web.secrets_store import studio_data_readonly
+    if studio_data_readonly():
+        return
     c = _conn()
     try:
         with c:
@@ -123,21 +129,30 @@ def init_portal_db() -> None:
 # ---------------------------------------------------------------- audit
 
 def audit(actor: Any, event: str, *, audience: Optional[str] = None, dataset: Optional[str] = None, profile_hash: Optional[str] = None,
-          gdpr_ref: Optional[str] = None, outcome: str = "ok", detail: Optional[Dict[str, Any]] = None, subject: Optional[str] = None) -> None:
+          gdpr_ref: Optional[str] = None, outcome: str = "ok", detail: Optional[Dict[str, Any]] = None, subject: Optional[str] = None,
+          ts: Optional[int] = None) -> None:
     """One append-only row in portal_audit (actor id and name as they are now) plus a mirror row in governance_audit (object
-    `subject`, e.g. user:<name>, else portal:<dataset or audience>)."""
+    `subject`, e.g. user:<name>, else portal:<dataset or audience>). A supplier's event (an `external` actor: the supplier portal,
+    which may not write the studio's files) goes to the portal store's outbox instead; the studio moves it in with its own time
+    (web/portal_state.py)."""
     if isinstance(actor, dict):
         actor_id, actor_name = actor.get("id") or "", actor.get("username") or ""
     else:
         actor_id, actor_name = "", str(actor or "system")
+    detail_json = json.dumps(detail, default=str) if detail is not None else None
+    if isinstance(actor, dict) and actor.get("role") == "external":
+        from web import portal_state
+        portal_state.outbox_add("audit", {"actor_id": actor_id, "actor_name": actor_name, "event": event, "audience": audience, "dataset": dataset,
+                                          "profile_hash": profile_hash, "gdpr_ref": gdpr_ref, "outcome": outcome, "detail": detail_json,
+                                          "subject": subject}, ts=ts)
+        return
     init_portal_db()
     c = _conn()
     try:
         with c:
             c.execute("""INSERT INTO portal_audit (ts, actor_id, actor_name, event, audience, dataset, profile_hash, gdpr_ref, outcome, detail)
                          VALUES (?,?,?,?,?,?,?,?,?,?)""",
-                      (_now(), actor_id, actor_name, event, audience, dataset, profile_hash, gdpr_ref, outcome,
-                       json.dumps(detail, default=str) if detail is not None else None))
+                      (int(ts or _now()), actor_id, actor_name, event, audience, dataset, profile_hash, gdpr_ref, outcome, detail_json))
     finally:
         c.close()
     try:
@@ -155,6 +170,11 @@ def audit(actor: Any, event: str, *, audience: Optional[str] = None, dataset: Op
 
 
 def audit_rows(dataset: Optional[str] = None, audience: Optional[str] = None, events: Optional[List[str]] = None) -> List[Dict[str, Any]]:
+    from web import portal_state
+    try:
+        portal_state.ingest()                       # the supplier portal's latest events first (its outbox)
+    except Exception as exc:
+        logger.warning(f"portal outbox not moved in: {exc}")
     init_portal_db()
     q, p = "SELECT * FROM portal_audit WHERE 1=1", []
     if dataset:

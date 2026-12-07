@@ -121,6 +121,7 @@ def _database_steps() -> List[tuple]:
             ("connections", "web.connections:_db"), ("streams", "web.streaming:_db"), ("groups", "web.groups:_conn"), ("SCIM", "web.scim:_conn"),
             ("Auto-Loader", "web.autoloader:init_autoloader_db"), ("FIDO metadata cache", "web.fido_mds:init_db"), ("embedded apps", "web.apps:_conn"),
             ("supplier portal", "web.portal_store:init_portal_db"), ("supplier portal catalog", "web.portal_store:ensure_portal_catalog"),
+            ("supplier portal store (sessions, passkeys, outbox)", "web.portal_state:migrate"),
             ("sandbox reads", "web.sandbox_reads:init_sandbox_reads_db")]
 
 

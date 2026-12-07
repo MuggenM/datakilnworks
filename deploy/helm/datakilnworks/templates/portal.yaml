@@ -1,8 +1,10 @@
 {{- if .Values.portal.enabled }}
 # The supplier portal (web/portal.py, proposals/supplier-portal.md): a second process from the same image that mounts ONLY the portal routes
-# and serves only supplier (external) accounts. It shares the warehouse volume (its released copies and the portal audit trail; written, so
-# not read-only) and the keys volume (auth.db and the session signing key) with the studio. With ReadWriteOnce volumes it runs on the
-# studio's node. It gets no service account token and nothing to talk to inside the cluster.
+# and serves only supplier (external) accounts. A code bug in it must not become the studio's (security check 2026-12-06, design
+# docs/superpowers/specs/2026-12-07-portal-own-session-store-design.md): the warehouse volume read-only (.metadata too), from the keys
+# volume only the `accounts` folder (auth.db) read-only and its own `portal-state` folder (its session key, supplier sessions and
+# passkeys, outbox) writable, never the studio's keys; no capabilities, no privilege escalation, a read-only root. With ReadWriteOnce
+# volumes it runs on the studio's node. It gets no service account token and nothing to talk to inside the cluster.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -39,12 +41,18 @@ spec:
         - name: portal
           image: {{ include "dkw.image" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
-          command: ["python", "-m", "uvicorn", "web.portal:portal", "--host", "0.0.0.0", "--port", "{{ .Values.portal.port }}", "--no-proxy-headers"]
+          command: ["python", "-m", "uvicorn", "web.portal:portal", "--host", "0.0.0.0", "--port", "{{ .Values.portal.port }}", "--no-proxy-headers", "--no-server-header"]
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
           ports:
             - {name: http, containerPort: {{ .Values.portal.port }}}
           env:
             - {name: WAREHOUSE_DIR, value: /workspace/warehouse}
-            - {name: DKW_SECRETS_DIR, value: /workspace/secrets}
+            - {name: DKW_ACCOUNTS_DIR, value: /workspace/accounts}
+            - {name: DKW_PORTAL_STATE_DIR, value: /workspace/portal-state}
+            - {name: DKW_STUDIO_DATA_READONLY, value: "true"}
             - {name: GOVERNANCE_REQUIRE_AUTH, value: "true"}
             - {name: PORTAL, value: "on"}
             - {name: PORTAL_PUBLIC_URL, value: {{ required "portal.publicUrl is required when portal.enabled" .Values.portal.publicUrl | quote }}}
@@ -58,9 +66,16 @@ spec:
             periodSeconds: 10
           resources: {{- toYaml .Values.portal.resources | nindent 12 }}
           volumeMounts:
-            - {name: warehouse, mountPath: /workspace/warehouse}
-            - {name: secrets, mountPath: /workspace/secrets}
+            - {name: warehouse, mountPath: /workspace/warehouse, readOnly: true}
+            - {name: secrets, mountPath: /workspace/accounts, subPath: accounts, readOnly: true}
+            - {name: secrets, mountPath: /workspace/portal-state, subPath: portal-state}
+            - {name: tmp, mountPath: /tmp}
+            - {name: duckdb, mountPath: /root/.duckdb}         # DuckDB downloads its delta extension here
       volumes:
+        - name: tmp
+          emptyDir: {sizeLimit: 256Mi}
+        - name: duckdb
+          emptyDir: {sizeLimit: 512Mi}
         - name: warehouse
           persistentVolumeClaim: {claimName: {{ include "dkw.claim" (dict "root" . "key" "warehouse") }}}
         - name: secrets

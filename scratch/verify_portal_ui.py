@@ -31,7 +31,7 @@ NET = os.getenv("DOCKER_NETWORK") or "pui_net"
 def cleanup():
     for c in ("puistudio", "puiportal"):
         sh("docker", "rm", "-f", c)
-    sh("docker", "volume", "rm", "-f", "pui_wh")
+    sh("docker", "volume", "rm", "-f", "pui_wh", "pui_sec", "pui_cmp", "pui_pst")
     if not os.getenv("DOCKER_NETWORK"):
         sh("docker", "network", "rm", "pui_net")
 
@@ -47,24 +47,30 @@ cleanup()
 if not os.getenv("DOCKER_NETWORK"):
     sh("docker", "network", "create", "pui_net")
 common = ["--network", NET, "-v", "pui_wh:/workspace/warehouse", "-v", f"{ROOT}/web:/workspace/web", "-w", "/workspace", "-e", "WAREHOUSE_DIR=/workspace/warehouse",
+          "-v", "pui_pst:/workspace/portal-state", "-e", "DKW_PORTAL_STATE_DIR=/workspace/portal-state",
           "-e", f"PORTAL_PUBLIC_URL={PORTAL}", "-e", f"STUDIO_PUBLIC_URL={STUDIO}", "-e", "WH_STARTER_ENDPOINT=http://127.0.0.1:9", "-e", "WH_ANALYTICS_ENDPOINT=http://127.0.0.1:9",
           "-e", "WH_ETL_ENDPOINT=http://127.0.0.1:9", "-e", "CONTROLLER_URL=http://127.0.0.1:9"]
-r = sh("docker", "run", "-d", "--name", "puistudio", "-p", "127.0.0.1:8123:8891", *common, "-e", "INIT_ADMIN_USERNAME=admin", "-e", f"INIT_ADMIN_PASSWORD_HASH={HASH}",
+# the compose layout: keys in pui_sec with auth.db in its accounts/ subfolder, compute keys in pui_cmp, the portal's store in pui_pst
+studio_only = ["-v", "pui_sec:/workspace/secrets", "-e", "DKW_SECRETS_DIR=/workspace/secrets", "-e", "DKW_ACCOUNTS_DIR=/workspace/secrets/accounts",
+               "-v", "pui_cmp:/workspace/compute-secrets", "-e", "DKW_COMPUTE_SECRETS_DIR=/workspace/compute-secrets"]
+r = sh("docker", "run", "-d", "--name", "puistudio", "-p", "127.0.0.1:8123:8891", *common, *studio_only, "-e", "INIT_ADMIN_USERNAME=admin", "-e", f"INIT_ADMIN_PASSWORD_HASH={HASH}",
        IMAGE, "python", "-m", "uvicorn", "web.app:app", "--host", "0.0.0.0", "--port", "8891", "--no-proxy-headers")
 check("the studio container starts", r.returncode == 0, r.stderr[-300:])
 try:
     for _ in range(120):
         if sh("curl", "-s", "-o", "/dev/null", "-f", f"{STUDIO}/healthz").returncode == 0 and \
-                sh("docker", "exec", "puistudio", "python", "-c", "import sqlite3;sqlite3.connect('/workspace/warehouse/.metadata/auth.db').execute('select 1 from users')").returncode == 0:
+                sh("docker", "exec", "puistudio", "python", "-c", "import sqlite3;sqlite3.connect('/workspace/secrets/accounts/auth.db').execute('select 1 from users')").returncode == 0:
             break
         time.sleep(1)
     time.sleep(2)
-    # The portal runs locked down like the compose service (security check P2): no capabilities, no new privileges, a read-only root
-    # (temp files and DuckDB's downloaded extensions in tmpfs), its code read-only, the warehouse read-only except `.metadata`.
+    # The portal runs locked down like the compose service (security check P2 + its own store, 2026-12-07): no capabilities, no new
+    # privileges, a read-only root (temp files and DuckDB's downloaded extensions in tmpfs), its code and the WHOLE warehouse read-only,
+    # the accounts read-only (the accounts/ subfolder of the keys volume, no key), its own store writable, governance_salt from its shared/.
     portal_common = [a.replace("pui_wh:/workspace/warehouse", "pui_wh:/workspace/warehouse:ro").replace(f"{ROOT}/web:/workspace/web", f"{ROOT}/web:/workspace/web:ro")
                      for a in common]
     r = sh("docker", "run", "-d", "--name", "puiportal", "-p", "127.0.0.1:8124:8000", *portal_common,
-           "--mount", "type=volume,src=pui_wh,dst=/workspace/warehouse/.metadata,volume-subpath=.metadata",
+           "--mount", "type=volume,src=pui_sec,dst=/workspace/accounts,volume-subpath=accounts,readonly",
+           "-e", "DKW_ACCOUNTS_DIR=/workspace/accounts", "-e", "DKW_COMPUTE_SECRETS_DIR=/workspace/portal-state/shared", "-e", "DKW_STUDIO_DATA_READONLY=true",
            "--read-only", "--tmpfs", "/tmp:size=256m", "--tmpfs", "/root/.duckdb:size=512m,exec", "--cap-drop", "ALL",
            "--security-opt", "no-new-privileges:true", "--pids-limit", "1024",
            "-e", "WEBAUTHN_RP_ID=localhost", "-e", f"WEBAUTHN_ORIGINS={PORTAL}",
@@ -78,7 +84,12 @@ try:
     check("the portal cannot change its code", not w("/workspace/web/.probe"))
     check("...nor the warehouse's tables", not w("/workspace/warehouse/.probe"))
     check("...nor its own root file system", not w("/usr/local/.probe"))
-    check("...but writes its audit and sessions in .metadata", w("/workspace/warehouse/.metadata/.probe"))
+    check("...nor .metadata (jobs, dashboards, masks)", not w("/workspace/warehouse/.metadata/.probe"))
+    check("...nor the accounts (auth.db)", not w("/workspace/accounts/.probe"))
+    keys = sh("docker", "exec", "puiportal", "sh", "-c", "ls /workspace/secrets /workspace/compute-secrets /workspace/accounts /workspace/portal-state/shared 2>&1").stdout
+    check("...it sees no studio or compute key (only auth.db and governance_salt)", "jwt_secret" not in keys and "compute_token" not in keys and "mounts.key" not in keys
+          and "auth.db" in keys and "governance_salt" in keys, keys)
+    check("...and writes only its own store", w("/workspace/portal-state/.probe"))
     hdr = sh("curl", "-s", "-D", "-", "-o", "/dev/null", f"{PORTAL}/").stdout.lower()
     check("no Server header names the software", "\nserver:" not in hdr, hdr[:300])
     r = py(f"""

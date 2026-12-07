@@ -55,6 +55,9 @@ def _conn():
 
 
 def init_db() -> None:
+    from web.secrets_store import studio_data_readonly
+    if studio_data_readonly():          # the supplier portal reads the studio's tables only (an error here made its gate fail OPEN)
+        return
     conn = _conn()
     try:
         with conn:

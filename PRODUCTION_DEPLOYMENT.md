@@ -61,6 +61,7 @@ the studio's node. Spreading them needs `ReadWriteMany` storage; check its file 
 - [ ] Change the bootstrap password, then remove the hash from the environment. Use MFA or passkeys, and require MFA for local and LDAP
       accounts with the two-factor policy. Single sign-on accounts use their provider's.
 - [ ] Keys are apart from the data (`DKW_SECRETS_DIR` and `DKW_COMPUTE_SECRETS_DIR` in Compose, the `keys` volume in Helm).
+- [ ] The supplier portal gets no studio key: in Compose it mounts only the `accounts` folder of `dkw-secrets` (read-only) and its own `dkw-portal-state`; keep it that way in an override (no `dkw-secrets` or `dkw-compute-secrets` mount on the portal).
 - [ ] Compute nodes have no published ports. Only administrators can set the address of a SQL warehouse's compute node.
 - [ ] Restricted data is in its own catalog, and masks and row filters are tested with *Preview as user*. Every user and power user can read and
       change the default `warehouse` catalog.
@@ -82,7 +83,7 @@ Back up **all** of these, from the same moment:
 | What | Compose | Helm |
 | --- | --- | --- |
 | Tables, volumes and metadata, including `.metadata` and `.portal` | `./warehouse` | `warehouse` volume |
-| Keys and accounts | volumes `dkw-secrets` and `dkw-compute-secrets` | `keys` volume and the Secret |
+| Keys and accounts | volumes `dkw-secrets`, `dkw-compute-secrets` and `dkw-portal-state` (the supplier portal's key, sessions and passkeys) | `keys` volume and the Secret |
 | Notebooks | `./notebooks` | `notebooks` volume |
 | dbt project | its own repository | its own repository |
 | Settings | `.env` and `docker-compose.override.yml` | your values file |

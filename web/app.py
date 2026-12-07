@@ -147,6 +147,11 @@ async def startup_event():
     from web.governance.store import init_governance_db
     init_governance_db()
     asyncio.create_task(_governance_reconcile_loop())
+    try:
+        from web import portal_state as _portal_state
+        _portal_state.migrate()                                  # supplier passkeys / sessions an older version kept in auth.db
+    except Exception as exc:
+        logger.warning(f"supplier portal store upgrade failed: {exc}")
     from web import portal_admin as _portal_admin
     asyncio.create_task(_portal_admin.portal_lifecycle_loop())   # supplier accounts past their expiry: sessions revoked, audited once
     from web import portal_build as _portal_build

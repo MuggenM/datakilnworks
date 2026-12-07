@@ -21,6 +21,14 @@ later resolves a secret to `.metadata` again (the variable got lost from a servi
 (SecretMovedError) instead of silently generating a NEW key: that would sign everybody out, make every stored connection credential
 and TOTP secret undecryptable and, for auth.db, start an empty accounts database that bootstraps a fresh admin.
 
+The accounts database can have its own directory, DKW_ACCOUNTS_DIR (compose: the subfolder `accounts` of the `dkw-secrets` volume),
+so the supplier portal can be given auth.db READ-ONLY without seeing any key next to it (design
+docs/superpowers/specs/2026-12-07-portal-own-session-store-design.md). An auth.db in DKW_SECRETS_DIR (or .metadata) moves there once,
+by the same rules and with the same marker.
+
+`studio_data_readonly()` (DKW_STUDIO_DATA_READONLY, set on the portal service) and `connect_sqlite(path)`: in that mode the studio's
+databases are opened with SQLite's `mode=ro`, so a write the portal should not make fails loudly instead of silently working.
+
 Kept dependency-free so the studio, compute workers and Ray actors can all import it without pulling in the auth database.
 """
 
@@ -37,6 +45,20 @@ COMPUTE_SHARED = frozenset({"compute_token", "governance_salt", "mounts.key"})
 STUDIO_SECRETS = ("jwt_secret", "connections.key", "mfa.key", "sharing.key", "sandbox_gateway_key", "saml_sp.key", "saml_sp.crt",
                   "llm_config.json", "auth.db")
 MOVED_SUFFIX = ".moved"
+ACCOUNTS_DB = "auth.db"
+
+
+def studio_data_readonly() -> bool:
+    """True in the supplier portal's process: the studio's databases (auth.db, portal.db, governance.db) are read, never written."""
+    return (os.getenv("DKW_STUDIO_DATA_READONLY") or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def connect_sqlite(path: str, timeout: float = 5.0) -> sqlite3.Connection:
+    """A connection to one of the studio's SQLite databases: read-only (`mode=ro`) when studio_data_readonly(), else normal."""
+    if studio_data_readonly():
+        from urllib.parse import quote
+        return sqlite3.connect(f"file:{quote(os.path.abspath(path))}?mode=ro", uri=True, timeout=timeout)
+    return sqlite3.connect(path, timeout=timeout)
 
 
 class SecretMovedError(RuntimeError):
@@ -47,10 +69,17 @@ def legacy_dir() -> str:
     return os.path.join(os.getenv("WAREHOUSE_DIR", WAREHOUSE_DIR), ".metadata")
 
 
+def _envs(name: str) -> tuple:
+    if name in COMPUTE_SHARED:
+        return ("DKW_COMPUTE_SECRETS_DIR",)
+    if name == ACCOUNTS_DB:
+        return ("DKW_ACCOUNTS_DIR", "DKW_SECRETS_DIR")
+    return ("DKW_SECRETS_DIR",)
+
+
 def secrets_dir(name: str = "") -> str:
     """The directory `name` lives in (see the module docstring). Created 0700 on first use."""
-    env = "DKW_COMPUTE_SECRETS_DIR" if name in COMPUTE_SHARED else "DKW_SECRETS_DIR"
-    d = (os.getenv(env) or "").strip() or legacy_dir()
+    d = next((v for v in ((os.getenv(e) or "").strip() for e in _envs(name)) if v), "") or legacy_dir()
     if not os.path.isdir(d):
         os.makedirs(d, mode=0o700, exist_ok=True)
     return d
@@ -68,20 +97,26 @@ def secret_path(name: str) -> str:
     target_dir = secrets_dir(name)
     legacy = legacy_dir()
     target = os.path.join(target_dir, name)
+    marker = target + MOVED_SUFFIX
+    if not os.path.exists(target) and os.path.exists(marker):
+        try:
+            where = open(marker, encoding="utf-8").read().strip()
+        except OSError:
+            where = "another directory"
+        env = _envs(name)[0]
+        raise SecretMovedError(f"The secret '{name}' was moved to {where}, but {env} is not set for this process. Set {env}={where} "
+                               f"(and mount that volume) instead of letting a new key be generated.")
     if _same_dir(target_dir, legacy):
-        marker = target + MOVED_SUFFIX
-        if not os.path.exists(target) and os.path.exists(marker):
-            try:
-                where = open(marker, encoding="utf-8").read().strip()
-            except OSError:
-                where = "another directory"
-            env = "DKW_COMPUTE_SECRETS_DIR" if name in COMPUTE_SHARED else "DKW_SECRETS_DIR"
-            raise SecretMovedError(f"The secret '{name}' was moved to {where}, but {env} is not set for this process. Set {env}={where} "
-                                   f"(and mount that volume) instead of letting a new key be generated.")
         return target
-    old = os.path.join(legacy, name)
-    if os.path.exists(old):
-        _migrate(name, old, target, target_dir)
+    sources = [legacy]
+    if name == ACCOUNTS_DB:                     # an auth.db in DKW_SECRETS_DIR moves on into DKW_ACCOUNTS_DIR
+        sec = (os.getenv("DKW_SECRETS_DIR") or "").strip()
+        if sec and os.path.isdir(sec) and not _same_dir(sec, target_dir):
+            sources.append(sec)
+    for src in sources:
+        old = os.path.join(src, name)
+        if os.path.exists(old):
+            _migrate(name, old, target, target_dir)
     return target
 
 
@@ -163,7 +198,7 @@ def migrate_all() -> list:
 
 def locations() -> dict:
     """Where the secrets are, for the init report (paths only, never contents)."""
-    return {"secrets": secrets_dir(""), "compute_secrets": secrets_dir("compute_token"), "legacy": legacy_dir()}
+    return {"secrets": secrets_dir(""), "accounts": secrets_dir(ACCOUNTS_DB), "compute_secrets": secrets_dir("compute_token"), "legacy": legacy_dir()}
 
 
 def load_or_create_secret(filename: str, nbytes: int = 32) -> str:

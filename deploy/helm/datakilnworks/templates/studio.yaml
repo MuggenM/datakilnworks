@@ -19,6 +19,8 @@
 - {name: NOTEBOOKS_DIR, value: /workspace/notebooks}
 - {name: DBT_PROJECT_DIR, value: /workspace/dbt_project}
 - {name: DKW_SECRETS_DIR, value: /workspace/secrets}  # keys + auth.db on their own volume; compute_token comes from the Secret, governance_salt stays in .metadata (the compute nodes read it)
+- {name: DKW_ACCOUNTS_DIR, value: /workspace/secrets/accounts}        # auth.db in its own folder of the keys volume: the portal gets it read-only, without the keys
+- {name: DKW_PORTAL_STATE_DIR, value: /workspace/secrets/portal-state}  # the supplier portal's own store (its session key, supplier sessions and passkeys, outbox)
 - {name: INIT_ADMIN_USERNAME, value: {{ .Values.secrets.initAdminUsername | quote }}}
 {{- if .Values.portal.enabled }}
 - {name: PORTAL_PUBLIC_URL, value: {{ .Values.portal.publicUrl | quote }}}  # the studio issues the suppliers' enrolment links

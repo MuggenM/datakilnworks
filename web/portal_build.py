@@ -392,6 +392,11 @@ def portal_watch_tick() -> List[str]:
     Returns the dataset ids it started."""
     from web import workflow
     try:
+        from web import portal_state
+        portal_state.ingest()                               # the supplier portal's audit events and sign-in times (its outbox)
+    except Exception as exc:
+        logger.warning(f"portal outbox not moved in: {exc}")
+    try:
         from web import portal_notify
         portal_notify.send_reminders()                      # releases pending longer than PORTAL_REMINDER_DAYS: once a day
     except Exception as exc:

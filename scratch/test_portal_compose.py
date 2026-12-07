@@ -11,7 +11,8 @@ def check(n, c, d=""):
     if not c: FAIL.append(n)
 
 env = dict(os.environ, INIT_ADMIN_PASSWORD_HASH="x")
-out = subprocess.run(["docker", "compose", "-f", os.path.join(REPO, "docker-compose.yml"), "--env-file", os.devnull, "config", "--format", "json"],
+COMPOSE = os.getenv("COMPOSE_UNDER_TEST") or os.path.join(REPO, "docker-compose.yml")
+out = subprocess.run(["docker", "compose", "-f", COMPOSE, "--project-directory", REPO, "--env-file", os.devnull, "config", "--format", "json"],
                      capture_output=True, text=True, env=env, cwd=REPO)
 if out.returncode != 0:
     print(out.stderr); sys.exit(1)
@@ -32,10 +33,31 @@ check("a memory limit", bool(limits.get("memory")), limits)
 vols = {v.get("target"): v for v in svc.get("volumes") or []}
 check("its code is mounted read-only", (vols.get("/workspace/web") or {}).get("read_only") is True, vols.get("/workspace/web"))
 check("the warehouse is mounted read-only", (vols.get("/workspace/warehouse") or {}).get("read_only") is True, vols.get("/workspace/warehouse"))
-md = vols.get("/workspace/warehouse/.metadata") or {}
-check("...only .metadata is writable (sessions, audit)", md and not md.get("read_only") and str(md.get("source", "")).rstrip("/").endswith("warehouse/.metadata"), md)
-check("the compute-node keys are read-only", (vols.get("/workspace/compute-secrets") or {}).get("read_only") is True, vols.get("/workspace/compute-secrets"))
-bad = [v for v in vols.values() if any(w in str(v.get("source", "")) for w in ("docker.sock", "notebooks", "dbt_project", "model-runner"))]
+below = [t for t in vols if t and t.startswith("/workspace/warehouse/")]
+check("...with nothing writable below it (.metadata too: jobs, dashboards, masks)", not below, below)
+env = {}
+env = svc.get("environment") or {}
+env = env if isinstance(env, dict) else dict(x.split("=", 1) for x in env)
+acc = vols.get(env.get("DKW_ACCOUNTS_DIR") or "/nonexistent") or {}
+check("the accounts (auth.db) are the `accounts` subfolder of dkw-secrets, read-only", acc.get("source") == "dkw-secrets" and acc.get("read_only") is True
+      and ((acc.get("volume") or {}).get("subpath") == "accounts"), acc)
+check("no other mount of the studio's secrets volume (jwt_secret and the other keys)", [v for v in vols.values() if v.get("source") == "dkw-secrets"] == [acc]
+      and not env.get("DKW_SECRETS_DIR"), [v for v in vols.values() if v.get("source") == "dkw-secrets"])
+check("no compute-node keys (compute_token runs SQL on a compute node)", not [v for v in vols.values() if v.get("source") == "dkw-compute-secrets"])
+pst = vols.get(env.get("DKW_PORTAL_STATE_DIR") or "/nonexistent") or {}
+check("its own store dkw-portal-state is mounted writable", pst.get("source") == "dkw-portal-state" and not pst.get("read_only"), pst)
+check("governance_salt comes from that store's shared/ folder", (env.get("DKW_COMPUTE_SECRETS_DIR") or "").rstrip("/") == (env.get("DKW_PORTAL_STATE_DIR") or "-").rstrip("/") + "/shared", env)
+check("the studio's databases are opened read-only (DKW_STUDIO_DATA_READONLY)", str(env.get("DKW_STUDIO_DATA_READONLY")).lower() == "true", env)
+for name in ("datakilnworks-studio", "datakilnworks-init"):
+    other = cfg["services"].get(name) or {}
+    oenv = other.get("environment") or {}
+    oenv = oenv if isinstance(oenv, dict) else dict(x.split("=", 1) for x in oenv)
+    ovols = {v.get("target"): v for v in other.get("volumes") or []}
+    sec = (oenv.get("DKW_SECRETS_DIR") or "").rstrip("/")
+    check(f"{name}: auth.db in the accounts subfolder of its secrets dir", sec and (oenv.get("DKW_ACCOUNTS_DIR") or "").rstrip("/") == sec + "/accounts"
+          and (ovols.get(sec) or {}).get("source") == "dkw-secrets", (oenv.get("DKW_ACCOUNTS_DIR"), sec))
+    check(f"{name}: the portal store mounted writable", (ovols.get(oenv.get("DKW_PORTAL_STATE_DIR") or "/nonexistent") or {}).get("source") == "dkw-portal-state")
+bad = [v for v in vols.values() if any(w in str(v.get("source", "")) for w in ("docker.sock", "notebooks", "dbt_project", "model-runner", "sandbox", "controller"))]
 check("no Docker socket, notebooks, dbt project or model runner", not bad, bad)
 check("not on the sandbox network", "sandbox-net" not in (svc.get("networks") or {}), svc.get("networks"))
 
