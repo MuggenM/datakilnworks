@@ -75,6 +75,7 @@ try:
         # runner the menu was opened before they arrived and read "No LLM is set up" (CI run 47995343946).
         page.wait_for_function("() => Alpine.$data(document.body).copilotProviders.some(p => p.id === 'local')", timeout=30000)
         page.locator("[data-testid=copilot-model-menu]").click()
+        page.locator("[data-testid=copilot-model-menu] + div").wait_for(state="visible", timeout=10000)
         models = page.locator("[data-testid=copilot-model]")
         names = page.locator("[data-testid=copilot-model-name]").all_inner_texts()
         # (on a developer machine a real Ollama / LM Studio may be listed after them)
@@ -93,6 +94,8 @@ try:
         print("plain user")
         page, errs = session("uma", "userpass1234")
         page.locator("[data-testid=copilot-model-menu]").click()
+        # Alpine shows the menu on its next update: reading the page text at once missed it on a slow runner (CI run 48007808405).
+        page.locator("[data-testid=copilot-model-menu] + div").wait_for(state="visible", timeout=10000)
         names = page.locator("[data-testid=copilot-model-name]").all_inner_texts()
         check("the plain user is not offered the ai_query server", "small-model" not in names and "big-model" not in names, names)
         if not names:
