@@ -2766,8 +2766,8 @@ async def delete_sql_warehouse_endpoint(wh_id: str, current_user: Dict[str, Any]
 # ==================== RAY COMPUTE ENGINE & DISTRIBUTED SCALING ====================
 
 @app.get("/api/compute/ray/status")
-async def get_ray_cluster_status():
-    """Returns Ray cluster health, physical/virtual resources, and active actor pools."""
+async def get_ray_cluster_status(current_user: Dict[str, Any] = Depends(require_role(["admin", "power_user"]))):
+    """Returns Ray cluster health, physical/virtual resources, and active actor pools (who may start and stop Ray)."""
     return ray_manager.get_status()
 
 @app.post("/api/compute/ray/start")
