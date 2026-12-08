@@ -71,6 +71,9 @@ try:
 
         print("admin")
         page, errs = session("admin", "adminpassword123")
+        # The providers come from a background load after sign-in (it probes for local LLM servers first): on a slow
+        # runner the menu was opened before they arrived and read "No LLM is set up" (CI run 47995343946).
+        page.wait_for_function("() => Alpine.$data(document.body).copilotProviders.some(p => p.id === 'local')", timeout=30000)
         page.locator("[data-testid=copilot-model-menu]").click()
         models = page.locator("[data-testid=copilot-model]")
         names = page.locator("[data-testid=copilot-model-name]").all_inner_texts()
