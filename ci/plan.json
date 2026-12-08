@@ -293,6 +293,10 @@
    "extras": ""
   },
   {
+   "name": "dashboard_email",
+   "extras": ""
+  },
+  {
    "name": "kernel_isolation",
    "extras": ""
   },

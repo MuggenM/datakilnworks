@@ -10,6 +10,8 @@ import json
 import smtplib
 import ssl
 import time
+from email.utils import formataddr
+from html import escape as _esc
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from email.mime.base import MIMEBase
@@ -29,7 +31,7 @@ DEFAULT_EMAIL_CONFIG = {
     "use_tls": True,
     "sender_email": "",
     "sender_password": "",
-    "sender_name": "Databricks Local Studio",
+    "sender_name": "Data Kiln Works",
     "enabled": False
 }
 
@@ -258,6 +260,14 @@ def test_email_connection() -> Dict[str, Any]:
         return {"success": False, "error": str(e) or type(e).__name__}
 
 
+_OLD_SENDER_NAMES = ("", "Databricks Local Studio")      # the old default counts as unset
+
+
+def sender_name(cfg: Dict[str, Any]) -> str:
+    name = (cfg.get("sender_name") or "").strip()
+    return "Data Kiln Works" if name in _OLD_SENDER_NAMES else name
+
+
 def send_email(
     recipients: List[str],
     subject: str,
@@ -283,7 +293,7 @@ def send_email(
     try:
         # Create message
         msg = MIMEMultipart('alternative')
-        msg['From'] = f"{EMAIL_CONFIG.get('sender_name', 'Databricks Local Studio')} <{EMAIL_CONFIG['sender_email']}>"
+        msg['From'] = formataddr((sender_name(EMAIL_CONFIG), EMAIL_CONFIG['sender_email']))
         msg['To'] = ', '.join(recipients)
         msg['Subject'] = subject
         msg['Date'] = datetime.now().strftime("%a, %d %b %Y %H:%M:%S %z")
@@ -305,7 +315,7 @@ def send_email(
                         part.set_payload(f.read())
                         encoders.encode_base64(part)
                         filename = os.path.basename(filepath)
-                        part.add_header('Content-Disposition', f'attachment; filename= {filename}')
+                        part.add_header('Content-Disposition', 'attachment', filename=filename)
                         msg.attach(part)
 
         # Send email
@@ -358,9 +368,20 @@ def send_dashboard_report(
     export_dir: Optional[str] = None,
     custom_message: Optional[str] = None,
     cc: Optional[List[str]] = None,
-    bcc: Optional[List[str]] = None
+    bcc: Optional[List[str]] = None,
+    attachments: Optional[List[str]] = None
 ) -> Dict[str, Any]:
-    """Send a dashboard report email."""
+    """Send a dashboard report email. Files: `attachments`, else every file in `export_dir`. The name and the message are escaped in
+    the HTML (they are users' text); the mail mentions attachments only when there are some."""
+    files = list(attachments or [])
+    if include_attachments and not files and export_dir and os.path.exists(export_dir):
+        files = [os.path.join(export_dir, f) for f in sorted(os.listdir(export_dir)) if os.path.isfile(os.path.join(export_dir, f))]
+    if not include_attachments:
+        files = []
+    generated = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    name_html = _esc(dashboard_name or "Dashboard")
+    message_html = _esc(custom_message).replace("\n", "<br>") if custom_message else ""
+    fmt = _esc((attachment_format or "").upper())
 
     subject = f"Dashboard Report: {dashboard_name}"
 
@@ -441,28 +462,17 @@ def send_dashboard_report(
                 <h1>📊 Dashboard Report</h1>
             </div>
             <div class="content">
-                <h2 style="margin-top: 0; color: #1e293b;">{dashboard_name}</h2>
-                <p class="timestamp">Generated: {datetime.now().strftime("%B %d, %Y at %I:%M %p")}</p>
+                <h2 style="margin-top: 0; color: #1e293b;">{name_html}</h2>
+                <p class="timestamp">Generated: {generated}</p>
 
-                {f'<div class="message">{custom_message}</div>' if custom_message else ''}
-
-                <p>Your dashboard report has been generated and is ready for review.</p>
+                {f'<div class="message">{message_html}</div>' if message_html else ''}
 
                 {f'''<div class="info-box">
-                    <strong>📎 Attachments Included:</strong><br>
-                    Dashboard data exported in {attachment_format.upper()} format
-                </div>''' if include_attachments else ''}
-
-                <p style="margin-top: 25px;">
-                    <strong>What's Next?</strong><br>
-                    • Review the attached data files<br>
-                    • Share insights with your team<br>
-                    • Schedule regular reports for automated delivery
-                </p>
+                    <strong>📎 Data files:</strong> {len(files)} widget(s) in {fmt} format
+                </div>''' if files else ''}
             </div>
             <div class="footer">
-                Powered by <strong>Databricks Local Studio</strong><br>
-                Automated Dashboard Reporting System
+                Sent from <strong>Data Kiln Works</strong>
             </div>
         </div>
     </body>
@@ -472,33 +482,22 @@ def send_dashboard_report(
     body_text = f"""
 Dashboard Report: {dashboard_name}
 
-Generated: {datetime.now().strftime("%B %d, %Y at %I:%M %p")}
+Generated: {generated}
 
 {custom_message if custom_message else ''}
 
-Your dashboard report has been generated and is ready for review.
-
-{'Attachments: Dashboard data exported in ' + attachment_format.upper() + ' format' if include_attachments else ''}
+{f'Data files: {len(files)} widget(s) in {(attachment_format or "").upper()} format' if files else ''}
 
 ---
-Powered by Databricks Local Studio
-Automated Dashboard Reporting System
+Sent from Data Kiln Works
     """
-
-    attachments = []
-    if include_attachments and export_dir and os.path.exists(export_dir):
-        # Collect all files from export directory
-        for filename in os.listdir(export_dir):
-            filepath = os.path.join(export_dir, filename)
-            if os.path.isfile(filepath):
-                attachments.append(filepath)
 
     return send_email(
         recipients=recipients,
         subject=subject,
         body_html=body_html,
         body_text=body_text,
-        attachments=attachments if attachments else None,
+        attachments=files or None,
         cc=cc,
         bcc=bcc
     )

@@ -121,16 +121,16 @@ def make_table_id(catalog: str, schema_name: str, table_name: str) -> str:
     return f"table:{c}.{s}.{t}"
 
 
-def table_ref(name: str, default_catalog: str = "warehouse") -> Tuple[str, str, str, str]:
+def table_ref(name: str, default_catalog: str = "warehouse", default_schema: str = "dbo") -> Tuple[str, str, str, str]:
     """(node id, catalog, schema, table) of a name in SQL. A catalog that is written out is kept: the node's catalog decides who sees it."""
     parts = name.split(".")
-    table, schema = parts[-1], parts[-2] if len(parts) > 1 else "dbo"
+    table, schema = parts[-1], parts[-2] if len(parts) > 1 else default_schema
     catalog = parts[-3].lower() if len(parts) > 2 else default_catalog
     return make_table_id(catalog, schema, table), catalog, schema, table
 
 
-def _upsert_table(name: str, default_catalog: str = "warehouse") -> str:
-    node_id, catalog, schema, table = table_ref(name, default_catalog)
+def _upsert_table(name: str, default_catalog: str = "warehouse", default_schema: str = "dbo") -> str:
+    node_id, catalog, schema, table = table_ref(name, default_catalog, default_schema)
     upsert_node(node_id, table, "TABLE", catalog=catalog, schema_name=schema)
     return node_id
 
@@ -326,11 +326,49 @@ def record_query_lineage(sql_text: str, client: str = "SQL_EDITOR", job_id: Opti
     if not sql_text or not sql_text.strip():
         return
 
-    target, sources, files = parse_sql_lineage(sql_text)
+    for stmt_sql, cat, schema in _statements_in_scope(sql_text, catalog or "warehouse"):
+        _record_statement(stmt_sql, sql_text, cat, schema, job_id, user)
+
+
+def _statements_in_scope(sql_text: str, catalog: str) -> List[Tuple[str, str, str]]:
+    """[(statement, catalog, schema)]: each statement of the text with the catalog and schema the USE before it chose (names without
+    them resolve there). One statement without USE, or text that does not parse, is returned whole with the chosen catalog."""
+    try:
+        stmts = [s for s in sqlglot.parse(sql_text, read="duckdb") if s is not None]
+    except Exception:
+        return [(sql_text, catalog, "dbo")]
+    if len(stmts) <= 1 and not any(isinstance(s, exp.Use) for s in stmts):
+        return [(sql_text, catalog, "dbo")]
+    try:
+        from web.permissions import get_all_catalog_ids
+        known = {c.lower() for c in get_all_catalog_ids()} | {"warehouse"}
+    except Exception:
+        known = {"warehouse"}
+    out, schema = [], "dbo"
+    for stmt in stmts:
+        if not isinstance(stmt, exp.Use):
+            out.append((stmt.sql(dialect="duckdb"), catalog, schema))
+            continue
+        target = stmt.this
+        if not isinstance(target, exp.Table):
+            continue
+        parts = [p.name.lower() for p in (target.args.get("catalog"), target.args.get("db"), target.this) if p is not None and p.name]
+        kind = (getattr(stmt.args.get("kind"), "name", "") or "").lower()
+        if len(parts) >= 2:                                         # USE catalog.schema
+            catalog, schema = parts[-2], parts[-1]
+        elif len(parts) == 1 and kind != "schema" and (kind in ("database", "catalog") or parts[0] in known):
+            catalog, schema = parts[0], "dbo"                       # USE catalog: the studio keeps its tables in dbo
+        elif len(parts) == 1:
+            schema = parts[0]                                       # USE schema: in the current catalog
+    return out
+
+
+def _record_statement(stmt_sql: str, sql_text: str, catalog: str, schema: str, job_id: Optional[str], user: Optional[str]) -> None:
+    target, sources, files = parse_sql_lineage(stmt_sql)
 
     # If this query creates/modifies a table
     if target:
-        target_id = _upsert_table(target, catalog or "warehouse")
+        target_id = _upsert_table(target, catalog, schema)
 
         # Connect source files -> target
         for f in files:
@@ -340,7 +378,7 @@ def record_query_lineage(sql_text: str, client: str = "SQL_EDITOR", job_id: Opti
 
         # Connect source tables -> target
         for s in sources:
-            src_id = _upsert_table(s, catalog or "warehouse")
+            src_id = _upsert_table(s, catalog, schema)
             upsert_edge(src_id, target_id, edge_type="TRANSFORMS_TO", query_text=sql_text, job_id=job_id, recorded_by=user)
 
 

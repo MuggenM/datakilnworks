@@ -188,5 +188,26 @@ with mock.patch("web.warehouses.scan_all_catalogs_and_tables", side_effect=Runti
     lineage.scan_and_sync_all_assets()
 check("a scan that fails loses no link", sees("KEEPSQL") == {"alice", "admin", "paula"}, sees("KEEPSQL"))
 
+print("names after USE land in the catalog / schema USE chose")
+with mock.patch("web.permissions.get_all_catalog_ids", return_value={"warehouse", "sales"}):
+    def ids(sql, catalog=None):
+        lineage.record_query_lineage(sql, user="admin", catalog=catalog)
+        with lineage.get_db_connection() as c:
+            return {(e["source_id"], e["target_id"]) for e in c.execute("SELECT source_id, target_id FROM lineage_edges WHERE query_text = ?", (sql,)).fetchall()}
+    q = "USE sales; INSERT INTO use_out SELECT * FROM use_src"
+    check("USE <catalog>: both names in that catalog", ids(q) == {("table:sales.dbo.use_src", "table:sales.dbo.use_out")}, ids(q))
+    q = "USE sales.hr; CREATE TABLE use_out2 AS SELECT * FROM dbo.use_src"
+    check("USE <catalog>.<schema>: a one-part name in that schema, a two-part one in that catalog",
+          ids(q) == {("table:sales.dbo.use_src", "table:sales.hr.use_out2")}, ids(q))
+    q = "USE hr; INSERT INTO use_out3 SELECT * FROM use_src"
+    check("USE <schema>: the chosen catalog, that schema", ids(q, catalog="sales") == {("table:sales.hr.use_src", "table:sales.hr.use_out3")}, ids(q, catalog="sales"))
+    q = "INSERT INTO a_out SELECT * FROM a_src; USE sales; INSERT INTO b_out SELECT * FROM b_src"
+    check("each statement with the USE before it", ids(q) == {("table:warehouse.dbo.a_src", "table:warehouse.dbo.a_out"),
+                                                             ("table:sales.dbo.b_src", "table:sales.dbo.b_out")}, ids(q))
+    q = "USE sales; INSERT INTO warehouse.dbo.c_out SELECT * FROM c_src"
+    check("a written-out catalog wins over USE", ids(q) == {("table:sales.dbo.c_src", "table:warehouse.dbo.c_out")}, ids(q))
+    q = "INSERT INTO d_out SELECT * FROM d_src"
+    check("without USE nothing changes", ids(q, catalog="sales") == {("table:sales.dbo.d_src", "table:sales.dbo.d_out")}, ids(q, catalog="sales"))
+
 print("\n" + ("ALL TESTS PASSED" if not FAIL else f"FAILED ({len(FAIL)}): {FAIL}"), flush=True)
 os._exit(1 if FAIL else 0)

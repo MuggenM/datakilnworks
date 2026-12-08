@@ -290,5 +290,9 @@ check("completing names: a user's own catalogs only", "private" not in ALICE.pos
 check("naming the catalog does not change that", "private.dbo" not in ALICE.post("/api/sql/qualify", json={**q, "catalog": "private"}).text)
 groups.grant("table", "private.dbo.hiddentable", "user:" + alice_user["id"], "SELECT", "admin")
 check("a granted table is completed", "private.dbo.hiddentable" in ALICE.post("/api/sql/qualify", json=q).text)
+print("Ray status: like starting and stopping Ray, for admins and power users")
+for who, c, ok in (("admin", ADMIN, True), ("power user", PAULA, True), ("user", ALICE, False)):
+    r = c.get("/api/compute/ray/status")
+    check(f"{who} {'reads' if ok else 'does not read'} the Ray status", (r.status_code == 200) == ok and (ok or r.status_code == 403), (r.status_code, r.text[:120]))
 print(f"\n{'ALL PASS' if not FAIL else 'FAILED: ' + str(len(FAIL))}")
 os._exit(1 if FAIL else 0)

@@ -26865,9 +26865,14 @@
               body: JSON.stringify(payload)
             });
 
-            const data = await res.json();
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+              const d = data.detail;
+              alert('Failed to send email: ' + (Array.isArray(d) ? d.map(x => (x.msg || '').replace(/^Value error, /, '')).join('; ') : (d || res.status)));
+              return;
+            }
             if (data.success) {
-              alert('✅ Email sent successfully!');
+              alert('Email sent' + (this.emailDashboardForm.include_attachments ? ' with ' + (data.attachments || 0) + ' data file(s).' : '.'));
               this.showEmailDashboardModal = false;
               // Reset form
               this.emailDashboardForm = {
