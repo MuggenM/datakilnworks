@@ -12316,7 +12316,7 @@
         </div>
         <template x-for="t in (s3ev.data ? s3ev.data.tokens : [])" :key="t.id">
           <div class="flex items-center justify-between px-2 py-1.5 rounded border border-slate-200 dark:border-dbx-border" data-testid="s3events-token-row">
-            <div><span class="font-semibold" x-text="t.name"></span> <span class="font-mono text-slate-500" x-text="t.prefix + '…'"></span> <span class="text-slate-500" x-text="t.revoked_at ? 'revoked' : (t.last_used_at ? 'last used ' + new Date(t.last_used_at * 1000).toLocaleString() : 'never used')"></span></div>
+            <div><span class="font-semibold" x-text="t.name"></span> <span class="font-mono text-slate-500" x-text="t.prefix + '…'"></span> <span class="text-slate-500" x-text="t.revoked_at ? 'revoked' : (t.last_used_at ? 'last used ' + isoTime(t.last_used_at) : 'never used')"></span></div>
             <button x-show="!t.revoked_at" @click="revokeS3EventsToken(t)" class="text-rose-500 hover:underline">Revoke</button>
           </div>
         </template>
@@ -12332,7 +12332,7 @@
         <template x-for="p in (s3ev.data ? s3ev.data.pipelines : [])" :key="p.id">
           <div class="flex items-center justify-between px-2 py-1.5 rounded border border-slate-200 dark:border-dbx-border" data-testid="s3events-pipeline-row">
             <div><span class="font-semibold" x-text="p.name"></span> <span class="font-mono text-slate-500" x-text="p.source_volume_path"></span></div>
-            <div class="text-slate-500"><span x-text="p.events + ' wake(s)'"></span> · last event <span x-text="p.last_event_at ? new Date(p.last_event_at * 1000).toLocaleTimeString() : 'never'"></span> · last run <span x-text="p.last_run_at ? new Date(p.last_run_at * 1000).toLocaleTimeString() : 'never'"></span></div>
+            <div class="text-slate-500"><span x-text="p.events + ' wake(s)'"></span> · last event <span x-text="p.last_event_at ? isoTime(p.last_event_at) : 'never'"></span> · last run <span x-text="p.last_run_at ? isoTime(p.last_run_at) : 'never'"></span></div>
           </div>
         </template>
         <div x-show="s3ev.data && !s3ev.data.pipelines.length" class="text-slate-500">No pipeline uses S3 events yet.</div>
@@ -12340,7 +12340,7 @@
       <div class="space-y-1" x-show="s3ev.data && s3ev.data.recent.length">
         <div class="text-slate-400 uppercase text-[10px] font-semibold">Recent notifications (since the last restart)</div>
         <template x-for="(r, i) in (s3ev.data ? s3ev.data.recent.slice(0, 10) : [])" :key="i">
-          <div class="text-slate-500" data-testid="s3events-recent-row"><span x-text="new Date(r.at * 1000).toLocaleTimeString()"></span> · <span x-text="r.events + ' event(s) from ' + r.token"></span> · <span x-text="r.woke.length ? ('woke ' + r.woke.length + ' pipeline(s)') : 'no pipeline matched'"></span></div>
+          <div class="text-slate-500" data-testid="s3events-recent-row"><span x-text="isoTime(r.at)"></span> · <span x-text="r.events + ' event(s) from ' + r.token"></span> · <span x-text="r.woke.length ? ('woke ' + r.woke.length + ' pipeline(s)') : 'no pipeline matched'"></span></div>
         </template>
       </div>
     </div>
@@ -14221,7 +14221,7 @@
                 <tr class="hover:bg-slate-50 dark:hover:bg-dbx-hover/30">
                   <td class="py-1.5 px-3 font-bold text-white" x-text="pt.step"></td>
                   <td class="py-1.5 px-3 text-emerald-400 font-bold" x-text="pt.value"></td>
-                  <td class="py-1.5 px-3 text-right text-slate-400 text-[10px]" x-text="new Date(pt.timestamp).toLocaleTimeString()"></td>
+                  <td class="py-1.5 px-3 text-right text-slate-400 text-[10px]" x-text="isoWhen(pt.timestamp)"></td>
                 </tr>
               </template>
             </tbody>
@@ -14787,7 +14787,7 @@
                 <td class="py-2.5 px-3 font-mono text-slate-500 dark:text-slate-400">
                   <span x-text="(h.tps_a || 0) + ' tok/s'"></span>
                 </td>
-                <td class="py-2.5 px-3 text-slate-400 text-[10px] whitespace-nowrap" x-text="formatDate(h.created_at)"></td>
+                <td class="py-2.5 px-3 text-slate-400 text-[10px] whitespace-nowrap" x-text="isoWhen(h.created_at)"></td>
                 <td class="py-2.5 px-3 text-right">
                   <button @click="restorePlaygroundRun(h)" type="button" class="px-2.5 py-1 bg-white hover:bg-slate-50 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded text-[11px] font-semibold shadow-xs transition">
                     Restore
@@ -16046,7 +16046,7 @@
                 <tr class="border-t border-slate-200 dark:border-dbx-border/50" data-testid="net-policy-row">
                   <td class="py-1.5 pr-2"><span class="px-1.5 py-0.5 rounded text-[10px] bg-slate-100 dark:bg-slate-900 border border-slate-300 dark:border-dbx-border mr-1" x-text="p.principal_type === 'role' ? 'role' : 'user'"></span><span class="font-mono" x-text="p.label"></span></td>
                   <td class="py-1.5 pr-2 font-mono text-[11px]" x-text="p.rules.map(r => r.cidr).join(', ')"></td>
-                  <td class="py-1.5 pr-2 text-slate-500" x-text="p.updated_by ? (p.updated_by + ' · ' + new Date(p.updated_at * 1000).toLocaleDateString()) : ''"></td>
+                  <td class="py-1.5 pr-2 text-slate-500" x-text="p.updated_by ? (p.updated_by + ' · ' + isoDay(p.updated_at)) : ''"></td>
                   <td class="py-1.5 text-right"><button @click="netPolDelete(p)" class="text-slate-400 hover:text-red-500" data-testid="net-policy-delete"><i class="ph ph-trash"></i></button></td>
                 </tr>
               </template>
@@ -16135,7 +16135,7 @@
               <input type="text" x-model="fidoMds.url" data-testid="fido-mds-url" :placeholder="fidoMds.effective_url" class="w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-2 py-1.5 font-mono text-[11px] text-slate-900 dark:text-white"></div>
             <div class="text-[11px] text-slate-500 flex flex-col justify-end space-y-0.5" data-testid="fido-mds-status">
               <span>Cached models: <span class="font-mono" x-text="fidoMds.entry_count || 0"></span></span>
-              <span x-show="fidoMds.last_refresh_at">Last refresh: <span class="font-mono" x-text="fidoMds.last_refresh_at ? new Date(fidoMds.last_refresh_at * 1000).toLocaleString() : ''"></span></span>
+              <span x-show="fidoMds.last_refresh_at">Last refresh: <span class="font-mono" x-text="fidoMds.last_refresh_at ? isoTime(fidoMds.last_refresh_at) : ''"></span></span>
               <span x-show="fidoMds.last_error" class="text-rose-500" data-testid="fido-mds-last-error" x-text="'Last error: ' + fidoMds.last_error"></span>
             </div>
           </div>
@@ -18252,7 +18252,7 @@
                   <span x-show="c.mds_revoked" class="ml-1 px-1.5 py-0.5 rounded text-[10px] bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300 font-bold" data-testid="passkey-mds-revoked" title="The FIDO Alliance has revoked this authenticator model (a disclosed security issue). Replace it.">revoked model</span>
                   <span x-show="!c.mds_revoked && c.mds_status" class="ml-1 text-[10px] text-slate-400" data-testid="passkey-mds-status" :title="'FIDO Alliance certification status'" x-text="c.mds_status"></span></div>
                   <div class="space-x-2"><button type="button" @click="pkRename(c)" class="text-slate-500 hover:text-indigo-500">Rename</button><button type="button" @click="pk.removeId = c.id; pk.removePassword = ''; pk.error = ''" data-testid="passkey-remove" class="text-slate-500 hover:text-rose-500">Remove</button></div></div>
-                <div class="text-[10px] text-slate-500" x-text="'Added ' + new Date(c.created_at * 1000).toLocaleDateString() + (c.last_used_at ? ' · last used ' + new Date(c.last_used_at * 1000).toLocaleDateString() : ' · never used')"></div>
+                <div class="text-[10px] text-slate-500" x-text="'Added ' + isoDay(c.created_at) + (c.last_used_at ? ' · last used ' + isoDay(c.last_used_at) : ' · never used')"></div>
                 <form x-show="pk.removeId === c.id" @submit.prevent="pkRemove(c)" class="flex items-center space-x-2 pt-1">
                   <input type="password" x-show="!currentUser?.passwordless" x-model="pk.removePassword" autocomplete="current-password" placeholder="Password to confirm" data-testid="passkey-remove-password" class="flex-1 px-2 py-1.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded-lg text-slate-900 dark:text-white">
                   <button type="submit" :disabled="pk.busy || (!currentUser?.passwordless && !pk.removePassword)" data-testid="passkey-remove-confirm" class="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white font-semibold rounded-lg">Remove</button>
@@ -18875,6 +18875,13 @@
     return false;
   }
 
+  // A Date as local ISO date and time (2026-11-30 18:18:43); '' for an invalid date. The studio never shows a locale's format.
+  function dkwIsoLocal(d) {
+    if (!(d instanceof Date) || isNaN(d.getTime())) return '';
+    const p = (n) => String(n).padStart(2, '0');
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+  }
+
   function calculateNextCronRuns(cronExpr, count = 5) {
     if (!cronExpr || !cronExpr.trim()) return [];
     const parts = cronExpr.trim().split(/\s+/);
@@ -18904,8 +18911,7 @@
       cur = new Date(cur.getTime() + 60000);
     }
     return runs.map(d => {
-      return d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }) +
-        ', ' + d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true });
+      return dkwIsoLocal(d).slice(0, 16);
     });
   }
 
@@ -21229,8 +21235,16 @@
         // Epoch seconds as a local ISO date and time (2026-11-30 18:18:43); the studio shows times this way, never in a locale's format.
         isoTime(t) {
           if (t === null || t === undefined || t === '') return '';
-          const d = new Date(Number(t) * 1000), p = (n) => String(n).padStart(2, '0');
-          return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+          return dkwIsoLocal(new Date(Number(t) * 1000));
+        },
+        // Epoch seconds as a local ISO date (2026-11-30).
+        isoDay(t) { return this.isoTime(t).slice(0, 10); },
+        // An ISO text (with zone; a bare one counts as UTC) or epoch milliseconds, as local ISO date and time.
+        isoWhen(v) {
+          if (v === null || v === undefined || v === '') return '';
+          if (typeof v === 'number') return dkwIsoLocal(new Date(v));
+          const s = String(v), iso = /[zZ]|[+-]\d\d:?\d\d$/.test(s) ? s : s.replace(' ', 'T') + 'Z';
+          return dkwIsoLocal(new Date(iso)) || s;
         },
         fmtEpoch(t) { return this.isoTime(t); },
 
@@ -28482,7 +28496,7 @@
             status: 'RUNNING',
             output: `Starting dbt ${action}...\nExecuting against local DuckDB Delta Lakehouse...\n`,
             duration_seconds: 0,
-            created_at: new Date().toLocaleTimeString()
+            created_at: dkwIsoLocal(new Date())
           };
 
           try {
@@ -31440,7 +31454,7 @@
             if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
             if (diffSec < 172800) return 'Yesterday';
             if (diffSec < 604800) return `${Math.floor(diffSec / 86400)}d ago`;
-            return dt.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+            return dkwIsoLocal(dt).slice(0, 10);
           } catch (e) {
             return String(dateStr);
           }
