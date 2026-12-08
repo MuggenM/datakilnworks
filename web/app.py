@@ -5953,42 +5953,23 @@ async def send_email_report(
     )
     return result
 
+from web.dashboard_email import DashboardEmailRequest
+
+
 @app.post("/api/dashboards/{dashboard_id}/email")
 async def email_dashboard_report(
     dashboard_id: str,
-    recipients: List[str],
-    include_attachments: bool = True,
-    attachment_format: str = "csv",
-    custom_message: Optional[str] = None,
-    cc: Optional[List[str]] = None,
+    payload: DashboardEmailRequest,
     current_user: dict = Depends(require_role(["admin", "power_user"]))
 ):
-    """Email a dashboard report."""
-    from web.email_reports import send_dashboard_report
+    """Email a dashboard: the Email dialog's JSON. Attachments are the sender's own governed widget results (web/dashboard_email.py);
+    building them and the SMTP call run in a worker thread."""
+    from web import dashboard_email
     _dashboard_level(dashboard_id, current_user, "viewer")
-    from web.dashboards import load_dashboards_store
-
-    # Get dashboard name
-    dashboards = load_dashboards_store()
-    dashboard = None
-    for d in dashboards:
-        if d["id"] == dashboard_id:
-            dashboard = d
-            break
-
+    dashboard = next((d for d in load_dashboards_store() if d["id"] == dashboard_id), None)
     if not dashboard:
         raise HTTPException(status_code=404, detail="Dashboard not found")
-
-    result = send_dashboard_report(
-        dashboard_id=dashboard_id,
-        dashboard_name=dashboard.get("name", "Dashboard"),
-        recipients=recipients,
-        include_attachments=include_attachments,
-        attachment_format=attachment_format,
-        custom_message=custom_message,
-        cc=cc
-    )
-    return result
+    return await asyncio.to_thread(dashboard_email.send, dashboard, current_user, payload)
 
 @app.get("/api/email/history")
 async def get_email_history(limit: int = 50, current_user: dict = Depends(require_role(["admin", "power_user"]))):
