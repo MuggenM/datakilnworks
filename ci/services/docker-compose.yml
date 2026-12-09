@@ -13,7 +13,7 @@ x-no-search: &no-search
 services:
   # ---------------------------------------------------------------- profile ldap
   lldap:
-    image: lldap/lldap:v0.6.3-alpine           # latest stable release on 2026-11-28
+    image: lldap/lldap:v0.6.4-alpine           # latest stable release on 2026-11-28
     profiles: [ldap]
     <<: *no-search
     environment:
@@ -30,7 +30,7 @@ services:
       retries: 60
 
   lldap-seed:                                   # users, groups, memberships and passwords through lldap's own bootstrap script
-    image: lldap/lldap:v0.6.3-alpine
+    image: lldap/lldap:v0.6.4-alpine
     profiles: [ldap]
     <<: *no-search
     depends_on:
@@ -167,7 +167,7 @@ services:
       retries: 60
 
   s3-seed:                                      # layout, key `test` (may create buckets), through Garage's admin API
-    image: python:3.11-slim
+    image: python:3.13-slim
     profiles: [s3]
     <<: *no-search
     depends_on:
@@ -208,7 +208,7 @@ services:
   # KC_HOSTNAME: the service name, or http://localhost:<port> when up.sh publishes it for a browser on the host
   # (CI_SERVICES_PUBLISH=keycloak:8180:8080 sets DKWCI_PUBLISHED_KEYCLOAK).
   keycloak:
-    image: quay.io/keycloak/keycloak:26.8.2-3
+    image: quay.io/keycloak/keycloak:26.8.2-4
     profiles: [idp]
     <<: *no-search
     command: [start-dev, --import-realm]
@@ -226,7 +226,7 @@ services:
       retries: 80
 
   idp-seed:
-    image: python:3.11-slim
+    image: python:3.13-slim
     profiles: [idp]
     <<: *no-search
     depends_on:
@@ -278,7 +278,7 @@ services:
       retries: 60
 
   onelake-proxy:                                # plain TCP 443 -> fabric:9443 for the real OneLake host names
-    image: alpine/socat:latest@sha256:5ffbd6ae916cbad86a58fabe0d6d5a6fd5c2b47ddf031e82996baac9300e732f
+    image: alpine/socat:latest@sha256:0e7fa20211dba39c1759e602901c4b0121a17ab626cdce7f2c001ad73a5f6771
     profiles: [fabric]
     <<: *no-search
     depends_on:
@@ -306,7 +306,7 @@ services:
 
   # ---------------------------------------------------------------- profile mail
   mailpit:                                      # an SMTP sink with an HTTP API to read what arrived
-    image: axllent/mailpit:v1.34.0
+    image: axllent/mailpit:v1.34.1
     profiles: [mail]
     <<: *no-search
     environment:
@@ -319,7 +319,7 @@ services:
       retries: 60
 
   mail-seed:
-    image: axllent/mailpit:v1.34.0
+    image: axllent/mailpit:v1.34.1
     profiles: [mail]
     <<: *no-search
     user: root
