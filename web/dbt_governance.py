@@ -45,9 +45,9 @@ def enabled() -> bool:
     return os.getenv("DBT_CLOSED_BY_DEFAULT", "true").strip().lower() not in ("0", "false", "no", "off")
 
 
-def _env() -> Dict[str, str]:
-    from web.dbt_config import dbt_env
-    return dbt_env()
+def _target_dir() -> str:
+    from web import dbt_service
+    return dbt_service._target_dir()
 
 
 def _project_dir() -> str:
@@ -102,9 +102,10 @@ def _delta_table(schema: str, alias: str):
 
 def list_models() -> List[Dict[str, Any]]:
     """Every model dbt knows (`dbt ls`): name, alias, schema, materialization, upstream node ids, compiled-file location."""
-    r = subprocess.run(["dbt", "ls", "--resource-type", "model", "--output", "json", "--output-keys",
+    from web import dbt_launch
+    r = dbt_launch.run(["ls", "--resource-type", "model", "--output", "json", "--output-keys",
                         "name alias schema database config depends_on original_file_path package_name", "--profiles-dir", "."],
-                       cwd=_project_dir(), capture_output=True, text=True, timeout=90, env=_env())
+                       cwd=_project_dir(), capture_output=True, text=True, timeout=90)
     models = []
     for line in (r.stdout or "").splitlines():
         line = line.strip()
@@ -171,7 +172,7 @@ def access_state(schema: str, table: str) -> Dict[str, Any]:
 # ---------------------------------------------------------------- rule 3: derived data inherits its sources' tags
 
 def _compiled_sql(model: Dict[str, Any]) -> Optional[str]:
-    hits = glob.glob(os.path.join(_project_dir(), "target", "compiled", model["package"] or "*", model["file"] or "_"))
+    hits = glob.glob(os.path.join(_target_dir(), "compiled", model["package"] or "*", model["file"] or "_"))
     return open(hits[0], encoding="utf-8").read() if hits else None
 
 

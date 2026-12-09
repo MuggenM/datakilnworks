@@ -85,8 +85,9 @@ def mount_env() -> Dict[str, str]:
 
 
 def dbt_env(extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
-    """The environment every dbt subprocess gets: the studio's, plus the S3 mounts."""
-    return {**os.environ, **mount_env(), **(extra or {})}
+    """The environment of a dbt subprocess: see web/dbt_launch.environment (allow-listed when dbt is isolated)."""
+    from web import dbt_launch
+    return dbt_launch.environment(extra)
 
 
 # ---------------------------------------------------------------- read / validate / save
@@ -200,9 +201,14 @@ def _dbt_parse(name: str, content: str) -> Optional[str]:
                 shutil.copy(s, tmp)
         with open(os.path.join(tmp, name), "w", encoding="utf-8") as f:
             f.write(content)
+        from web import dbt_launch
+        dbt_launch.give(tmp)                       # the scratch copy belongs to the dbt account, which runs the parse
         try:
-            r = subprocess.run(["dbt", "parse", "--profiles-dir", ".", "--project-dir", ".", "--no-partial-parse"], cwd=tmp,
-                               capture_output=True, text=True, timeout=120, env=dbt_env({"DBT_TARGET_PATH": os.path.join(tmp, "target")}))
+            r = dbt_launch.run(["parse", "--profiles-dir", ".", "--project-dir", ".", "--no-partial-parse"], cwd=tmp,
+                               capture_output=True, text=True, timeout=120,
+                               extra_env={"DBT_TARGET_PATH": os.path.join(tmp, "target"), "DBT_LOG_PATH": os.path.join(tmp, "logs")})
+        except dbt_launch.DbtIsolationUnavailable as exc:
+            return str(exc)
         except subprocess.TimeoutExpired:
             return "dbt parse timed out."
         if r.returncode == 0:                      # (inside the scratch dir: the manifest lives there)

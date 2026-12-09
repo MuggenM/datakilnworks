@@ -159,8 +159,8 @@ def test_sql_editor(client):
                          "UPDATE masked table": "UPDATE warehouse.hr.employees SET dept='x' WHERE ssn='123-45-6789'"}.items():
         r = sql(client, query, BOB)
         check(f"blocked for a masked user: {label}", r.get("success") is False and r.get("governance_blocked") is True, r)
-    check("the same statements are not gateway-blocked for an admin (secrets read)",
-          not sql(client, f"SELECT length(content) FROM read_text('{TMP_WAREHOUSE}/.metadata/jwt_secret')", ADMIN).get("governance_blocked"))
+    check("an admin cannot read platform secrets either (admin file fence)",
+          sql(client, f"SELECT length(content) FROM read_text('{TMP_WAREHOUSE}/.metadata/jwt_secret')", ADMIN).get("governance_blocked") is True)
     r = sql(client, "SELECT count(*) AS n FROM warehouse.hr.employees WHERE ssn = '123-45-6789'", BOB)
     check("no filter oracle through the API", r["rows"][0]["n"] == 0, r)
     r = client.post("/api/sql/execute", json={"query": q}, cookies={auth.COOKIE_NAME: "garbage"})

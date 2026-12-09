@@ -15,7 +15,9 @@ import tempfile
 TMP = tempfile.mkdtemp(prefix="dbt_cfg_")
 WH, PROJ = os.path.join(TMP, "warehouse"), os.path.join(TMP, "dbt_project")
 os.makedirs(os.path.join(WH, "dbo"))
-os.environ.update({"WAREHOUSE_DIR": WH, "DBT_PROJECT_DIR": PROJ, "INIT_ADMIN_USERNAME": "admin",
+os.chmod(TMP, 0o755)                      # dbt runs as its own account (web/dbt_launch.py): it must reach the project and the warehouse
+os.umask(0o002)
+os.environ.update({"WAREHOUSE_DIR": WH, "DBT_PROJECT_DIR": PROJ, "INIT_ADMIN_USERNAME": "admin", "NOTEBOOK_KERNEL_HOME_ROOT": os.path.join(TMP, "homes"),
                    "INIT_ADMIN_PASSWORD_HASH": "pbkdf2_sha256$100000$d08ef6c2826b1edc9dc90b321eea092d$e5fe10db63818165f3fef39c3d8bfb37a2ad54a29c96b4de42ca5605f964d73d"})
 for var in ("GOVERNANCE_REQUIRE_AUTH", "JWT_SECRET_KEY", "DBT_CLOSED_BY_DEFAULT"):
     os.environ.pop(var, None)
@@ -36,7 +38,9 @@ from deltalake import DeltaTable, write_deltalake
 from fastapi.testclient import TestClient
 
 from web import app as app_module
-from web import auth, dbt_config, dbt_governance, mounts
+from web import auth, dbt_config, dbt_governance, kernel_isolation, mounts
+kernel_isolation.harden_permissions(WH)   # the data group owns the warehouse, setgid folders: what the dbt account writes stays shared
+kernel_isolation.sync_duckdb_extensions()
 from web.governance import policies, store, tags
 
 app_module.RAY_INSTALLED = False
@@ -185,7 +189,10 @@ def main():
             open(os.path.join(empty, "profiles.yml"), "a").write("# mine\n")
             check("seeding again changes nothing (an existing project is never overwritten)", dbt_service.ensure_project()["seeded"] == [] and read(os.path.join(empty, "profiles.yml")) == before + "# mine\n")
             import subprocess as _sp
-            rr = _sp.run(["dbt", "parse", "--profiles-dir", ".", "--project-dir", "."], cwd=empty, capture_output=True, text=True, env=dbt_config.dbt_env())
+            from web import dbt_launch
+            dbt_launch.give(empty)            # a scratch project of the studio's, handed to the dbt account like a validation copy
+            rr = dbt_launch.run(["parse", "--profiles-dir", ".", "--project-dir", "."], cwd=empty, capture_output=True, text=True,
+                                extra_env={"DBT_TARGET_PATH": os.path.join(empty, "target"), "DBT_LOG_PATH": os.path.join(empty, "logs")})
             check("the seeded project is a valid dbt project", rr.returncode == 0, rr.stdout[-300:] + rr.stderr[-300:])
         finally:
             dbt_service.DBT_PROJECT_DIR = real_dir

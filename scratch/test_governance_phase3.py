@@ -294,7 +294,8 @@ def test_paths(delta_dir):
           and run(f"SELECT * FROM read_text('{TMP_WAREHOUSE}/exports_link/jwt_secret')")[1].blocked)
     rows, res = run(f"SELECT * FROM read_csv('{TMP_WAREHOUSE}/volumes/warehouse/raw/inbox/f.csv')")
     check("volume files stay readable", rows_ok(rows) and rows == [(1, 2)], (rows, res.blocked))
-    check("admin may still read anything", run(f"SELECT * FROM read_text('{meta}')", ADMIN)[1].blocked is None)
+    check("an admin cannot read .metadata either (admin file fence)", run(f"SELECT * FROM read_text('{meta}')", ADMIN)[1].blocked)
+    check("...but an admin reads volume files", run(f"SELECT * FROM read_csv('{TMP_WAREHOUSE}/volumes/warehouse/raw/inbox/f.csv')", ADMIN)[1].blocked is None)
 
 
 def test_gating():
@@ -367,7 +368,7 @@ def test_without_policies():
         check("query() is refused for a plain user (it would hide a file read)", run("SELECT * FROM query('SELECT 1')")[1].blocked)
         check("mask macros cannot be redefined even before any policy exists", run("CREATE OR REPLACE MACRO memory.main.gov_mask_email(v) AS v")[1].blocked)
         check("ordinary macros are fine", run("CREATE OR REPLACE MACRO my_double(x) AS x * 2")[1].blocked is None)
-        check("admin is unaffected", run(f"SELECT * FROM read_text('{meta}')", ADMIN)[1].blocked is None)
+        check("an admin is fenced too", run(f"SELECT * FROM read_text('{meta}')", ADMIN)[1].blocked)
         check("plain users can still read volumes", run(f"SELECT * FROM read_csv('{TMP_WAREHOUSE}/volumes/warehouse/raw/inbox/f.csv')")[0] == [(1, 2)])
     finally:
         for p in saved:

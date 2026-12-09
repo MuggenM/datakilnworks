@@ -89,8 +89,10 @@ def main():
         check("the catalog scan lists the source tables and the dbt output tables", bool(scan) and "dbo.silver_employees" in scan[0] and "dbt.fct_department_payroll" in scan[0], scan)
 
         print("\n3. The studio's dbt service")
-        env = {"DBT_PROJECT_DIR": proj, "WAREHOUSE_DIR": wh}
-        probe = ("import sys,json;sys.path.insert(0,%r)\nfrom web import dbt_service as d\n"
+        env = {"DBT_PROJECT_DIR": proj, "WAREHOUSE_DIR": wh, "NOTEBOOK_KERNEL_HOME_ROOT": os.path.join(tmp, "homes")}
+        os.chmod(tmp, 0o755)                  # the studio runs dbt as its own account (web/dbt_launch.py), which must reach these folders
+        probe = ("import sys,json,os;sys.path.insert(0,%r)\nos.umask(2)\nfrom web import kernel_isolation as k\n"
+                 "k.harden_permissions();k.sync_duckdb_extensions()\nfrom web import dbt_service as d\n"
                  "s=d.get_dbt_status();p=d.preview_dbt_model_data('fct_department_payroll',5);v=d.preview_dbt_model_data('stg_employees',5)\n"
                  "r=d.run_dbt_cli('run');print(json.dumps({'s':s,'p':[p['row_count'],p['error']],'v':[v['row_count'],v['error']],'r':[r['status'],r['summary']]},default=str))" % REPO)
         r = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, env={**os.environ, **env})

@@ -79,6 +79,8 @@ def uid_for(owner: str) -> int:
         if owner in data:
             return int(data[owner])
         uid = max([int(v) for v in data.values()] + [KERNEL_UID_BASE - 1]) + 1
+        if uid == int(os.getenv("DBT_UID", "29999")):        # dbt's own account (web/dbt_launch.py)
+            uid += 1
         data[owner] = uid
         os.makedirs(META_DIR, exist_ok=True)
         tmp = f"{UID_MAP}.{uuid.uuid4().hex}"

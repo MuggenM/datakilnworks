@@ -54,8 +54,7 @@ reason it does not need to. `file.py::*` covers every function in a file.
 | compute_worker.py::get_worker_conn | setup | Worker connection setup |
 | compute_worker.py::warmup | executor | Reads operator-listed tables once after a cold start (count(*), result discarded, never returned); no user data leaves the worker |
 | copilot.py::get_autocomplete_metadata | metadata | `SHOW ALL TABLES`: names and types only |
-| dbt_service.py::preview_cte_step | guarded-at-endpoint | The endpoint refuses principals subject to masking |
-| dbt_service.py::preview_dbt_model_data | guarded-at-endpoint | The endpoint refuses principals subject to masking |
+| dbt_preview.py::main | guarded-at-endpoint | Evaluates a dbt preview as the dbt account (web/dbt_launch.py: no keys, no studio environment) on dbt's own DuckDB file, read-only; the preview endpoints are admin / power user only and refuse principals subject to masking |
 | dbt_service.py::preview_dbt_source | guarded-at-endpoint | The endpoint refuses principals subject to masking |
 | mounts.py::attach_mount_to_duckdb | admin-operation | ATTACH / secrets for storage mounts (admin only) |
 | mounts.py::execute_postgres_ddl | admin-operation | Admin DDL on a mounted Postgres |
