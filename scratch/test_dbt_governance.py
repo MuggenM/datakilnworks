@@ -18,7 +18,9 @@ import tempfile
 TMP = tempfile.mkdtemp(prefix="dbt_gov_")
 WH, PROJ = os.path.join(TMP, "warehouse"), os.path.join(TMP, "dbt_project")
 os.makedirs(os.path.join(WH, "dbo"))
-os.environ.update({"WAREHOUSE_DIR": WH, "DBT_PROJECT_DIR": PROJ, "INIT_ADMIN_USERNAME": "admin",
+os.chmod(TMP, 0o755)                      # dbt runs as its own account (web/dbt_launch.py): it must reach the project and the warehouse
+os.umask(0o002)
+os.environ.update({"WAREHOUSE_DIR": WH, "DBT_PROJECT_DIR": PROJ, "INIT_ADMIN_USERNAME": "admin", "NOTEBOOK_KERNEL_HOME_ROOT": os.path.join(TMP, "homes"),
                    "INIT_ADMIN_PASSWORD_HASH": "pbkdf2_sha256$100000$d08ef6c2826b1edc9dc90b321eea092d$e5fe10db63818165f3fef39c3d8bfb37a2ad54a29c96b4de42ca5605f964d73d"})
 for var in ("GOVERNANCE_REQUIRE_AUTH", "JWT_SECRET_KEY", "DBT_CLOSED_BY_DEFAULT"):
     os.environ.pop(var, None)
@@ -31,7 +33,9 @@ from deltalake import DeltaTable, write_deltalake
 from fastapi.testclient import TestClient
 
 from web import app as app_module
-from web import auth, dbt_governance
+from web import auth, dbt_governance, kernel_isolation
+kernel_isolation.harden_permissions(WH)   # the data group owns the warehouse, setgid folders: what the dbt account writes stays shared
+kernel_isolation.sync_duckdb_extensions()
 from web.governance import policies, row_filters, store, tags
 
 app_module.RAY_INSTALLED = False          # the SQL editor would otherwise start an embedded Ray cluster in this process

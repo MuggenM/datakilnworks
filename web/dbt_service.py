@@ -138,7 +138,7 @@ def get_dbt_status(user: Optional[str] = None, is_admin: bool = True) -> Dict[st
     }
 
 def list_dbt_models() -> Dict[str, Any]:
-    manifest_path = os.path.join(DBT_PROJECT_DIR, "target", "manifest.json")
+    manifest_path = os.path.join(_target_dir(), "manifest.json")
     if os.path.exists(manifest_path):
         try:
             with open(manifest_path, "r", encoding="utf-8") as f:
@@ -257,7 +257,7 @@ def get_dbt_model_detail(model_name: str) -> Optional[Dict[str, Any]]:
 
     # Check compiled SQL
     compiled_sql = None
-    compiled_path = os.path.join(DBT_PROJECT_DIR, "target", "compiled", "localspark_lakehouse", file_path) if file_path else None
+    compiled_path = os.path.join(_target_dir(), "compiled", "localspark_lakehouse", file_path) if file_path else None
     if compiled_path and os.path.exists(compiled_path):
         try:
             with open(compiled_path, "r", encoding="utf-8") as f:
@@ -268,14 +268,9 @@ def get_dbt_model_detail(model_name: str) -> Optional[Dict[str, Any]]:
     # If compiled_sql not found on disk, compile via quick subprocess to avoid in-process singleton file locks
     if not compiled_sql:
         try:
-            subprocess.run(
-                ["dbt", "compile", "--select", model_name, "--profiles-dir", "."],
-                cwd=DBT_PROJECT_DIR,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                timeout=30,
-                env=__import__("web.dbt_config", fromlist=["dbt_env"]).dbt_env()
-            )
+            from web import dbt_launch
+            dbt_launch.run(["compile", "--select", model_name, "--profiles-dir", "."], cwd=DBT_PROJECT_DIR, timeout=30,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             if compiled_path and os.path.exists(compiled_path):
                 with open(compiled_path, "r", encoding="utf-8") as f:
                     compiled_sql = f.read()
@@ -326,7 +321,7 @@ def run_dbt_cli(action: str = "run", select: Optional[str] = None, full_refresh:
     run_id = f"run_{uuid.uuid4().hex[:8]}"
     start_time = datetime.datetime.now()
     
-    cmd = ["dbt", action, "--profiles-dir", "."]
+    cmd = [action, "--profiles-dir", "."]
     if select and select.strip():
         cmd.extend(["--select", select.strip()])
     if full_refresh:
@@ -341,19 +336,11 @@ def run_dbt_cli(action: str = "run", select: Optional[str] = None, full_refresh:
         from web import dbt_governance
         governance["before"] = dbt_governance.before_run(actor=user or "dbt")
 
-    logger.info(f"Executing dbt command in {DBT_PROJECT_DIR}: {' '.join(cmd)}")
+    logger.info(f"Executing dbt command in {DBT_PROJECT_DIR}: dbt {' '.join(cmd)}")
     
     try:
-        from web.dbt_config import dbt_env
-        proc = subprocess.run(
-            cmd,
-            cwd=DBT_PROJECT_DIR,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            timeout=180,
-            env=dbt_env()                       # S3 mounts as DKW_MOUNT_<ID>_* variables, for profiles that land models in a mount
-        )
+        from web import dbt_launch               # as the dbt account, with the S3 mounts the profile names (web/dbt_launch.py)
+        proc = dbt_launch.run(cmd, cwd=DBT_PROJECT_DIR, timeout=180, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         output = proc.stdout
         exit_code = proc.returncode
         status = "SUCCESS" if exit_code == 0 else "FAILED"
@@ -422,38 +409,40 @@ def _configure_preview_storage(con) -> None:
         logger.warning(f"Could not configure S3 access for the dbt preview: {exc}")
 
 
+def _target_dir() -> str:
+    from web import dbt_launch
+    new = dbt_launch.target_dir()
+    old = os.path.join(DBT_PROJECT_DIR, "target")
+    # before the first isolated run the manifest is still the one an older version wrote into the project
+    return new if os.path.exists(os.path.join(new, "manifest.json")) or not os.path.exists(os.path.join(old, "manifest.json")) else old
+
+
+def _preview_setup() -> List[str]:
+    """The statements _configure_preview_storage would run (an S3 mount's secret), for the preview process."""
+    class _Recorder:
+        def __init__(self):
+            self.sql: List[str] = []
+        def execute(self, q, *a, **k):
+            self.sql.append(q)
+            return self
+    rec = _Recorder()
+    _configure_preview_storage(rec)
+    return rec.sql
+
+
 def preview_dbt_model_data(model_name: str, limit: int = 50) -> Dict[str, Any]:
-    """Queries the materialized table/view in dbt_analytics.duckdb."""
-    import duckdb
+    """Queries the materialized table/view in dbt_analytics.duckdb, as the dbt account (a view is model code: web/dbt_launch.py)."""
+    from web import dbt_launch
     if not os.path.exists(DBT_DB_PATH):
         return {"columns": [], "rows": [], "row_count": 0, "error": "Database dbt_analytics.duckdb does not exist yet. Run 'dbt run' first."}
-    
-    con = None
-    try:
-        con = duckdb.connect(DBT_DB_PATH, read_only=True)
-        _configure_preview_storage(con)
-        rel = f'"{_profile_schema()}"."{model_name}"'          # qualified: an old run may have left a same-named table in `main`
-        df = con.execute(f"SELECT * FROM {rel} LIMIT {limit}").df()
-        columns = list(df.columns)
-        import numpy as np
-        df_clean = df.replace({np.nan: None})
-        rows = df_clean.to_dict(orient="records")
-        total_count = con.execute(f"SELECT COUNT(*) FROM {rel}").fetchone()[0]
-        return {
-            "columns": columns,
-            "rows": rows,
-            "preview_limit": limit,
-            "row_count": total_count,
-            "error": None
-        }
-    except Exception as e:
-        return {"columns": [], "rows": [], "row_count": 0, "error": str(e)}
-    finally:
-        if con:
-            try:
-                con.close()
-            except Exception:
-                pass
+    if not re.fullmatch(r"[A-Za-z0-9_]+", model_name or ""):
+        return {"columns": [], "rows": [], "row_count": 0, "error": "Invalid model name."}
+    rel = f'"{_profile_schema()}"."{model_name}"'          # qualified: an old run may have left a same-named table in `main`
+    out = dbt_launch.preview(DBT_DB_PATH, f"SELECT * FROM {rel} LIMIT {int(limit)}", limit=int(limit),
+                             count_sql=f"SELECT COUNT(*) FROM {rel}", setup=_preview_setup())
+    if not out.get("error"):
+        out["preview_limit"] = limit
+    return out
 
 def preview_cte_step(model_name: str, cte_name: str, limit: int = 50) -> Dict[str, Any]:
     """Uses duckrun or compiled query splicing to preview intermediate CTE dataset."""
@@ -463,10 +452,11 @@ def preview_cte_step(model_name: str, cte_name: str, limit: int = 50) -> Dict[st
         return {"columns": [], "rows": [], "row_count": 0, "error": "Model compiled SQL not found."}
 
     compiled = detail["compiled_sql"]
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", cte_name or ""):
+        return {"columns": [], "rows": [], "row_count": 0, "error": "Invalid CTE name."}
     
     con = None
     try:
-        import re
         parts = re.split(r'\nselect\s+', compiled, flags=re.IGNORECASE)
         if len(parts) >= 2:
             cte_prefix = "\nselect ".join(parts[:-1])
@@ -474,19 +464,11 @@ def preview_cte_step(model_name: str, cte_name: str, limit: int = 50) -> Dict[st
         else:
             test_sql = f"WITH cte AS ({compiled}) SELECT * FROM {cte_name} LIMIT {limit}"
 
-        con = duckdb.connect(DBT_DB_PATH, read_only=True)
-        con.execute("INSTALL delta; LOAD delta;")
-        _configure_preview_storage(con)
-        df = con.execute(test_sql).df()
-        import numpy as np
-        df_clean = df.replace({np.nan: None})
-        return {
-            "cte_name": cte_name,
-            "columns": list(df.columns),
-            "rows": df_clean.to_dict(orient="records"),
-            "row_count": len(df),
-            "error": None
-        }
+        from web import dbt_launch                 # compiled model SQL: evaluated as the dbt account, never by the studio
+        out = dbt_launch.preview(DBT_DB_PATH, test_sql, limit=int(limit), setup=["LOAD delta"] + _preview_setup())
+        if out.get("error"):
+            return out
+        return {"cte_name": cte_name, **out}
     except Exception as e:
         logger.debug(f"CTE preview error: {e}")
         return {"columns": [], "rows": [], "row_count": 0, "error": str(e)}

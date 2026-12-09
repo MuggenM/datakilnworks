@@ -125,6 +125,12 @@ def _secret_dirs() -> List[str]:
     return [os.path.realpath(d) for d in (os.getenv("DKW_SECRETS_DIR", ""), os.getenv("DKW_COMPUTE_SECRETS_DIR", "")) if d.strip()]
 
 
+def admin_files_fenced() -> bool:
+    """Admins' SQL may reach only the warehouse's own files (and GOVERNANCE_ALLOWED_PATHS), never the keys, `.metadata`, other
+    processes or the studio's code. `GOVERNANCE_ADMIN_FILES=open` is the break-glass switch (the old behaviour)."""
+    return os.getenv("GOVERNANCE_ADMIN_FILES", "").strip().lower() != "open"
+
+
 def _extra_allowed_paths() -> List[str]:
     raw = os.getenv("GOVERNANCE_ALLOWED_PATHS", "")
     return [os.path.realpath(p) for p in raw.split(os.pathsep) if p.strip()]
@@ -306,6 +312,7 @@ class _Ctx:
         self.subject = subject          # at least one masking policy applies -> allowlists + masking
         self.row_subject = row_subject  # at least one row filter policy applies -> allowlists + row filtering
         self.sandbox = sandbox          # non-admin: file sandbox applies
+        self.fence = False              # an admin: only the warehouse's own files (admin_files_fenced)
         cur = con.execute("SELECT current_database(), current_schema()").fetchone()
         self.session_catalog = tags.norm(cur[0])
         self.home_catalog = self._warehouse_catalog() or self.session_catalog
@@ -685,6 +692,8 @@ def _rewrite_function_ref(tbl: exp.Table, ctx: _Ctx, depth: int, stack) -> Set[T
     fn_name = _function_name(tbl) if literal_name is None else "read_parquet" if literal_name.lower().endswith(".parquet") else "read_csv"
     governed = ctx.subject or ctx.row_subject
     if literal_name is None and not isinstance(tbl.this, exp.Identifier) and fn_name not in FILE_SCAN_FUNCS:
+        if ctx.fence and not ctx.trusted:
+            _fence_table_function(tbl.this, fn_name, ctx)
         if governed and not ctx.trusted and fn_name not in ALLOWED_TABLE_FUNCS:
             raise _Block(f"The table function '{fn_name}' is not available while governance policies apply to you.")
         if ctx.sandbox and not ctx.trusted and fn_name not in SANDBOX_TABLE_FUNCS:
@@ -698,12 +707,15 @@ def _rewrite_function_ref(tbl: exp.Table, ctx: _Ctx, depth: int, stack) -> Set[T
         arg = _first_arg(tbl.this)
         paths = _literal_paths(arg) if arg is not None else None
     if paths is None:
-        if (ctx.sandbox or governed) and not ctx.trusted:
-            raise _Block(f"'{fn_name}' needs a literal file path; computed paths are not allowed for your role.")
+        if (ctx.sandbox or governed or ctx.fence) and not ctx.trusted:
+            raise _Block(f"'{fn_name}' needs a literal file path; computed paths are not allowed for your role."
+                         if not ctx.fence else f"Admins cannot use '{fn_name}' with a computed file path: write the path out.")
         return set()
 
     idents: Set[Tuple[str, str, str]] = set()
     for path in paths:
+        if ctx.fence and not ctx.trusted:
+            _fence_path(path, ctx)
         info = resolve_path(path, ctx.home_catalog)
         if info.kind == "metadata" and (ctx.sandbox or governed):
             raise _Block("Access to platform metadata files is not allowed.")
@@ -827,6 +839,91 @@ def _gate_sandbox(stmt: exp.Expression, ctx: _Ctx) -> None:
                 _check_scan_access(info.identity, ctx)
 
 
+_FENCE_READ_KINDS = ("table", "volume", "exports", "warehouse-other")
+_FENCE_WRITE_KINDS = ("volume", "exports")
+# DuckDB settings that move where files, extensions and secrets come from, or lift DuckDB's own limits
+_FENCE_SETTINGS = re.compile(r"\b(home_directory|extension_directory|extension_directories|secret_directory|temp_directory|"
+                             r"allowed_directories|allowed_paths|enable_external_access|allow_unsigned_extensions|"
+                             r"allow_community_extensions|lock_configuration|custom_extension_repository|"
+                             r"autoinstall_extension_repository)\b", re.IGNORECASE)
+_FENCE_EXTENSION = re.compile(r"""^\s*(?:FORCE\s+)?(?:INSTALL|LOAD)\s+(?:"[A-Za-z_][A-Za-z0-9_]*"|'[A-Za-z_][A-Za-z0-9_]*'|[A-Za-z_][A-Za-z0-9_]*)\s*;?\s*$""",
+                              re.IGNORECASE)
+_FENCE_NO_PATH_PREFIXES = ("duckdb_", "pragma_")
+
+
+def _fence_path(path: str, ctx: "_Ctx", write: bool = False) -> None:
+    """An admin may name the warehouse's own files and remote storage; any other local path (keys, `.metadata`, /proc, the studio's
+    code, a link out of the warehouse) is refused."""
+    if _is_remote(path):
+        return
+    info = resolve_path(path, ctx.home_catalog)
+    if info.kind not in (_FENCE_WRITE_KINDS if write else _FENCE_READ_KINDS):
+        where = "outside volumes and exports" if write else "outside the warehouse"
+        raise _Block(f"Admins cannot {'write' if write else 'read'} files {where} in SQL: '{path}'.")
+
+
+def _looks_like_connection_string(text: str) -> bool:
+    return "=" in text and not text.lstrip().startswith(("/", ".", "~", "file:"))
+
+
+def _fence_table_function(fn: exp.Expression, fn_name: str, ctx: "_Ctx") -> None:
+    """Table functions that are no file scan (sqlite_scan, glob, parquet_schema, postgres_scan, ...): their first argument is a file
+    or a connection string; a file must pass the fence, a computed one is refused."""
+    if fn_name in SANDBOX_TABLE_FUNCS or fn_name.startswith(_FENCE_NO_PATH_PREFIXES):
+        return
+    arg = _first_arg(fn)
+    if arg is None:
+        return
+    paths = _literal_paths(arg)
+    if paths is None:
+        raise _Block(f"Admins cannot use '{fn_name}' with a computed argument: write the file or connection out.")
+    for p in paths:
+        if not _looks_like_connection_string(p):
+            _fence_path(p, ctx)
+
+
+def _gate_admin_fence(stmt: exp.Expression, ctx: "_Ctx") -> None:
+    """Statements of a fenced admin: files only inside the warehouse (see _fence_path), no extension from a path or another
+    repository, no setting that moves DuckDB's directories or limits, no persistent secret (written into the studio's home)."""
+    if not ctx.fence or ctx.trusted:
+        return
+    text = stmt.sql(dialect="duckdb")
+    head = text.lstrip().split(None, 1)[0].upper() if text.strip() else ""
+    for fn in stmt.find_all(exp.Func):
+        name = (fn.name if isinstance(fn, exp.Anonymous) else fn.sql_name()).lower()
+        if name == "getenv":
+            raise _Block("Admins cannot read the server's environment in SQL (getenv).")
+    if isinstance(stmt, (exp.Set, exp.Pragma)) or head in ("SET", "RESET", "PRAGMA"):
+        if _FENCE_SETTINGS.search(text):
+            raise _Block("Admins cannot change where DuckDB reads files, extensions or secrets, or lift its limits, in SQL.")
+        return
+    if isinstance(stmt, exp.Install) or head in ("INSTALL", "LOAD", "FORCE"):
+        if not _FENCE_EXTENSION.match(text):
+            raise _Block("Admins cannot install or load an extension from a path or another repository in SQL: name a DuckDB extension.")
+        return
+    if isinstance(stmt, exp.Command) and re.match(r"\s*CREATE\s+(OR\s+REPLACE\s+)?PERSISTENT\s+SECRET\b", text, re.IGNORECASE):
+        raise _Block("Admins cannot create a persistent secret in SQL (it would be written into the server's home folder); "
+                     "use CREATE SECRET for this session, or a storage mount.")
+    if isinstance(stmt, exp.Attach):
+        target = stmt.this.this if isinstance(stmt.this, exp.Alias) else stmt.this
+        if not (isinstance(target, exp.Literal) and target.is_string):
+            raise _Block("Admins cannot ATTACH a computed database: write it out.")
+        if target.this != ":memory:" and not _looks_like_connection_string(target.this):
+            _fence_path(target.this, ctx)
+        return
+    if isinstance(stmt, exp.Copy):
+        writes = _copy_writes(stmt)
+        for lit in stmt.args.get("files") or []:
+            if not (isinstance(lit, exp.Literal) and lit.is_string):
+                raise _Block("Admins cannot COPY to or from a computed file: write the path out.")
+            _fence_path(lit.this, ctx, write=writes)
+        return
+    if isinstance(stmt, exp.Command):
+        for lit in re.findall(r"'((?:[^']|'')*)'", text):
+            if not _looks_like_connection_string(lit) and (lit.startswith(("/", "./", "../", "~", "file:")) or _FILE_EXT.search(lit)):
+                _fence_path(lit.replace("''", "'"), ctx, write=head == "EXPORT")
+
+
 def _func_name(fn: exp.Expression) -> str:
     if isinstance(fn, exp.Anonymous):
         return fn.name.lower()
@@ -847,6 +944,7 @@ _UNVERIFIED_RISKY = re.compile(r"\b(query|query_table|glob|getenv|sniff_\w+|read
 def _gate_statement(stmt: exp.Expression, ctx: _Ctx) -> None:
     """Default-deny statement allowlist for principals subject to masking or row filtering."""
     _gate_sandbox(stmt, ctx)
+    _gate_admin_fence(stmt, ctx)
     if not (ctx.subject or ctx.row_subject) or ctx.trusted:
         return
     kind = (stmt.args.get("kind") or "").upper() if isinstance(stmt, (exp.Create, exp.Drop, exp.Alter)) else ""
@@ -948,7 +1046,9 @@ def _rewrite_statement(stmt: exp.Expression, ctx: _Ctx) -> exp.Expression:
         _apply_use(stmt, ctx)
         return stmt
     bad = _forbidden_function(stmt)
-    if bad and (ctx.subject or ctx.row_subject or ctx.sandbox) and not ctx.trusted:
+    if bad and (ctx.subject or ctx.row_subject or ctx.sandbox or ctx.fence) and not ctx.trusted:
+        if ctx.fence and not (ctx.subject or ctx.row_subject) and "string" in bad:
+            raise _Block("Admins cannot run SQL from a string in SQL (query, query_table): write the query out.")
         raise _Block(bad)
     _gate_statement(stmt, ctx)
 
@@ -1037,6 +1137,7 @@ def rewrite_for_principal(sql: str, principal: Principal, con, *, default_catalo
     if enforcement_mode() == "off" or principal.is_system:
         return result
     sandbox = principal.role != "admin"
+    fence = not sandbox and not trusted and admin_files_fenced()
     tagged_data = tags.has_any_tags()
     # With no tags anywhere nothing can be masked or filtered: skip every catalog lookup (governance functions stay
     # protected via sandbox rules regardless).
@@ -1044,10 +1145,10 @@ def rewrite_for_principal(sql: str, principal: Principal, con, *, default_catalo
     row_subject = tagged_data and _subject_to_row_policies(principal)
     audit_exempt = tagged_data and bool(policies.enabled_policies())
     row_audit_exempt = tagged_data and bool(row_filters.enabled_row_policies())
-    if not (sandbox or subject or row_subject or audit_exempt or row_audit_exempt):
+    if not (sandbox or fence or subject or row_subject or audit_exempt or row_audit_exempt):
         return result
 
-    if (sandbox or subject or row_subject) and ".metadata" in sql.lower() and not trusted:
+    if (sandbox or fence or subject or row_subject) and ".metadata" in sql.lower() and not trusted:
         result.blocked = "Access to platform metadata files is not allowed."
         return result
 
@@ -1060,9 +1161,10 @@ def rewrite_for_principal(sql: str, principal: Principal, con, *, default_catalo
     try:
         statements = _split_statements(body)
     except Exception as exc:
-        return _on_parse_failure(sql, body, principal, subject, row_subject, sandbox, result, exc)
+        return _on_parse_failure(sql, body, principal, subject, row_subject, sandbox or fence, result, exc)
 
     ctx = _Ctx(con, principal, subject, row_subject, sandbox, default_catalog, default_schema, trusted)
+    ctx.fence = fence
     try:
         rewritten = [_rewrite_statement(s, ctx) for s in statements]
     except _Block as blocked:
@@ -1073,7 +1175,7 @@ def rewrite_for_principal(sql: str, principal: Principal, con, *, default_catalo
         logger.exception("Governance rewrite failed")
         if subject or row_subject:
             result.blocked = f"The query could not be verified for governance ({type(exc).__name__}); it was not run."
-        elif sandbox and not trusted and _UNVERIFIED_RISKY.search(sql):
+        elif (sandbox or fence) and not trusted and _UNVERIFIED_RISKY.search(sql):
             result.blocked = _UNVERIFIED_MESSAGE
         return result
 
