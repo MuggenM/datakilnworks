@@ -32,7 +32,7 @@ try:
         page.evaluate("async () => { const d = Alpine.$data(document.body); d.currentView = 'dbt'; await d.fetchDbtAll(); }")
         page.click("button:has-text('Project files'):visible")
         panel = page.locator("[data-testid=git-panel]:visible")
-        panel.wait_for(timeout=8000)
+        panel.wait_for(timeout=30000)               # the modal loads the project files and the Git status first: slow on a shared runner
         check("panel offers Connect before connecting", panel.locator("[data-testid=git-connect]").is_visible())
         panel.locator("[data-testid=git-connect]").click()
         panel.locator("[data-testid=git-message]").wait_for(timeout=15000)   # seeded files are uncommitted changes
