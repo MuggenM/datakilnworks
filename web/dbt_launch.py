@@ -143,25 +143,26 @@ def give(path: str) -> None:
                 logger.debug(f"could not hand {p} to dbt: {exc}")
 
 
-def _admin_config_text() -> str:
+def _admin_config_text(config_dir: Optional[str] = None) -> str:
     text = ""
     for name in ("profiles.yml", "dbt_project.yml"):
         try:
-            with open(os.path.join(project_dir(), name), encoding="utf-8") as f:
+            with open(os.path.join(config_dir or project_dir(), name), encoding="utf-8") as f:
                 text += f.read() + "\n"
         except OSError:
             pass
     return text
 
 
-def environment(extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
-    """The allow-listed environment of a dbt process (isolated), or the old one (studio's environment + mounts)."""
+def environment(extra: Optional[Dict[str, str]] = None, config_dir: Optional[str] = None) -> Dict[str, str]:
+    """The allow-listed environment of a dbt process (isolated), or the old one (studio's environment + mounts). `config_dir`: the
+    project whose profiles.yml / dbt_project.yml say which variables pass (a validation copy holds the files being saved)."""
     from web.dbt_config import mount_env
     if not isolated():
         return {**os.environ, **mount_env(), **(extra or {})}
     h = home()
     env = {k: os.environ[k] for k in _ENV_PASS if k in os.environ}
-    config = _admin_config_text()
+    config = _admin_config_text(config_dir)
     mounts = mount_env()
     for k, v in mounts.items():                     # DKW_MOUNT_<ID>_*: only of a mount the profile or project names
         if any(p in config for p in _mount_prefixes(k)):
@@ -190,7 +191,8 @@ def _mount_prefixes(key: str) -> List[str]:
 def run(args: List[str], *, cwd: Optional[str] = None, timeout: float = 180, extra_env: Optional[Dict[str, str]] = None,
         **kwargs: Any) -> subprocess.CompletedProcess:
     """`dbt <args>` as the dbt account (or, with isolation off, as the studio). kwargs go to subprocess.run (stdout, text, ...)."""
-    return _spawn(["dbt", *args], cwd=cwd or project_dir(), timeout=timeout, env=environment(extra_env), **kwargs)
+    cwd = cwd or project_dir()
+    return _spawn(["dbt", *args], cwd=cwd, timeout=timeout, env=environment(extra_env, config_dir=cwd), **kwargs)
 
 
 def _spawn(argv: List[str], *, cwd: str, timeout: float, env: Dict[str, str], **kwargs: Any) -> subprocess.CompletedProcess:
