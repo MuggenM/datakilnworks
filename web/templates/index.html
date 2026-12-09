@@ -7430,7 +7430,7 @@
                         <div class="flex items-center space-x-2">
                           <template x-if="!isEditingModelSql">
                             <div class="flex items-center space-x-2">
-                              <button @click="startEditingModelSql()" class="text-xs text-teal-600 dark:text-teal-400 hover:text-teal-300 flex items-center space-x-1 transition font-semibold">
+                              <button data-testid="dbt-edit-sql" @click="startEditingModelSql()" class="text-xs text-teal-600 dark:text-teal-400 hover:text-teal-300 flex items-center space-x-1 transition font-semibold">
                                 <i class="ph ph-pencil-simple text-sm"></i>
                                 <span>Edit SQL</span>
                               </button>
@@ -7442,10 +7442,10 @@
                           </template>
                           <template x-if="isEditingModelSql">
                             <div class="flex items-center space-x-2">
-                              <button @click="isEditingModelSql = false" class="px-2.5 py-1 text-xs text-slate-400 hover:text-white bg-slate-800 rounded transition">
+                              <button data-testid="dbt-edit-cancel" @click="cancelModelSqlEdit()" class="px-2.5 py-1 text-xs text-slate-400 hover:text-white bg-slate-800 rounded transition">
                                 Cancel
                               </button>
-                              <button @click="saveModelSql(false)" :disabled="isSavingModelSql" class="px-3 py-1 text-xs font-semibold text-white bg-teal-600 hover:bg-teal-700 rounded transition flex items-center space-x-1 disabled:opacity-50">
+                              <button data-testid="dbt-edit-save" @click="saveModelSql(false)" :disabled="isSavingModelSql" class="px-3 py-1 text-xs font-semibold text-white bg-teal-600 hover:bg-teal-700 rounded transition flex items-center space-x-1 disabled:opacity-50">
                                 <i class="ph ph-spinner animate-spin" x-show="isSavingModelSql"></i>
                                 <span>Save & Compile</span>
                               </button>
@@ -7458,7 +7458,7 @@
                       </div>
                       
                       <!-- Read-only Color Coded View -->
-                      <pre x-show="!isEditingModelSql" class="flex-1 bg-slate-900 dark:bg-slate-950 border border-slate-200 dark:border-dbx-border rounded-lg p-3 font-mono text-xs overflow-auto select-text shadow-inner"><div class="table w-full border-collapse" x-html="highlightDbtSql(selectedDbtModelDetail?.raw_sql, true)"></div></pre>
+                      <pre data-testid="dbt-sql-view" x-show="!isEditingModelSql" class="flex-1 bg-slate-900 dark:bg-slate-950 border border-slate-200 dark:border-dbx-border rounded-lg p-3 font-mono text-xs overflow-auto select-text shadow-inner"><div class="table w-full border-collapse" x-html="highlightDbtSql(selectedDbtModelDetail?.raw_sql, true)"></div></pre>
 
                       <!-- Interactive Code Editor -->
                       <div x-show="isEditingModelSql" class="flex-1 flex flex-col min-h-0 border border-teal-500/40 rounded-lg overflow-hidden">
@@ -7466,7 +7466,8 @@
                           <span x-text="selectedDbtModelDetail?.path || 'model.sql'"></span>
                           <span class="text-teal-400">Editing Jinja SQL</span>
                         </div>
-                        <textarea x-model="modelSqlEditBuffer" class="flex-1 w-full bg-slate-950 text-slate-100 font-mono text-xs p-3 focus:outline-none resize-none leading-relaxed select-text" spellcheck="false"></textarea>
+                        <textarea data-testid="dbt-sql-editor" x-show="!modelSqlMonaco" x-model="modelSqlEditBuffer" @keydown.ctrl.s.prevent="saveModelSql(false)" @keydown.meta.s.prevent="saveModelSql(false)" class="flex-1 w-full bg-slate-950 text-slate-100 font-mono text-xs p-3 focus:outline-none resize-none leading-relaxed select-text" spellcheck="false"></textarea>
+                        <div data-testid="dbt-monaco" x-show="modelSqlMonaco" class="flex-1 min-h-0 w-full"></div>
                       </div>
                     </div>
 
@@ -19775,6 +19776,7 @@
         isCreatingModel: false,
         isEditingModelSql: false,
         modelSqlEditBuffer: '',
+        modelSqlMonaco: false,
         isSavingModelSql: false,
 
         // Saved Queries Library State
@@ -28450,9 +28452,9 @@
 
         async selectDbtModel(model) {
           if (!model) return;
+          if (!this.leaveModelSqlEdit()) return;
           this.selectedDbtModel = model;
           this.selectedDbtSource = null;
-          this.isEditingModelSql = false;
           this.selectedDbtModelDetail = null;
           this.selectedCte = null;
           this.ctePreviewData = null;
@@ -28761,9 +28763,9 @@
 
         selectDbtSource(src) {
           if (!src) return;
+          if (!this.leaveModelSqlEdit()) return;
           this.selectedDbtSource = src;
           this.selectedDbtModel = null;
-          this.isEditingModelSql = false;
           this.previewDbtSourceData(src.source_name || 'lakehouse', src.name);
         },
 
@@ -28966,14 +28968,70 @@
           }
         },
 
-        startEditingModelSql() {
+        // A model's Jinja SQL is edited in Monaco (as SQL, like the SQL editor) or, when it cannot load, the plain text area. The
+        // instance lives in window.__dkwDbtEditor, never in Alpine data; every way out of editing goes through endModelSqlEdit.
+        get modelSqlDirty() {
+          return this.isEditingModelSql && this.modelSqlEditBuffer !== (this.selectedDbtModelDetail?.raw_sql || '');
+        },
+
+        disposeDbtEditor() {
+          const ed = window.__dkwDbtEditor;
+          window.__dkwDbtEditor = null;
+          try { ed?.getModel()?.dispose(); ed?.dispose(); } catch (e) {}
+        },
+
+        endModelSqlEdit() {
+          this.disposeDbtEditor();
+          this.modelSqlMonaco = false;
+          this.isEditingModelSql = false;
+        },
+
+        // true = editing may end (nothing unsaved, or the user agreed to drop it)
+        leaveModelSqlEdit() {
+          if (this.modelSqlDirty && !confirm('Discard your unsaved changes to this model?')) return false;
+          this.endModelSqlEdit();
+          return true;
+        },
+
+        cancelModelSqlEdit() {
+          this.leaveModelSqlEdit();
+        },
+
+        async startEditingModelSql() {
           if (!this.selectedDbtModelDetail) return;
+          this.disposeDbtEditor();
+          const name = this.selectedDbtModelDetail.name;
           this.modelSqlEditBuffer = this.selectedDbtModelDetail.raw_sql || '';
+          this.modelSqlMonaco = false;
           this.isEditingModelSql = true;
+          const still = () => this.isEditingModelSql && this.selectedDbtModelDetail?.name === name && !window.__dkwDbtEditor;
+          let monaco;
+          try { monaco = await this.loadMonaco(); } catch (e) { return; }      // keep the plain text area
+          if (!still()) return;
+          this.modelSqlMonaco = true;                                         // show the box first: Monaco measures it
+          await this.$nextTick();
+          const box = document.querySelector('[data-testid=dbt-monaco]');
+          if (!box || !still()) return;
+          let ed;
+          try {
+            const model = monaco.editor.createModel(this.modelSqlEditBuffer, 'sql');
+            ed = monaco.editor.create(box, {
+              model, theme: this.isDarkMode ? 'vs-dark' : 'vs', fontSize: 13, minimap: { enabled: false },
+              scrollBeyondLastLine: false, automaticLayout: true, padding: { top: 10 }, tabSize: 4, insertSpaces: true,
+              detectIndentation: false, renderWhitespace: 'selection'
+            });
+          } catch (e) {
+            this.modelSqlMonaco = false;
+            return;
+          }
+          window.__dkwDbtEditor = ed;
+          ed.onDidChangeModelContent(() => { if (window.__dkwDbtEditor === ed) this.modelSqlEditBuffer = ed.getValue(); });
+          ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => this.saveModelSql(false));
+          ed.focus();
         },
 
         async saveModelSql(runAfter = false) {
-          if (!this.selectedDbtModel) return;
+          if (!this.selectedDbtModel || !this.isEditingModelSql || this.isSavingModelSql) return;
           this.isSavingModelSql = true;
           const modelName = this.selectedDbtModel.name;
           try {
@@ -28988,7 +29046,7 @@
             const data = await res.json();
             if (res.ok && data.success) {
               this.showToast('Model ' + modelName + ' updated and compiled successfully', 'success');
-              this.isEditingModelSql = false;
+              this.endModelSqlEdit();
               await this.fetchDbtModelDetail(modelName);
               await this.fetchDbtModels();
               if (runAfter) {
@@ -29014,6 +29072,7 @@
             const data = await res.json();
             if (res.ok && data.success) {
               this.showToast('Model "' + modelName + '" deleted and project recompiled', 'info');
+              this.endModelSqlEdit();
               this.selectedDbtModel = null;
               this.selectedDbtModelDetail = null;
               await this.fetchDbtModels();
