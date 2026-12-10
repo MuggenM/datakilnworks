@@ -520,6 +520,9 @@
    "name": "dbt_model_edit_ui"
   },
   {
+   "name": "notebook_editor_ui"
+  },
+  {
    "name": "result_markdown_ui"
   },
   {
