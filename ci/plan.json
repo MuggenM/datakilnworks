@@ -517,6 +517,9 @@
    "name": "workspace_edit_ui"
   },
   {
+   "name": "dbt_model_edit_ui"
+  },
+  {
    "name": "result_markdown_ui"
   },
   {
