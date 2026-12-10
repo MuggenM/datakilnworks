@@ -4576,7 +4576,12 @@
 
                             <!-- Editable Textarea (shown for code cells, or markdown cells in edit mode) -->
                             <div x-show="cell.type === 'code' || !cell.is_rendered" class="relative">
-                              <textarea :id="'cell-textarea-' + cell.index"
+                              <!-- Monaco per cell (instance on the box element and in window.__dkwCellEditors, never in Alpine data);
+                                   the text area below is the fallback when Monaco cannot load -->
+                              <div x-show="nbMonaco" data-testid="nb-cell-monaco" :data-cell="cell.index" class="w-full min-h-[60px]"
+                                   x-init="mountCellEditor($el, cell)"
+                                   x-effect="syncCellEditor($el, cell, cell.source, cell.type)"></div>
+                              <textarea x-show="!nbMonaco" :id="'cell-textarea-' + cell.index"
                                         x-model="cell.source" 
                                         @keydown.shift.enter.prevent="runNotebookCell(cell)"
                                         @keydown.ctrl.enter.prevent="runNotebookCell(cell)"
@@ -19127,6 +19132,7 @@
         sessionCheckRunning: false,
         studioUpdate: { available: false, latest: '', dismissed: '' },
         wsEdit: { active: false, text: '', saving: false, path: '', monaco: false },
+        nbMonaco: false,
         cellView: { open: false, column: '', text: '', html: '', tab: 'preview', name: '', saving: false, error: '', savedPath: '' },
         loginForm: { username: '', password: '', error: null, loading: false, mfaToken: null, mfaCode: '', mfaMethods: [] },
         passkeyLoginAvailable: false,
@@ -23986,6 +23992,7 @@
           if (this.wsEditDirty && item?.rel_path !== this.wsEdit.path && !confirm('Discard your unsaved changes to ' + this.wsEdit.path + '?')) return;
           if (item?.rel_path !== this.wsEdit.path) this.resetWsEdit();
           this.selectedWorkspaceItem = item;
+          this.$nextTick(() => this.sweepCellEditors());
           if (item.type === 'directory') {
             this.workspaceFileDetail = null;
           } else {
@@ -24040,6 +24047,8 @@
             if (!res.ok) throw new Error('Failed to fetch file details');
             const data = await res.json();
             if (epoch !== this.authEpoch) return;
+            // another file was selected while this one loaded: its answer must not replace that file's cells
+            if (this.selectedWorkspaceItem && this.selectedWorkspaceItem.rel_path !== relPath) return;
             this.workspaceFileDetail = data;
             if (this.workspaceFileDetail?.cells) {
               this.initNotebookCells(this.workspaceFileDetail.cells);
@@ -24341,9 +24350,84 @@
           return html;
         },
 
+        cellLanguage(cell) {
+          if (cell?.type === 'markdown') return 'markdown';
+          return /^\s*%%?sql\b/i.test(cell?.source || '') ? 'sql' : 'python';
+        },
+
+        sweepCellEditors() {
+          const all = window.__dkwCellEditors;
+          if (!all) return;
+          for (const ed of [...all]) {
+            const box = ed.getContainerDomNode();
+            if (box && box.isConnected) continue;
+            all.delete(ed);
+            if (box) box.__dkwEditor = null;
+            try { ed.getModel()?.dispose(); ed.dispose(); } catch (e) {}
+          }
+        },
+
+        async mountCellEditor(el, cell) {
+          el.__dkwCell = cell;
+          this.sweepCellEditors();
+          let monaco;
+          try { monaco = await this.loadMonaco(); } catch (e) { this.nbMonaco = false; return; }   // keep the plain text areas
+          if (!el.isConnected || el.__dkwEditor) return;
+          const cur = el.__dkwCell;
+          let ed;
+          try {
+            const model = monaco.editor.createModel(cur.source || '', this.cellLanguage(cur));
+            model.updateOptions({ tabSize: 4, insertSpaces: true });
+            ed = monaco.editor.create(el, {
+              model, theme: this.isDarkMode ? 'vs-dark' : 'vs', fontSize: 13, minimap: { enabled: false },
+              scrollBeyondLastLine: false, automaticLayout: true, padding: { top: 8, bottom: 8 }, tabSize: 4, insertSpaces: true,
+              detectIndentation: false, lineNumbersMinChars: 3, folding: false, glyphMargin: false, overviewRulerLanes: 0,
+              renderLineHighlight: 'none', fixedOverflowWidgets: true, wordWrap: cur.type === 'markdown' ? 'on' : 'off',
+              scrollbar: { vertical: 'hidden', alwaysConsumeMouseWheel: false, horizontalScrollbarSize: 8 }
+            });
+          } catch (e) {
+            this.nbMonaco = false;
+            return;
+          }
+          el.__dkwEditor = ed;
+          (window.__dkwCellEditors = window.__dkwCellEditors || new Set()).add(ed);
+          const fit = () => { el.style.height = Math.max(60, ed.getContentHeight()) + 'px'; ed.layout(); };
+          ed.onDidContentSizeChange(fit);
+          ed.onDidChangeModelContent(() => {
+            const c = el.__dkwCell;
+            const text = ed.getValue();
+            if (c && c.source !== text) c.source = text;
+            const lang = this.cellLanguage(c);
+            if (ed.getModel().getLanguageId() !== lang) monaco.editor.setModelLanguage(ed.getModel(), lang);
+          });
+          ed.onDidBlurEditorText(() => { const c = el.__dkwCell; if (c) this.saveNotebookCell(c); });
+          ed.addAction({ id: 'dkw-run-cell', label: 'Run cell',
+                         keybindings: [monaco.KeyMod.Shift | monaco.KeyCode.Enter, monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter],
+                         run: () => { const c = el.__dkwCell; if (c) this.runNotebookCell(c); } });
+          this.nbMonaco = true;
+          fit();
+        },
+
+        syncCellEditor(el, cell, source, type) {
+          el.__dkwCell = cell;                  // a box is kept by its index: after an add or delete it shows another cell
+          const ed = el.__dkwEditor;
+          const model = ed?.getModel();
+          if (!model) return;
+          if ((source || '') !== model.getValue()) model.setValue(source || '');
+          const lang = this.cellLanguage(cell);
+          if (model.getLanguageId() !== lang) window.monaco.editor.setModelLanguage(model, lang);
+          ed.updateOptions({ wordWrap: type === 'markdown' ? 'on' : 'off' });
+        },
+
         editNotebookCell(cell) {
           cell.is_rendered = false;
           this.$nextTick(() => {
+            const box = document.querySelector(`[data-testid=nb-cell-monaco][data-cell="${cell.index}"]`);
+            if (box?.__dkwEditor && this.nbMonaco) {
+              box.__dkwEditor.layout();
+              box.__dkwEditor.focus();
+              return;
+            }
             const el = document.getElementById('cell-textarea-' + cell.index);
             if (el) {
               el.focus();
@@ -24536,6 +24620,7 @@
               });
               this.workspaceFileDetail.cells = data.cells;
               this.workspaceFileDetail.cell_count = data.cells.length;
+              this.$nextTick(() => this.sweepCellEditors());
             }
           } catch (e) {
             alert(`Delete cell error: ${e.message}`);
