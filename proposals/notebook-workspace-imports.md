@@ -23,7 +23,7 @@ Notebooks cannot import workspace `.py` files (hand test J1 follow-up, 2026-12-0
 5. **Already there, not new:** the workspace folders are world-readable on disk, so a kernel that runs locally can already
    read every user's notebooks. With the default policy only admins run locally (they may read everything anyway); with
    `GOVERNANCE_NOTEBOOK_EXECUTION=sandbox` power users would run locally too and could read other users' private folders.
-   Worth fixing separately (folders 0750 + per-user access), noted here only.
+   Fixed since: the workspace folder is root-only (0700, `kernel_isolation.lock_workspace` at studio start).
 
 ## Safe design
 - **Only the notebook's OWNER's own folder is importable, never `Shared/` or another user's folder**: that closes concern 1
