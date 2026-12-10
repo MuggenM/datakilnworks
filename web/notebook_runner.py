@@ -444,7 +444,7 @@ def _convert_raw_outputs_to_nb_outputs(raw_outputs: List[Dict[str, Any]]) -> lis
 
 
 def _parse_cell_for_ui(cell, index: int) -> Dict[str, Any]:
-    """Serializes an nbformat cell into the dictionary expected by Databricks Studio UI."""
+    """Serializes an nbformat cell into the dictionary expected by the studio's notebook view."""
     raw_outputs = []
     for out in getattr(cell, "outputs", []):
         otype = out.get("output_type", "")

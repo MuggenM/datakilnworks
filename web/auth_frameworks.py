@@ -1,5 +1,5 @@
 """
-Authentication Frameworks & Single Sign-On (SSO) Engine for Databricks Local Studio.
+Authentication Frameworks & Single Sign-On (SSO) for Data Kiln Works.
 Supports:
 - LDAP / Active Directory (with StartTLS / LDAPS and group-to-role mappings)
 - OAuth2 / OpenID Connect (OIDC) Discovery & SSO
@@ -62,7 +62,7 @@ DEFAULT_AUTH_FRAMEWORK_CONFIG: Dict[str, Any] = {
     "saml": {
         "enabled": False,
         "idp_metadata_url": "",
-        "entity_id": "urn:databricks:local:studio",
+        "entity_id": "urn:dkw:studio",
         "sso_url": "",
         "x509_cert": "",
         "attribute_username": "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/name",

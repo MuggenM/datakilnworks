@@ -1,6 +1,6 @@
 """
 SQL-Native AI & ML Model Inference Engine for Data Kiln Works.
-Provides Databricks-compatible SQL functions:
+Provides the SQL AI and model functions:
 - ai_predict(model_name, features_json) -> JSON string with full prediction metadata
 - ai_score(model_name, features_json)   -> DOUBLE primary score / probability
 - ai_classify(model_name, features_json)-> VARCHAR predicted class / risk tier / alert level

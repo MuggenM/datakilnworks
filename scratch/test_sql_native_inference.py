@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Verification script for SQL-Native ML Inference parity with Databricks.
+Verification script for SQL-native ML inference.
 Tests:
 1. Native DuckDB UDF registration of `predict` and `predict_score`.
 2. Flexible feature parsing (DuckDB struct literals, json_object, and raw JSON strings).
@@ -39,7 +39,7 @@ from web.experiments import init_experiments_db
 
 def run_tests():
     print("================================================================")
-    print("  Testing SQL-Native ML Inference Parity with Databricks")
+    print("  Testing SQL-native ML inference")
     print("================================================================")
 
     init_serving_db()

@@ -34,7 +34,7 @@ COPY docs/ /workspace/docs/
 COPY model_runner/ /opt/model_runner/
 
 # Copy IPython bootstrap shim (used by the in-Studio notebook kernels)
-COPY config/00_databricks_shim.py /root/.ipython/profile_default/startup/00_databricks_shim.py
+COPY config/00_dkw_shim.py /root/.ipython/profile_default/startup/00_dkw_shim.py
 
 EXPOSE 8000
 

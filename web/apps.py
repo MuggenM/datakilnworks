@@ -2,7 +2,7 @@
 Embedded HTML apps: a folder of static HTML/CSS/JS, uploaded as a zip, served read-only inside a sandboxed iframe.
 
 No server-side runtime here -- an app is exactly the bytes that were uploaded, served as-is (see CLAUDE.md for why
-a Databricks-Apps-style dynamic runtime is a separate, much larger feature). Publishing (create/redeploy) is
+a dynamic app runtime is a separate, much larger feature). Publishing (create/redeploy) is
 restricted to admin/power_user, since it ships arbitrary JavaScript that will execute in front of other users'
 browsers; *viewing* is grant-gated like a pipeline (RESOURCE_TYPES["app"] in web/groups.py) or open to everyone
 when the app's own visibility is 'public'.

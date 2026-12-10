@@ -125,7 +125,7 @@
     this.world.appendChild(this.edgeDel);
     this.root.appendChild(this.world);
 
-    // toolbar (zoom / fit / auto layout), bottom right like the Databricks canvas
+    // toolbar (zoom / fit / auto layout), bottom right
     this.toolbar = el('div', 'dag-toolbar');
     var btn = function (icon, title, fn, tid) {
       var b = el('button', 'dag-tool', { type: 'button', title: title, 'data-testid': tid });

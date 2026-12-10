@@ -40,7 +40,7 @@ WEBHOOK_TYPES = {
                 "color": "{color}",
                 "timestamp": "{timestamp}",
                 "footer": {
-                    "text": "Databricks Local Studio"
+                    "text": "Data Kiln Works"
                 }
             }]
         }
@@ -70,7 +70,7 @@ WEBHOOK_TYPES = {
             "payload": {
                 "summary": "{title}",
                 "severity": "{severity}",
-                "source": "databricks-studio",
+                "source": "data-kiln-works",
                 "timestamp": "{timestamp}",
                 "custom_details": "{data}"
             }
@@ -341,7 +341,7 @@ def send_webhook(
     # Prepare headers
     headers = {
         "Content-Type": "application/json",
-        "User-Agent": "Databricks-Local-Studio/1.0"
+        "User-Agent": "Data-Kiln-Works/1.0"
     }
 
     # Add custom headers
@@ -447,7 +447,7 @@ def test_webhook(webhook_id: str) -> Dict[str, Any]:
     return send_webhook(
         webhook_id=webhook_id,
         title="Test Notification",
-        message="This is a test notification from Databricks Local Studio. If you're seeing this, your webhook is working correctly! 🎉",
+        message="This is a test notification from Data Kiln Works. If you're seeing this, your webhook is working correctly! 🎉",
         data={
             "test": True,
             "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S")

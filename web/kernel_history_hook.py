@@ -1,4 +1,4 @@
-# IPython startup file for isolated local kernels (installed as 01_dkw_history.py by web/kernel_launch.py, after the Databricks
+# IPython startup file for isolated local kernels (installed as 01_dkw_history.py by web/kernel_launch.py, after the notebook
 # shim). The shim logs every notebook query with `_log_notebook_query`, which used to write .metadata/history.db directly; an
 # isolated kernel cannot read .metadata, so the query is appended to a spool file in the kernel's own home instead, and the studio
 # moves it into the history after the cell, attributed to the kernel's owner (web/kernel_isolation.ingest_history).

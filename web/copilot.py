@@ -1,5 +1,5 @@
 """
-Databricks Copilot & Context-Aware Autocomplete Engine for Localspark Studio.
+SQL Copilot & context-aware autocomplete for the studio.
 Provides:
 1. In-memory cached Unity Catalog autocomplete metadata for Monaco SQL Editor
    (catalogs, schemas, tables, columns with data types, SQL keywords, DuckDB functions).
@@ -60,8 +60,8 @@ DUCKDB_FUNCTIONS = [
     {"name": "DENSE_RANK", "signature": "DENSE_RANK() OVER (...)", "detail": "Window: Assigns rank without gaps", "snippet": "DENSE_RANK() OVER (ORDER BY ${1:salary} DESC)"},
     {"name": "delta_scan", "signature": "delta_scan(path, [version => N])", "detail": "Delta Lake: Vectorized Delta table scan with optional time-travel", "snippet": "delta_scan('${1:path}', version => ${2:0})"},
     {"name": "read_parquet", "signature": "read_parquet('path/*.parquet')", "detail": "DuckDB: Direct scan of Parquet files", "snippet": "read_parquet('${1:path/*.parquet}')"},
-    {"name": "predict", "signature": "predict('model_name', features)", "detail": "Databricks MLflow: Evaluates model and returns predicted class or regression value as VARCHAR", "snippet": "predict('${1:model_name}', {'${2:input}': ${3:1.0}})"},
-    {"name": "predict_score", "signature": "predict_score('model_name', features)", "detail": "Databricks MLflow: Evaluates model and returns primary probability or score as DOUBLE", "snippet": "predict_score('${1:model_name}', {'${2:input}': ${3:1.0}})"},
+    {"name": "predict", "signature": "predict('model_name', features)", "detail": "MLflow: Evaluates model and returns predicted class or regression value as VARCHAR", "snippet": "predict('${1:model_name}', {'${2:input}': ${3:1.0}})"},
+    {"name": "predict_score", "signature": "predict_score('model_name', features)", "detail": "MLflow: Evaluates model and returns primary probability or score as DOUBLE", "snippet": "predict_score('${1:model_name}', {'${2:input}': ${3:1.0}})"},
     {"name": "ai_predict", "signature": "ai_predict('model_name', json_object(...))", "detail": "MLflow Inference: Runs model prediction and returns JSON result with metadata", "snippet": "ai_predict('${1:model_name}', json_object('${2:key}', ${3:val}))"},
     {"name": "ai_score", "signature": "ai_score('model_name', json_object(...))", "detail": "MLflow Inference: Returns primary continuous probability/score as DOUBLE", "snippet": "ai_score('${1:model_name}', json_object('${2:key}', ${3:val}))"},
     {"name": "ai_classify", "signature": "ai_classify('model_name', json_object(...))", "detail": "MLflow Inference: Returns predicted category or risk tier as VARCHAR", "snippet": "ai_classify('${1:model_name}', json_object('${2:key}', ${3:val}))"},

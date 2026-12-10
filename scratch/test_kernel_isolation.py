@@ -111,7 +111,7 @@ probe = """
 import os, json
 r = {}
 for name, p in [("jwt", os.environ["WAREHOUSE_DIR"] + "/.metadata/jwt_secret"), ("vol", os.environ["WAREHOUSE_DIR"] + "/.metadata/volumes.json"),
-                ("environ1", "/proc/1/environ"), ("bobnb", os.environ["NOTEBOOKS_DIR"] + "/Users/bob/private.ipynb"), ("root", "/root/.ipython/profile_default/startup/00_databricks_shim.py")]:
+                ("environ1", "/proc/1/environ"), ("bobnb", os.environ["NOTEBOOKS_DIR"] + "/Users/bob/private.ipynb"), ("root", "/root/.ipython/profile_default/startup/00_dkw_shim.py")]:
     try:
         open(p).read(); r[name] = "READ"
     except Exception as e:
@@ -190,6 +190,14 @@ print(os.getuid())""")
 check("bob runs under another uid", out.splitlines()[-1] == str(uid_b) and uid_b != uid_a, out)
 check("bob cannot read alice's kernel connection file", out.splitlines()[0] == "PermissionError", out)
 check("uids are stable", ki.uid_for("alice") == uid_a)
+
+# a home from before the shim's rename: its old copy is removed, so only one shim runs
+old_shim = os.path.join(ki.home_for(uid_a), ".ipython", "profile_default", "startup", "00_databricks_shim.py")
+with open(old_shim, "w") as f:
+    f.write("print('OLD SHIM RAN')\n")
+alice.restart(timeout=30)
+out, errs, _ = run(alice, "import os; print(sorted(os.listdir(os.path.expanduser('~/.ipython/profile_default/startup'))))")
+check("the old shim name is removed from the kernel's startup folder", "00_databricks_shim.py" not in out and "00_dkw_shim.py" in out, out + str(errs)[:300])
 
 # a planted symlink in alice's home does not redirect root's writes
 target = os.path.join(ROOT, "victim")

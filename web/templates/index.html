@@ -272,7 +272,7 @@
       margin: 1rem 0;
     }
 
-    /* ================= DATABRICKS CODE SYNTAX HIGHLIGHTING (DARK MODE) ================= */
+    /* ================= CODE SYNTAX HIGHLIGHTING (DARK MODE) ================= */
     .playground-code-block pre {
       background-color: #080d1a !important;
       color: #e2e8f0 !important;
@@ -590,7 +590,7 @@
       border-top-color: #e2e8f0 !important;
     }
 
-    /* ================= DATABRICKS CODE SYNTAX HIGHLIGHTING (LIGHT MODE) ================= */
+    /* ================= CODE SYNTAX HIGHLIGHTING (LIGHT MODE) ================= */
     html.light .playground-code-block {
       border-color: #cbd5e1 !important;
       box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.05) !important;
@@ -797,7 +797,7 @@
     html.light .fixed.inset-0.bg-slate-950\/80 {
       background-color: rgba(15, 23, 42, 0.4) !important;
     }
-    /* Primary action buttons in Light Mode -> Databricks Corporate Action Blue with White Text */
+    /* Primary action buttons in Light Mode -> action blue with white text */
     html.light .bg-dbx-orange,
     html.light .bg-blue-600 {
       background-color: #1b6acb !important;
@@ -3383,7 +3383,7 @@
               <i class="ph ph-plus-circle text-sm text-slate-400"></i>
               <span class="hidden sm:inline">Save As...</span>
             </button>
-            <button @click="toggleCopilot()" class="flex items-center space-x-1.5 text-xs bg-purple-600 hover:bg-purple-700 text-white px-2.5 sm:px-3 py-1.5 rounded font-semibold shadow-xs transition shrink-0" title="Ask Databricks Copilot to generate or edit SQL (Ctrl+I)">
+            <button @click="toggleCopilot()" class="flex items-center space-x-1.5 text-xs bg-purple-600 hover:bg-purple-700 text-white px-2.5 sm:px-3 py-1.5 rounded font-semibold shadow-xs transition shrink-0" title="Ask the SQL Copilot to generate or edit SQL (Ctrl+I)">
               <i class="ph ph-sparkle text-sm text-amber-300"></i>
               <span>Copilot</span>
               <span class="hidden xl:inline text-[10px] text-purple-200 font-mono">^I</span>
@@ -3424,7 +3424,7 @@
                     <i class="ph ph-sparkle text-xs animate-pulse"></i>
                   </div>
                   <span class="font-bold text-slate-800 dark:text-white flex items-center space-x-1">
-                    <span>Databricks Copilot</span>
+                    <span>SQL Copilot</span>
                     <span class="text-[10px] px-1.5 py-0.5 rounded bg-purple-100 dark:bg-purple-950/80 text-purple-700 dark:text-purple-300 font-mono">Inline Ctrl+I</span>
                   </span>
                 </div>
@@ -4824,18 +4824,18 @@
 
         <!-- Architecture Parity Breakdown -->
         <div class="bg-dbx-panel border border-dbx-border rounded-lg p-5 space-y-4">
-          <h3 class="text-sm font-semibold text-white">Local Databricks Parity Mapping</h3>
+          <h3 class="text-sm font-semibold text-white">How the lakehouse parts map</h3>
           <div class="grid grid-cols-2 gap-4 text-xs">
             <div class="p-3 bg-slate-900/80 rounded border border-dbx-border space-y-1.5">
-              <span class="text-dbx-orange font-semibold block">Databricks Cloud Component</span>
+              <span class="text-dbx-orange font-semibold block">Cloud lakehouse part</span>
               <div class="text-slate-300">PySpark DataFrame API</div>
               <div class="text-slate-300">Delta Lake Storage (S3/ADLS)</div>
               <div class="text-slate-300">Photon / Spark JVM Clusters</div>
               <div class="text-slate-300">Unity Catalog Metastore</div>
-              <div class="text-slate-300">Databricks Workspace & SQL Editor</div>
+              <div class="text-slate-300">Cloud workspace & SQL editor</div>
             </div>
             <div class="p-3 bg-slate-900/80 rounded border border-dbx-border space-y-1.5">
-              <span class="text-emerald-400 font-semibold block">Localspark Emulated Component</span>
+              <span class="text-emerald-400 font-semibold block">In Data Kiln Works</span>
               <div class="text-slate-300">SQLFrame (PySpark API Shim)</div>
               <div class="text-slate-300">Local Delta Lake + duckrun</div>
               <div class="text-slate-300">Vectorized DuckDB C++ Engine</div>
@@ -7732,7 +7732,7 @@
                 <span>Jobs & Pipelines</span>
                 <span class="text-[10px] px-1.5 py-0.5 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 rounded font-mono font-semibold" x-text="jobs.length + ' workflows'"></span>
               </h2>
-              <p class="text-[11px] text-slate-500 dark:text-slate-400">Databricks Workflows / DLT emulation with DAG execution, Delta compaction & Papermill</p>
+              <p class="text-[11px] text-slate-500 dark:text-slate-400">Workflows with DAG execution, Delta compaction & Papermill</p>
             </div>
           </div>
 
@@ -7750,7 +7750,7 @@
 
         <!-- Jobs Workspace: Left List + Right Detail -->
         <div class="flex-1 flex overflow-hidden">
-          <!-- Workflows table (Databricks style): shown until a workflow is opened -->
+          <!-- Workflows table: shown until a workflow is opened -->
           <div x-show="!selectedJob" class="flex-1 flex flex-col overflow-hidden" data-testid="jobs-table-page">
             <div class="px-6 py-4 border-b border-dbx-border/60 flex items-center justify-between gap-4 flex-wrap shrink-0 bg-white dark:bg-transparent">
               <div class="flex items-center space-x-3">
@@ -7884,7 +7884,7 @@
                 </div>
               </div>
 
-              <!-- Job details (like Databricks' "Pipeline details") -->
+              <!-- Job details -->
               <div class="pt-3 border-t border-dbx-border/60">
                 <button @click="toggleJobDetails()" class="text-[10px] uppercase tracking-wider font-bold text-slate-500 dark:text-slate-400 flex items-center space-x-1 mb-2" data-testid="job-details-toggle"><i class="ph" :class="jobDetailsOpen ? 'ph-caret-down' : 'ph-caret-right'"></i><span>Workflow details</span></button>
                 <div x-show="jobDetailsOpen" class="grid grid-cols-2 lg:grid-cols-4 gap-x-8 gap-y-2.5 text-xs" data-testid="job-details">
@@ -8229,7 +8229,7 @@
         </div>
       </div>
 
-      <!-- ================= 8. DATABRICKS GENIE (CONVERSATIONAL TEXT-TO-SQL) VIEW ================= -->
+      <!-- ================= 8. GENIE (CONVERSATIONAL TEXT-TO-SQL) VIEW ================= -->
       <div x-show="currentView === 'genie'" class="flex-1 flex flex-col overflow-hidden">
         <!-- Genie Top Toolbar -->
         <div class="h-14 border-b border-slate-200 dark:border-dbx-border bg-white dark:bg-dbx-sidebar/80 px-6 flex items-center justify-between shrink-0">
@@ -10159,7 +10159,7 @@
     </main>
   </div>
 
-  <!-- + NEW ACTION MODAL (Matching Databricks screenshot) -->
+  <!-- + NEW ACTION MODAL -->
   <div x-show="showNewModal" class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4" @keydown.escape.window="showNewModal = false">
     <div class="bg-dbx-panel border border-dbx-border rounded-xl w-full max-w-lg shadow-2xl p-6 space-y-5" @click.outside="showNewModal = false">
       <div class="flex items-center justify-between border-b border-dbx-border pb-3">
@@ -12208,7 +12208,7 @@
       <div class="flex items-center justify-between border-b border-slate-200 dark:border-dbx-border pb-3">
         <div>
           <h3 class="text-base font-bold text-slate-900 dark:text-white flex items-center space-x-2"><i class="ph ph-share-network text-dbx-orange"></i><span>Delta Sharing</span></h3>
-          <p class="text-[11px] text-slate-500 mt-0.5">Share tables with outside organisations over the open Delta Sharing protocol. A recipient gets a profile file and reads the shared tables with any Delta Sharing client (Python, Spark, Power BI, Databricks ...). Recipients receive the raw files, so a table with a masking or row filter policy cannot be shared.</p>
+          <p class="text-[11px] text-slate-500 mt-0.5">Share tables with outside organisations over the open Delta Sharing protocol. A recipient gets a profile file and reads the shared tables with any Delta Sharing client (Python, Spark, Power BI, ...). Recipients receive the raw files, so a table with a masking or row filter policy cannot be shared.</p>
         </div>
         <button @click="dsh.open = false" class="text-slate-400 hover:text-white text-sm"><i class="ph ph-x"></i></button>
       </div>
@@ -13849,7 +13849,6 @@
                   class="px-3.5 py-2.5 border-b-2 flex items-center space-x-1.5 transition rounded-t font-medium">
             <i class="ph ph-git-branch text-sm"></i>
             <span>Parallel Coordinates</span>
-            <span class="text-[9px] px-1.5 py-0.2 rounded bg-cyan-100 dark:bg-cyan-950 text-cyan-700 dark:text-cyan-400 border border-cyan-300 dark:border-cyan-800 font-semibold">Databricks</span>
           </button>
           <button @click="setCompareTab('scatter')"
                   :class="compareViewTab === 'scatter' ? 'border-cyan-500 text-cyan-600 dark:text-cyan-400 font-bold bg-white dark:bg-dbx-panel shadow-2xs' : 'border-transparent text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/40'"
@@ -14181,7 +14180,7 @@
       <div class="px-6 py-3 border-t border-slate-200 dark:border-dbx-border flex items-center justify-between bg-slate-50 dark:bg-slate-900/60 shrink-0">
         <div class="text-[11px] text-slate-500 flex items-center space-x-1.5">
           <i class="ph ph-info"></i>
-          <span>Multi-run visual evaluation with Databricks-parity coordinates, correlation scatter, and step convergence.</span>
+          <span>Compare runs with parallel coordinates, a correlation scatter and step convergence.</span>
         </div>
         <button @click="showCompareRunsModal = false" class="px-4 py-1.5 bg-slate-100 dark:bg-slate-900 hover:bg-slate-200 dark:hover:bg-dbx-hover border border-slate-300 dark:border-dbx-border text-slate-700 dark:text-slate-300 rounded text-xs transition">Close</button>
       </div>
@@ -15530,7 +15529,7 @@
             <span class="text-[10px] text-purple-600 dark:text-purple-400 font-mono">catalog.schema.model_name</span>
           </div>
           <input type="text" x-model="newModelForm.name" placeholder="e.g. warehouse.dbo.credit_risk_evaluator or customer_churn" class="w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-3 py-1.5 text-slate-900 dark:text-white font-mono focus:outline-none focus:border-sky-500">
-          <p class="text-[10px] text-slate-400 dark:text-slate-500 mt-1">Supports Databricks Unity Catalog 3-level syntax: <code class="font-mono text-slate-600 dark:text-slate-300">catalog.schema.model</code></p>
+          <p class="text-[10px] text-slate-400 dark:text-slate-500 mt-1">Three-level names: <code class="font-mono text-slate-600 dark:text-slate-300">catalog.schema.model</code></p>
         </div>
         <div>
           <label class="block text-slate-500 dark:text-slate-400 font-medium mb-1 uppercase text-[10px]">Description</label>
@@ -17190,7 +17189,7 @@
             <div class="grid grid-cols-2 gap-3">
               <div>
                 <label class="block text-slate-700 dark:text-slate-300 font-medium mb-1 uppercase text-[10px]">SP Entity ID (Audience)</label>
-                <input type="text" x-model="authConfig.saml.entity_id" placeholder="urn:databricks:local:studio" class="w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded-lg px-2.5 py-1.5 text-slate-900 dark:text-white text-xs font-mono focus:outline-none focus:border-indigo-500">
+                <input type="text" x-model="authConfig.saml.entity_id" placeholder="urn:dkw:studio" class="w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded-lg px-2.5 py-1.5 text-slate-900 dark:text-white text-xs font-mono focus:outline-none focus:border-indigo-500">
               </div>
               <div>
                 <label class="block text-slate-700 dark:text-slate-300 font-medium mb-1 uppercase text-[10px]">IdP Single Sign-On URL</label>
@@ -19299,7 +19298,7 @@
           saml: {
             enabled: false,
             idp_metadata_url: '',
-            entity_id: 'urn:databricks:local:studio',
+            entity_id: 'urn:dkw:studio',
             sso_url: '',
             x509_cert: '',
             attribute_username: 'http://schemas.xmlsoap.org/ws/2005/05/identity/claims/name',
@@ -31169,7 +31168,7 @@
           this.cronNextRuns = calculateNextCronRuns(this.cronRaw, 5);
         },
 
-        // ==================== DATABRICKS GENIE METHODS ====================
+        // ==================== GENIE METHODS ====================
         async initGenie() {
           await this.fetchGenieConfig();
           await this.loadGenieChats();

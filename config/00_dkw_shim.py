@@ -101,9 +101,9 @@ def _smart_duckrun_sql(query: str, *args, **kwargs):
         raise e
 duckrun_conn.sql = _smart_duckrun_sql
 
-# 4. Databricks display() implementation
+# 4. display() implementation
 def display(obj, limit=50):
-    """Emulates Databricks display() using client-side interactive tables."""
+    """display(): shows a DataFrame as an interactive table."""
     if hasattr(obj, "toPandas"):
         pdf = obj.limit(limit).toPandas()
         itables_show(pdf, paging=True, maxBytes=0)
@@ -114,7 +114,7 @@ def display(obj, limit=50):
     else:
         ipy_display(obj)
 
-# 5. Mock Databricks dbutils (Filesystem and Notebook context)
+# 5. dbutils (file system and notebook context)
 class DBUtilsFS:
     """dbutils.fs for local kernels. `/Volumes/<catalog>/<schema>/<volume>/<path>` (or `dbfs:/Volumes/...`) is the volume's
     managed folder `WAREHOUSE_DIR/volumes/<catalog>/<schema>/<volume>/<path>`, as in the studio and the notebook sandbox;
@@ -188,7 +188,7 @@ class DBUtilsFS:
 
     @classmethod
     def rm(cls, path: str, recurse: bool = False) -> bool:
-        """True when something was removed, False when nothing was there (as Databricks); a folder needs recurse=True."""
+        """True when something was removed, False when nothing was there; a folder needs recurse=True."""
         resolved = cls._resolve_path(path)
         if os.path.isdir(resolved) and not os.path.islink(resolved):
             if not recurse:
@@ -218,7 +218,7 @@ class DBUtilsFS:
 
     @classmethod
     def put(cls, file: str, contents, overwrite: bool = False) -> bool:
-        """Writes text (UTF-8) or bytes; an existing file is replaced only with overwrite=True (as Databricks)."""
+        """Writes text (UTF-8) or bytes; an existing file is replaced only with overwrite=True."""
         target = cls._target_path(file)
         if os.path.lexists(target) and not overwrite:
             raise FileExistsError(f"{file} already exists: use dbutils.fs.put(path, contents, overwrite=True)")
@@ -370,7 +370,7 @@ if ipy is not None:
             pass
     ipy.user_ns.update(globals_dict)
 
-print("⚡ Databricks-local environment ready (SQLFrame + duckrun + DuckDB).")
+print("⚡ Data Kiln Works notebook ready (SQLFrame + duckrun + DuckDB).")
 print(f"📦 SparkSession initialized. Warehouse path: {WAREHOUSE_DIR}")
 print("🔧 Preloaded globals: 'spark', 'dbutils', 'display()', 'conn', 'mlflow', '%sql' / '%%sql'")
 print("🤖 MLflow Autologging enabled for Scikit-Learn & ML frameworks.")

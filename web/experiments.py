@@ -857,7 +857,7 @@ def _artifact_content(opened, artifact_path: str) -> Dict[str, Any]:
 def mlflow_list_artifacts(run_id: str, path: Optional[str] = None) -> List[Dict[str, Any]]:
     """
     Lists artifacts for a run. If path is provided, lists items within that directory.
-    Identifies subdirectories with is_dir: true, matching Databricks MLflow specification.
+    Identifies subdirectories with is_dir: true, as the MLflow API does.
     """
     with get_exp_db() as conn:
         rows = conn.execute(
@@ -1971,7 +1971,7 @@ class TraceConflict(ValueError):
 def mlflow_log_trace(trace_data: Dict[str, Any], owner: Optional[str] = None) -> Dict[str, Any]:
     """
     Ingests or updates a complete trace with all its spans in a single atomic transaction.
-    Accepts Databricks MLflow OpenTelemetry trace schema.
+    Accepts the MLflow OpenTelemetry trace schema.
     `owner` is the account it is logged for, never a name in the data: that account can only update its own traces. None = the studio
     itself (in-process). A span stays in its trace, and a trace's ratings stay when it is updated.
     """

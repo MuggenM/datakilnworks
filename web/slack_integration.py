@@ -118,7 +118,7 @@ def test_webhook(webhook_url: str) -> Dict[str, Any]:
     """Test a Slack webhook connection."""
     try:
         payload = {
-            "text": "✅ Test notification from Databricks Local Studio",
+            "text": "✅ Test notification from Data Kiln Works",
             "blocks": [
                 {
                     "type": "section",
@@ -336,7 +336,7 @@ def send_alert(
         "value": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     })
 
-    footer = "📊 Databricks Local Studio Alert"
+    footer = "📊 Data Kiln Works alert"
 
     return send_notification(
         message=message,
@@ -384,7 +384,7 @@ def send_query_result(
         "value": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     })
 
-    footer = "📊 Databricks Local Studio"
+    footer = "📊 Data Kiln Works"
 
     return send_notification(
         message=message,
