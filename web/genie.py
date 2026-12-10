@@ -1,5 +1,5 @@
 """
-Databricks Genie: Conversational Text-to-SQL Engine for Local Lakehouse.
+Genie: conversational text-to-SQL for the lakehouse.
 Provides natural language querying over local Delta Lakehouse tables using
 local Ollama models, remote LLM APIs (Gemini/OpenAI/Anthropic), or smart heuristics.
 """
@@ -367,7 +367,7 @@ def extract_schema_context(conn=None, can_read=None) -> Dict[str, Any]:
 
 # ==================== LLM INFERENCE ====================
 
-GENIE_SYSTEM_PROMPT = """You are Databricks Genie, an expert SQL data assistant for a local Delta Lakehouse powered by DuckDB.
+GENIE_SYSTEM_PROMPT = """You are Genie, an expert SQL data assistant for a local Delta Lakehouse powered by DuckDB.
 Your task is to convert natural language questions into fast, accurate, DuckDB-compatible SQL queries.
 
 Database Schema Information:

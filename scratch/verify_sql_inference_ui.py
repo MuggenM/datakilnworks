@@ -29,7 +29,7 @@ async def run_verification():
         """)
         await asyncio.sleep(2)
 
-        test_sql = """-- Databricks MLflow Parity: SQL-Native In-Lakehouse ML Inference
+        test_sql = """-- SQL-native ML inference in the lakehouse
 SELECT 
     id,
     income,

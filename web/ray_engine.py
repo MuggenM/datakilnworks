@@ -1,5 +1,5 @@
 """
-Ray Distributed Compute Engine & Dynamic Actor Pool Orchestrator for Databricks Local Studio.
+Ray Distributed Compute Engine & Dynamic Actor Pool Orchestrator for Data Kiln Works.
 Option B: Ray-native dynamic actor/task scaling with zero Docker socket privileged requirements.
 Provides:
 - Distributed DuckDB execution across dynamic Ray Actor Pools

@@ -1,5 +1,5 @@
 /* ==========================================================================
-   DataKilnWorks Documentation - Databricks-Inspired Minimalist Theme
+   DataKilnWorks Documentation - minimalist theme
    Supports Dual Theme (Light & Dark) with System Preference & LocalStorage
    ========================================================================== */
 
@@ -14,7 +14,7 @@
   --dbx-text-main: #0f172a;
   --dbx-text-muted: #475569;
   --dbx-text-light: #94a3b8;
-  --dbx-accent: #ff3621; /* Signature Databricks Orange-Red */
+  --dbx-accent: #ff3621; /* accent orange-red */
   --dbx-accent-hover: #e02f1c;
   --dbx-accent-soft: #fff5f4;
   --dbx-blue: #1b6acb;
@@ -496,7 +496,7 @@ a:hover {
   text-decoration: underline;
 }
 
-/* Admonitions / Callouts (Databricks style) */
+/* Admonitions / callouts */
 .callout {
   padding: 1.15rem 1.25rem;
   margin: 1.5rem 0;

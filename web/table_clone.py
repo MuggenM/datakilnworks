@@ -5,7 +5,7 @@ A clone is a new, independent Delta table whose version 0 already lists the sour
 version, without copying a byte of data. delta-rs and DuckDB's Delta reader both resolve an `add.path` relative to
 the table root (neither follows an absolute URI to another table -- verified), so the clone *hard-links* the
 source's immutable Parquet files into its own directory instead. That keeps every reader working and makes this
-strictly safer than Databricks' reference-based shallow clone: the clone stays valid if the source is later
+strictly safer than a reference-based shallow clone: the clone stays valid if the source is later
 VACUUMed, rewritten or dropped, because the data survives as long as either name for it exists. Delta data files
 are never modified in place, so sharing an inode is safe. Storage is shared until the clone's own writes diverge.
 

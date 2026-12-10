@@ -1,5 +1,5 @@
 """Delta Sharing server: share Delta tables with people OUTSIDE the organisation over the open Delta Sharing protocol (any client: the
-`delta-sharing` Python package, Spark, pandas, Power BI, Tableau, Databricks...).
+`delta-sharing` Python package, Spark, pandas, Power BI, Tableau, ...).
 
 Model    A SHARE is a named set of tables (`schema.table` names of your choosing, each pointing at a `catalog.schema.table`). A RECIPIENT is an
          outside party with a bearer token (shown once with a downloadable profile file, only its SHA-256 is stored, optional expiry, revocable,

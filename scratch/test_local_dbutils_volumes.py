@@ -1,5 +1,5 @@
 """
-dbutils.fs in LOCAL notebook kernels (admins: config/00_databricks_shim.py) must understand Databricks volume paths
+dbutils.fs in LOCAL notebook kernels (admins: config/00_dkw_shim.py) must understand volume paths
 `/Volumes/<catalog>/<schema>/<volume>/<path>` (also `dbfs:/Volumes/...`), like the sandbox shim does. They used to be joined onto
 WAREHOUSE_DIR as `Volumes/...`, a folder that does not exist: `rm` silently did nothing and `ls` returned [].
 
@@ -19,8 +19,8 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-INSTALLED_SHIM = "/root/.ipython/profile_default/startup/00_databricks_shim.py"     # in the image (CI has no config/ folder)
-SHIM = next((p for p in (os.path.join(HERE, "..", "config", "00_databricks_shim.py"), INSTALLED_SHIM) if os.path.exists(p)))
+INSTALLED_SHIM = "/root/.ipython/profile_default/startup/00_dkw_shim.py"     # in the image (CI has no config/ folder)
+SHIM = next((p for p in (os.path.join(HERE, "..", "config", "00_dkw_shim.py"), INSTALLED_SHIM) if os.path.exists(p)))
 
 failures = []
 

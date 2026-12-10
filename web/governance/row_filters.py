@@ -9,7 +9,7 @@ tag on a catalog/schema/table (never a column), and it needs a column on the tar
   owner      filter_column = the caller's username (self-service data: "see only rows you created")
   attribute  filter_column must be one of the values assigned to the caller (their username, or their role as a
              default) for `attribute_key` in the `principal_attributes` table -- the governance-managed equivalent of
-             the membership/mapping tables Databricks and Snowflake customers build by hand. No assignment means no
+             the membership/mapping tables otherwise built by hand. No assignment means no
              visible rows (fail closed), never "unrestricted".
   custom     an admin-authored boolean expression, validated the same way a custom mask is: no subqueries, no table
              references, a curated function allowlist. `{col}` is the filter column, `{user}`/`{role}` are the

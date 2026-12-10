@@ -110,7 +110,7 @@ docker compose up -d
 * **Workflows & DLT Orchestration**: Full DAG orchestration engine running in-process without requiring external workflow tools (no Apache Airflow, Celery, or Redis dependencies).
 * **Access**: a job, its SQL and its runs are visible only to its **owner and admins**, who are also the only ones who can start or change it; it always runs with the owner's rights. Jobs without an owner, such as the samples, are for admins.
 * **Orchestration**: per-task **retries with backoff**, **timeouts** (task and job; SQL is interrupted), **run conditions** (`all_success`, `all_done`, `at_least_one_failed`, ... for error handlers), **run parameters** (`{{ params.x }}`, injection-guarded because jobs run with the owner's rights), **event triggers** (after another job, Auto-Loader ingested files, Delta table changed), **cancel** and **repair run** (re-run only what failed), max-concurrent-runs, cron catch-up after downtime and **failure/success notifications** (email, Slack, webhook). Tasks of one run execute sequentially by default, or **in parallel** opt-in per job: independent tasks (no dependency between them) are dispatched as soon as they are ready, each on its own connection; saving a parallel job is refused if that would let two tasks with no dependency race on the same table.
-* **Task graph and run page** (`web/static/dag.js`, `dag.css`; Jobs & Pipelines): the tasks of a workflow are a **graph you edit by dragging** (move tasks, drag from a task's port to another to add a dependency, click a line + Delete to remove one, add / rename / delete tasks, side panel for every task setting, draft + Save with server validation, positions stored), switchable with the classic list. A **workflows table** (last run, sparkline of the last 10 runs, next run, owner, filters and sort, Run), a **details block** with owner / run as / next run, **Pause / Resume** and a **runs timeline** with success rate and durations complete the Databricks-style overview. A **run opens as a page**: graph coloured by result and live, run selector, Cancel / Repair, per-task table with logs and attempts; each run keeps a snapshot of its graph.
+* **Task graph and run page** (`web/static/dag.js`, `dag.css`; Jobs & Pipelines): the tasks of a workflow are a **graph you edit by dragging** (move tasks, drag from a task's port to another to add a dependency, click a line + Delete to remove one, add / rename / delete tasks, side panel for every task setting, draft + Save with server validation, positions stored), switchable with the classic list. A **workflows table** (last run, sparkline of the last 10 runs, next run, owner, filters and sort, Run), a **details block** with owner / run as / next run, **Pause / Resume** and a **runs timeline** with success rate and durations complete the overview. A **run opens as a page**: graph coloured by result and live, run selector, Cancel / Repair, per-task table with logs and attempts; each run keeps a snapshot of its graph.
 * **Multi-Type Task Pipeline**:
   - **SQL Transformations (`sql`)**: Vectorized DuckDB execution (`CREATE OR REPLACE TABLE ... AS SELECT ...`).
   - **Delta Compaction & Vacuum (`optimize`)**: Native `dt.optimize.compact()` bin-packing and `dt.vacuum()` storage cleanup on Delta tables.
@@ -140,7 +140,7 @@ docker compose up -d
 * **Persistent Multi-Turn Conversations**: Preserves chat threads and execution history across sessions in `warehouse/.metadata/genie_chats.json`.
 
 ### 6. 🗄️ Unity Catalog (Multi-Catalog Lakehouses)
-* **3-Level Namespace (`catalog.schema.table`)**: Full Databricks Unity Catalog namespace support across multiple storage warehouses (e.g. `warehouse.dbo.silver_employees`, `dev_catalog.dbo.test_dev`, `finance_lake.invoicing.invoices`).
+* **3-Level Namespace (`catalog.schema.table`)**: Three-level names across multiple storage warehouses (e.g. `warehouse.dbo.silver_employees`, `dev_catalog.dbo.test_dev`, `finance_lake.invoicing.invoices`).
 * **Multi-Catalog Storage Isolation**: Catalogs are stored as isolated Delta Lake directories in `./warehouse/catalogs/{catalog_id}/`.
 * **Zero-Copy Cross-Catalog Joins**: Secondary lakehouses are mounted via DuckDB's in-memory `ATTACH` mechanism, allowing seamless cross-catalog queries, joins, and aggregations in a single SQL statement.
 * **Catalog & Schema Management**:
@@ -172,7 +172,7 @@ docker compose up -d
 * **Query Attribution**: Every query records the executing SQL Warehouse ID in SQLite audit logs.
 
 ### 8. 💻 Monaco SQL Editor
-* Powered by Monaco Editor (the engine behind VS Code and Databricks).
+* Powered by Monaco Editor (the editor of VS Code).
 * **Live Warehouse Switcher**: Dropdown in the top toolbar to route queries through any configured SQL Warehouse with running/stopped status indicators.
 * **Quick Cross-Catalog Snippets**: One-click snippets for table inspection, cross-catalog joins, and `SHOW TABLES`.
 * Keyboard shortcut: <kbd>Ctrl+Enter</kbd> or <kbd>Cmd+Enter</kbd> to execute queries.
@@ -214,14 +214,14 @@ docker compose up -d
 * **Native In-Studio Notebook Execution (no separate Jupyter server)**:
   - **Direct In-Browser Cell Execution**: Execute any code cell directly inside the Data Kiln Works right-pane with the **▶ Run** button or <kbd>Shift+Enter</kbd> / <kbd>Ctrl+Enter</kbd>.
   - **Persistent Stateful Kernel Sessions**: Built-in `IPython` / `ipykernel` runner maintains live in-memory state across cell executions (variables, DataFrames, and imports persist from cell to cell).
-  - **Pre-Loaded Databricks Globals**: Native access to `spark` (SQLFrame session), `conn` (duckrun Delta session), `dbutils` (`dbutils.fs` ls / head / put / cp / mv / rm / mkdirs; `/Volumes/<catalog>/<schema>/<volume>/...` paths work there and in `spark.read`; in admin notebooks also in `df.write.csv` / `parquet` / `json`), `display()` (rich DataTables & HTML previews), and `%sql` / `%%sql` magics.
+  - **Pre-loaded notebook globals**: Native access to `spark` (SQLFrame session), `conn` (duckrun Delta session), `dbutils` (`dbutils.fs` ls / head / put / cp / mv / rm / mkdirs; `/Volumes/<catalog>/<schema>/<volume>/...` paths work there and in `spark.read`; in admin notebooks also in `df.write.csv` / `parquet` / `json`), `display()` (rich DataTables & HTML previews), and `%sql` / `%%sql` magics.
   - **Sequential "▶ Run All"**: Execute all cells in order with a single click, with live execution spinners and cumulative runtime tracking.
   - **Editable Cells**: Live in-browser code editor with auto-growing textarea, code syntax formatting, auto-saving, and quick cell management (`+ Code`, `+ Text`, `Delete Cell`, `Copy Source`).
   - **Rich Multi-MIME Outputs**: Live output rendering for stdout/stderr console streams, interactive HTML tables, Matplotlib/Seaborn charts (`image/png`), and formatted tracebacks with ANSI code stripping.
   - **Automatic Disk Persistence**: Updates `.ipynb` files on the host filesystem immediately with captured outputs, execution counters (`In [N]:`), and user edits.
   - **Kernel Management**: Live status indicator (`● Kernel: Idle`, `● Kernel: Busy`, `○ Kernel: Stopped`), one-click **Restart Kernel**, and **Clear Outputs**.
-* **Standard Databricks Workspace Layout**:
-  - Auto-scaffolds standard Databricks folder layout in `./notebooks/`: `Users/{user}/` (user scratchpads) and `Shared/` (shared team transforms and utilities).
+* **Workspace layout**:
+  - Creates the folder layout in `./notebooks/`: `Users/{user}/` (user scratchpads) and `Shared/` (shared team transforms and utilities).
 * **Two-Pane Workspace Workbench**:
   - **Left Pane (Hierarchical Tree Browser)**:
     - Expandable and collapsible directory tree with persistent open/closed state.
@@ -516,7 +516,7 @@ spec:
   value. Administrators and power users set them up. The same roles set job notifications and the email of scheduled exports, and the
   owner's role is checked again at every send.
 
-### 27. 📂 Unity Catalog Volumes & Volume Auto-Loader (Snowpipe / Databricks Auto Loader equivalent)
+### 27. 📂 Unity Catalog Volumes & Volume Auto-Loader (automatic file loading)
 * **Volumes** (`/Volumes/<catalog>/<schema>/<volume>/`): create, browse, upload, preview and delete files; paths are traversal-guarded and stored under `warehouse/volumes/`.
 * **Auto-Loader pipelines**: a background daemon polls a volume folder (`*.csv`, `*.tsv`, `*.json`, `*.jsonl`, `*.parquet`) every 5s or more, or on a 5-field cron schedule (UTC; missed ticks run once on catch-up), and loads new files into a Delta table.
   - **S3 and S3-compatible sources** (`web/autoloader_s3.py`, needs `boto3`): use `s3://bucket/prefix/` as the source. Each poll lists the prefix (`ListObjectsV2`, paginated), skips objects already checkpointed and streams each new one from S3 through DuckDB into Delta, so nothing is downloaded. Endpoint and credentials come from an S3 storage mount (choose one in the form, or it defaults to a mount for that bucket, else the first S3 mount). An object's identity is key + size + ETag: identical bytes re-uploaded are not reloaded, a replaced object is. Same filters as local volumes (hidden segments, `_quarantine/`, `.tmp`/`.part`, pattern); csv/json/parquet, append/merge and schema policies unchanged. A malformed object is copied under `<prefix>/_quarantine/` and removed if the key may delete it (otherwise it stays and is recorded, never retried); a network or access error is a retryable FAILED, never a quarantine. S3 sources are polled (interval or cron): filesystem events do not exist for object stores, so *File events* is refused for them. Bucket-notification-driven triggering (SQS/webhooks) is not implemented.

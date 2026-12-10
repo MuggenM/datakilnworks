@@ -74,11 +74,15 @@ os.close(_subdir(home_fd, "tmp"))
 ipy_fd = _subdir(home_fd, ".ipython")
 prof_fd = _subdir(ipy_fd, "profile_default")
 startup_fd = _subdir(prof_fd, "startup")
-for src, name in ((os.environ.get("DKW_KERNEL_SHIM", ""), "00_databricks_shim.py"),
+for src, name in ((os.environ.get("DKW_KERNEL_SHIM", ""), "00_dkw_shim.py"),
                   (os.environ.get("DKW_KERNEL_HISTORY_HOOK", ""), "01_dkw_history.py")):
     if src and os.path.isfile(src):
         with open(src, "rb") as f:
             _write_file(startup_fd, name, f.read(), 0o600)
+try:                                    # the shim's old name: a home from before the rename would run both
+    os.unlink("00_databricks_shim.py", dir_fd=startup_fd)     # unlink never follows a link
+except (FileNotFoundError, IsADirectoryError, PermissionError):
+    pass
 _write_file(home_fd, ".kernel.json", connection, 0o600)
 
 

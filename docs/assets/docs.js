@@ -1,6 +1,6 @@
 /**
  * DataKilnWorks Documentation Client JavaScript
- * Minimalist, high-performance interactions matching Databricks documentation.
+ * Interactions of the manual (navigation, contents, copy buttons).
  */
 
 (function () {

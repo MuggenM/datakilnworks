@@ -1,5 +1,5 @@
 """
-IPython startup for sandboxed kernels (the counterpart of config/00_databricks_shim.py).
+IPython startup for sandboxed kernels (the counterpart of config/00_dkw_shim.py).
 
 The kernel has no warehouse. `spark`, `conn` and `%sql` work on a private in-memory DuckDB, and data arrives from the studio's
 governed endpoint /api/sandbox/sql, already masked for the user this kernel belongs to:

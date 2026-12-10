@@ -18,7 +18,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 
 from web import auth, sandbox_client
 
-logger = logging.getLogger("databricks_studio")
+logger = logging.getLogger("localspark.studio")
 
 SURFACES = ("studio", "portal")
 _API_PREFIX = {"studio": "/api/", "portal": "/portal/api/"}

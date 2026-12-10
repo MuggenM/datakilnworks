@@ -68,7 +68,7 @@ def init_user_workspace(username: str):
 
 def can_access_workspace_path(rel_path: str, current_user: Optional[Dict[str, Any]], write: bool = False) -> bool:
     """
-    Enforces Databricks workspace access control:
+    Workspace access control:
     - Users have full access to Users/<their_username> and Shared/
     - Admin has full access to all paths
     - Regular users cannot read or modify other users' private directories (Users/<other_user>)
@@ -96,7 +96,7 @@ def can_access_workspace_path(rel_path: str, current_user: Optional[Dict[str, An
 
 
 def init_workspace_directories():
-    """Ensures standard Databricks directory hierarchy (Users/<users>, Shared) exists."""
+    """Ensures the workspace folders (Users/<users>, Shared) exist."""
     os.makedirs(NOTEBOOKS_DIR, exist_ok=True)
     users_dir = os.path.join(NOTEBOOKS_DIR, "Users")
     shared_dir = os.path.join(NOTEBOOKS_DIR, "Shared")
@@ -137,8 +137,8 @@ def create_blank_notebook(full_path: str, title: str = "New Lakehouse Notebook",
     if t in ("pyspark", "spark", "sqlframe"):
         md_text = [
             f"# {clean_title}\n",
-            "PySpark notebook created in Databricks Local Studio.\n",
-            "- **Engine**: SQLFrame + DuckDB (Databricks PySpark API without JVM overhead)\n",
+            "PySpark notebook created in Data Kiln Works.\n",
+            "- **Engine**: SQLFrame + DuckDB (the PySpark API without a JVM)\n",
             "- **Default Warehouse**: `/workspace/warehouse` (pre-initialized as `spark`)\n",
             "- **Preloaded Globals**: `spark`, `dbutils`, `display()`, `%sql` / `%%sql`"
         ]
@@ -154,7 +154,7 @@ def create_blank_notebook(full_path: str, title: str = "New Lakehouse Notebook",
     else:
         md_text = [
             f"# {clean_title}\n",
-            "Python & DuckDB notebook created in Databricks Local Studio.\n",
+            "Python & DuckDB notebook created in Data Kiln Works.\n",
             "- **Engine**: DuckDB + duckrun (Direct Delta Lake queries)\n",
             "- **Default Warehouse**: `/workspace/warehouse` (pre-initialized as `conn`)\n",
             "- **Preloaded Globals**: `conn`, `dbutils`, `display()`, `%sql` / `%%sql`"

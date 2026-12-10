@@ -80,7 +80,7 @@ from web.warehouses import (
 from web.ray_engine import ray_manager, RAY_INSTALLED
 from web import studio_version
 
-logger = logging.getLogger("databricks_studio")
+logger = logging.getLogger("localspark.studio")
 logging.basicConfig(level=logging.INFO)
 
 app = FastAPI(title="Data Kiln Works Studio", version="2.4.0", docs_url="/api/docs", redoc_url="/api/redoc")
@@ -7622,7 +7622,7 @@ async def delete_dbt_model_endpoint(model_name: str, current_user: Dict[str, Any
         raise HTTPException(status_code=400, detail=str(e))
 
 
-# ==================== DATABRICKS GENIE (TEXT-TO-SQL) APIS ====================
+# ==================== GENIE (TEXT-TO-SQL) APIS ====================
 
 class GenieAskPayload(BaseModel):
     prompt: str

@@ -17,8 +17,8 @@ BRAND_ASSETS_DIR = os.path.join(METADATA_DIR, "brand_assets")
 
 # Default brand configuration
 DEFAULT_BRAND_CONFIG = {
-    "company_name": "Databricks Local Studio",
-    "app_title": "Databricks Local Studio",
+    "company_name": "Data Kiln Works",
+    "app_title": "Data Kiln Works",
     "logo_url": None,
     "logo_dark_url": None,
     "favicon_url": None,
@@ -31,7 +31,7 @@ DEFAULT_BRAND_CONFIG = {
     "sidebar_bg": "#0b111e",
     "panel_bg": "#141b2d",
     "border_color": "#1e293b",
-    "footer_text": "Powered by Databricks Local Studio",
+    "footer_text": "Powered by Data Kiln Works",
     "show_footer": True,
     "custom_css": "",
     "login_message": "Welcome back! Sign in to continue.",
