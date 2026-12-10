@@ -7,7 +7,7 @@ DuckDB's delta extension once (here the compose network; a plain bridge network 
     docker run --rm --network datakilnworks_default -v "$PWD/web:/workspace/web:ro" -v "$PWD/scratch:/workspace/scratch:ro" \
         localspark-lakehouse-notebook python /workspace/scratch/test_kernel_isolation.py
 
-Checks: kernels run under a per-user uid, cannot read .metadata, the studio's environment, /proc/1/environ or another user's kernel
+Checks: kernels run under a per-user uid, cannot read .metadata or the workspace (another user's notebook), the studio's environment, /proc/1/environ or another user's kernel
 files; still read and write warehouse tables; notebook query history is attributed to the kernel's owner and a planted symlink
 spool is never read; a Papermill run uses the owner's uid; non-root refuses (fail closed).
 """
@@ -26,7 +26,9 @@ os.environ.update({
     "NOTEBOOK_KERNEL_HOME_ROOT": os.path.join(ROOT, "homes"),
     "GIT_TOKEN": "leaky-git-token", "INIT_ADMIN_PASSWORD_HASH": "leaky-hash",
 })
-os.makedirs(os.environ["NOTEBOOKS_DIR"])
+os.makedirs(os.path.join(os.environ["NOTEBOOKS_DIR"], "Users", "bob"))
+with open(os.path.join(os.environ["NOTEBOOKS_DIR"], "Users", "bob", "private.ipynb"), "w") as f:
+    f.write("BOB-PRIVATE")                              # 0644 in 0755 folders, as the workspace was before the fix
 sys.path.insert(0, "/workspace")
 
 FAILS = []
@@ -109,7 +111,7 @@ probe = """
 import os, json
 r = {}
 for name, p in [("jwt", os.environ["WAREHOUSE_DIR"] + "/.metadata/jwt_secret"), ("vol", os.environ["WAREHOUSE_DIR"] + "/.metadata/volumes.json"),
-                ("environ1", "/proc/1/environ"), ("root", "/root/.ipython/profile_default/startup/00_databricks_shim.py")]:
+                ("environ1", "/proc/1/environ"), ("bobnb", os.environ["NOTEBOOKS_DIR"] + "/Users/bob/private.ipynb"), ("root", "/root/.ipython/profile_default/startup/00_databricks_shim.py")]:
     try:
         open(p).read(); r[name] = "READ"
     except Exception as e:
@@ -118,6 +120,10 @@ try:
     os.listdir(os.environ["WAREHOUSE_DIR"] + "/.metadata"); r["ls"] = "READ"
 except Exception as e:
     r["ls"] = type(e).__name__
+try:
+    os.listdir(os.environ["NOTEBOOKS_DIR"]); r["lsnb"] = "READ"
+except Exception as e:
+    r["lsnb"] = type(e).__name__
 r["env"] = sorted(os.environ)
 print(json.dumps(r))
 """
@@ -130,6 +136,9 @@ check("kernel cannot read the JWT secret", r.get("jwt") == "PermissionError", st
 check("kernel cannot read a world-readable file in .metadata", r.get("vol") == "PermissionError", str(r))
 check("kernel cannot list .metadata", r.get("ls") == "PermissionError", str(r))
 check("kernel cannot read the studio's /proc/1/environ", r.get("environ1") == "PermissionError", str(r))
+check("kernel cannot read another user's notebook in the workspace", r.get("bobnb") == "PermissionError", str(r))
+check("kernel cannot list the workspace", r.get("lsnb") == "PermissionError", str(r))
+check("the workspace folder is root-only", (os.stat(os.environ["NOTEBOOKS_DIR"]).st_mode & 0o777) == 0o700)
 check("kernel cannot read /root", r.get("root") == "PermissionError", str(r))
 check("no studio secret in the kernel's environment", not {"GIT_TOKEN", "INIT_ADMIN_PASSWORD_HASH"} & set(r.get("env", [])), str(r.get("env")))
 out, errs, _ = run(alice, "print(open('/proc/self/environ','rb').read().count(b'leaky'))")

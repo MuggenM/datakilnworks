@@ -34,6 +34,7 @@ from typing import Dict, Optional
 logger = logging.getLogger("localspark.kernel_isolation")
 
 WAREHOUSE_DIR = os.getenv("WAREHOUSE_DIR", "/workspace/warehouse")
+NOTEBOOKS_DIR = os.getenv("NOTEBOOKS_DIR", "/workspace/notebooks")
 META_DIR = os.path.join(WAREHOUSE_DIR, ".metadata")
 UID_MAP = os.path.join(META_DIR, "kernel_uids.json")
 HOME_ROOT = os.getenv("NOTEBOOK_KERNEL_HOME_ROOT", "/var/lib/dkw-kernels")
@@ -230,6 +231,26 @@ def _lock_secrets_dirs() -> set:
     return out
 
 
+def lock_workspace(notebooks_dir: Optional[str] = None) -> bool:
+    """The workspace (every user's notebooks and files) is root-only: only the studio reads it, under its own access rule
+    (`workspace.can_access_workspace_path`). Kernels start in their own home and never need it; before this a local kernel
+    (admins, or power users with GOVERNANCE_NOTEBOOK_EXECUTION=sandbox) could read every user's private folder. Only the
+    top folder is changed (a link there is not followed), so files keep their modes."""
+    path = notebooks_dir or NOTEBOOKS_DIR
+    try:
+        os.makedirs(path, exist_ok=True)
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            if stat.S_IMODE(os.fstat(fd).st_mode) != 0o700:
+                os.fchmod(fd, 0o700)
+        finally:
+            os.close(fd)
+        return True
+    except OSError as exc:
+        logger.error(f"could not restrict the workspace folder {path}: {exc}")
+        return False
+
+
 def prepare_studio() -> None:
     """Called at studio start: umask for group-writable data, `.metadata` locked down, home root, data group permissions."""
     os.umask(0o002)
@@ -247,6 +268,7 @@ def prepare_studio() -> None:
         _lock_secrets_dirs()
     except OSError as exc:
         logger.error(f"could not restrict {META_DIR}: {exc}")
+    lock_workspace()
 
     def _walk():
         try:
