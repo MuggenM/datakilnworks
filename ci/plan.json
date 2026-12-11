@@ -535,6 +535,9 @@
   },
   {
    "name": "copilot_llm_ui"
+  },
+  {
+   "name": "mobile_ui"
   }
  ]
 }
