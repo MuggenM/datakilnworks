@@ -85,7 +85,7 @@ def main():
             "{{ config(materialized='table') }}\nselect department, max(employee_name) as top_person, count(*) as n from {{ ref('stg_employees') }} group by department\n")
 
         w = lambda t, **c: write_deltalake(os.path.join(WH, "dbo", t), pa.table(c))
-        w("silver_employees", name=["ann", "bob", "cy", "di"], department=["eng", "eng", "ops", "ops"], salary=[100.0, 120.0, 80.0, 90.0],
+        w("silver_employees", full_name=["ann", "bob", "cy", "di"], department=["eng", "eng", "ops", "ops"], salary=[100.0, 120.0, 80.0, 90.0],
           hire_date=[datetime.date(2020, 1, 1)] * 4, bonus_estimate=[1.0, 2.0, 3.0, 4.0])
         w("dim_products", product_id=[1, 2, 3], product_name=["x", "y", "z"], category=["c1", "c1", "c2"], price=[10.0, 20.0, 30.0], stock_qty=[10, 40, 100])
         w("nyse_tickers", ticker=["A", "B"], cap=[1, 2])
@@ -100,8 +100,8 @@ def main():
         client = TestClient(app_module.app)
 
         store.init_governance_db()
-        # a governed source: silver_employees.name is pii (masked for everyone but admin), the table carries a table-level tag
-        tags.set_tag(catalog="warehouse", schema_name="dbo", table_name="silver_employees", column_name="name", tag_key="pii", tag_value="name")
+        # a governed source: silver_employees.full_name is pii (masked for everyone but admin), the table carries a table-level tag
+        tags.set_tag(catalog="warehouse", schema_name="dbo", table_name="silver_employees", column_name="full_name", tag_key="pii", tag_value="name")
         tags.set_tag(catalog="warehouse", schema_name="dbo", table_name="silver_employees", tag_key="sensitivity", tag_value="confidential")
         policies.create_policy({"name": "Mask PII", "tag_key": "pii", "mask_type": "redact", "except_roles": ["admin"]})
 
@@ -176,7 +176,7 @@ def main():
         check("opening a view model or an unknown model is refused", client.post("/api/dbt/models/stg_employees/open", cookies=admin).status_code == 400 and client.post("/api/dbt/models/nope/open", cookies=admin).status_code == 404)
 
         print("\n6. Derived tags are refreshed, not left behind")
-        tags.unset_tag(catalog="warehouse", schema_name="dbo", table_name="silver_employees", column_name="name", tag_key="pii")
+        tags.unset_tag(catalog="warehouse", schema_name="dbo", table_name="silver_employees", column_name="full_name", tag_key="pii")
         client.post("/api/dbt/run", json={"action": "run"}, cookies=admin)
         check("removing the source tag removes the derived one on the next run", "pii" not in tag_of("dbt", "fct_names", "top_person"), tag_of("dbt", "fct_names", "top_person"))
 

@@ -2,7 +2,7 @@
 
 with source_data as (
     select
-        name as employee_name,
+        full_name as employee_name,
         department,
         salary,
         hire_date,

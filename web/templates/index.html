@@ -24874,7 +24874,7 @@
 
           // The sample models are formulas: ai_predict() marks its result as a demo, ai_score() refuses them.
           const demos = {
-            employee_turnover_predictor: ["'tenure_years', 2.5, 'salary', salary, 'satisfaction_score', 0.45, 'overtime_hours', 12.0", 'silver_employees', 'name, department', 'turnover_probability', 'risk_tier'],
+            employee_turnover_predictor: ["'tenure_years', 2.5, 'salary', salary, 'satisfaction_score', 0.45, 'overtime_hours', 12.0", 'silver_employees', 'full_name, department', 'turnover_probability', 'risk_tier'],
             equipment_failure_forecaster: ["'vibration_rms', 4.5, 'temperature_c', temp_c, 'pressure_psi', 120.0, 'operating_hours', 5200", 'silver_telemetry', 'device_id, sensor_type', 'failure_probability', 'alert_level']
           };
           if (demos[name]) {
