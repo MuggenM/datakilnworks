@@ -98,7 +98,7 @@
       }
     })();
   </script>
-  <!-- Chart.js and Apache ECharts for Lakeview Dashboards (loaded before Monaco AMD loader) -->
+  <!-- Chart.js and Apache ECharts for dashboards (loaded before Monaco AMD loader) -->
   <script src="/static/qrcode.js"></script>
   <script src="/static/dag.js"></script>
   <script src="/static/chart.min.js"></script>
@@ -1180,7 +1180,7 @@
           </button>
           <button @click="currentView = 'dashboards'; if(!currentDashboard) loadDashboards();" :class="currentView === 'dashboards' ? 'bg-slate-100 dark:bg-dbx-hover text-slate-900 dark:text-white border-l-2 border-indigo-600 dark:border-indigo-400 font-semibold' : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 hover:text-slate-900 dark:hover:bg-dbx-panel dark:hover:text-slate-200'" class="w-full flex items-center space-x-2.5 px-2.5 py-1.5 rounded-r text-xs transition text-left">
             <i class="ph ph-chart-line-up text-base text-indigo-600 dark:text-indigo-400"></i>
-            <span class="flex-1">Lakeview Dashboards</span>
+            <span class="flex-1">Dashboards</span>
             <span class="text-[9px] px-1 py-0.2 bg-indigo-100 dark:bg-indigo-950 text-indigo-800 dark:text-indigo-300 rounded border border-indigo-300/80 dark:border-indigo-800/80 font-mono font-semibold">BI</span>
           </button>
           <button @click="currentView = 'apps'; loadApps();" :class="currentView === 'apps' ? 'bg-slate-100 dark:bg-dbx-hover text-slate-900 dark:text-white border-l-2 border-violet-600 dark:border-violet-400 font-semibold' : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 hover:text-slate-900 dark:hover:bg-dbx-panel dark:hover:text-slate-200'" class="w-full flex items-center space-x-2.5 px-2.5 py-1.5 rounded-r text-xs transition text-left" data-testid="nav-apps">
@@ -1195,7 +1195,7 @@
           </button>
           <button @click="currentView = 'genie'; initGenie();" :class="currentView === 'genie' ? 'bg-slate-100 dark:bg-dbx-hover text-slate-900 dark:text-white border-l-2 border-fuchsia-600 dark:border-fuchsia-400 font-semibold' : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 hover:text-slate-900 dark:hover:bg-dbx-panel dark:hover:text-slate-200'" class="w-full flex items-center space-x-2.5 px-2.5 py-1.5 rounded-r text-xs transition text-left">
             <i class="ph ph-sparkle text-base text-fuchsia-600 dark:text-fuchsia-400"></i>
-            <span class="flex-1">Genie Space</span>
+            <span class="flex-1">Ask Data</span>
             <span class="text-[9px] px-1 py-0.2 bg-fuchsia-100 dark:bg-fuchsia-950 text-fuchsia-800 dark:text-fuchsia-300 rounded border border-fuchsia-300/80 dark:border-fuchsia-800/80 font-mono font-semibold">AI</span>
           </button>
           <button @click="currentView = 'sql_warehouses'; fetchSqlWarehouses();" :class="currentView === 'sql_warehouses' ? 'bg-slate-100 dark:bg-dbx-hover text-slate-900 dark:text-white border-l-2 border-emerald-600 dark:border-emerald-400 font-semibold' : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 hover:text-slate-900 dark:hover:bg-dbx-panel dark:hover:text-slate-200'" class="w-full flex items-center space-x-2.5 px-2.5 py-1.5 rounded-r text-xs transition text-left">
@@ -1225,7 +1225,7 @@
           </button>
           <button @click="currentView = 'autoloader'; initAutoLoader();" :class="currentView === 'autoloader' ? 'bg-slate-100 dark:bg-dbx-hover text-slate-900 dark:text-white border-l-2 border-emerald-600 dark:border-emerald-400 font-semibold' : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 hover:text-slate-900 dark:hover:bg-dbx-panel dark:hover:text-slate-200'" class="w-full flex items-center space-x-2.5 px-2.5 py-1.5 rounded-r text-xs transition text-left">
             <i class="ph ph-folder-notch-open text-base text-emerald-600 dark:text-emerald-400"></i>
-            <span class="flex-1">Auto-Loader</span>
+            <span class="flex-1">File Ingestion</span>
             <span class="text-[9px] px-1.5 py-0.2 bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 rounded border border-emerald-300/80 dark:border-emerald-800/80 font-mono font-semibold" x-text="autoloaderPipelines.length + ' pipes'"></span>
           </button>
         </div>
@@ -1690,7 +1690,7 @@
             <h2 class="text-xl font-bold text-slate-900 dark:text-white flex items-center space-x-2">
               <i class="ph ph-shield-check text-emerald-600 dark:text-emerald-400"></i><span>Tags &amp; Masking Policies</span>
             </h2>
-            <p class="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-3xl">Tag catalogs, schemas, tables and columns, then write one masking policy against a tag. Masks are applied at query time to every path that reads data (SQL editor, dashboards, previews, exports, Genie, jobs).</p>
+            <p class="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-3xl">Tag catalogs, schemas, tables and columns, then write one masking policy against a tag. Masks are applied at query time to every path that reads data (SQL editor, dashboards, previews, exports, Ask Data, jobs).</p>
           </div>
           <button @click="initGovernance()" class="px-3 py-1.5 text-xs rounded border border-slate-300 dark:border-dbx-border text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-dbx-hover flex items-center space-x-1.5"><i class="ph ph-arrows-clockwise"></i><span>Refresh</span></button>
         </div>
@@ -1937,7 +1937,7 @@
         </div>
       </div>
 
-      <!-- ================= 0B. VOLUME AUTO-LOADER VIEW ================= -->
+      <!-- ================= 0B. FILE INGESTION VIEW ================= -->
       <div x-show="currentView === 'autoloader'" class="flex-1 flex flex-col overflow-y-auto p-6 space-y-6">
         <!-- Header -->
         <div class="flex items-center justify-between border-b border-dbx-border pb-4">
@@ -1945,14 +1945,14 @@
             <div class="flex items-center space-x-2 text-xs text-slate-400 mb-1">
               <span>Data Engineering</span>
               <span>/</span>
-              <span class="text-slate-200 font-medium">Volume Auto-Loader</span>
+              <span class="text-slate-200 font-medium">File Ingestion</span>
             </div>
             <h1 class="text-xl font-bold text-slate-900 dark:text-white tracking-tight flex items-center space-x-2">
-              <span>Volume Auto-Loader</span>
+              <span>File Ingestion</span>
               <span class="text-xs px-2 py-0.5 rounded bg-emerald-950 text-emerald-400 border border-emerald-800/80 font-mono">Folder Ingestion Daemon</span>
               <span class="text-xs px-2 py-0.5 rounded bg-blue-950 text-blue-400 border border-blue-800/80 font-mono">Delta Lake ACID</span>
             </h1>
-            <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Watches Unity Catalog Volumes in real-time, auto-ingesting incoming CSV, JSON, and Parquet batches into governed Delta tables with schema evolution and exactly-once idempotency.</p>
+            <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Watches volumes in real time, auto-ingesting incoming CSV, JSON, and Parquet batches into governed Delta tables with schema evolution and exactly-once idempotency.</p>
           </div>
 
           <div class="flex items-center space-x-2">
@@ -2045,8 +2045,8 @@
         <div x-show="autoloaderTab === 'pipelines'" class="space-y-4">
           <div x-show="autoloaderPipelines.length === 0" class="p-12 text-center bg-white dark:bg-dbx-panel border border-slate-200 dark:border-dbx-border rounded-xl space-y-3">
             <i class="ph ph-folder-notch-open text-4xl text-slate-400"></i>
-            <h3 class="text-base font-semibold text-slate-900 dark:text-white">No Auto-Loader Pipelines Configured</h3>
-            <p class="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">Create a pipeline to watch a Unity Catalog Volume folder. Any new CSV, Parquet, or JSON files dropped into the folder will automatically append to Delta Lake.</p>
+            <h3 class="text-base font-semibold text-slate-900 dark:text-white">No Ingestion Pipelines Configured</h3>
+            <p class="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">Create a pipeline to watch a volume folder. Any new CSV, Parquet, or JSON files dropped into the folder will automatically append to Delta Lake.</p>
             <button @click="showCreatePipelineModal = true" class="px-4 py-2 bg-dbx-orange hover:bg-dbx-orange/90 text-white rounded text-xs font-semibold transition">
               Create First Pipeline
             </button>
@@ -2201,7 +2201,7 @@
                   </div>
                   <button @click="createPipelineFromVolume(selectedVolume)" class="px-3 py-1.5 bg-dbx-orange hover:bg-dbx-orange/90 text-white rounded text-xs font-semibold shadow transition flex items-center space-x-1.5">
                     <i class="ph ph-lightning text-sm"></i>
-                    <span>Create Auto-Loader Pipeline</span>
+                    <span>Create Ingestion Pipeline</span>
                   </button>
                 </div>
 
@@ -2211,7 +2211,7 @@
                   <input type="file" x-ref="volumeFileInput" @change="uploadVolumeFile($event)" class="hidden" accept=".csv,.parquet,.pq,.json,.jsonl,.ndjson">
                   <i class="ph ph-upload-simple text-2xl text-sky-500" :class="{ 'animate-bounce': isUploadingVolumeFile }"></i>
                   <span class="text-xs font-semibold text-slate-700 dark:text-slate-200" x-text="isUploadingVolumeFile ? 'Uploading file...' : 'Drop data file here or click to upload into volume'"></span>
-                  <span class="text-[10px] text-slate-400">Supports .csv, .parquet, .json (Auto-Loader will immediately detect and load new files)</span>
+                  <span class="text-[10px] text-slate-400">Supports .csv, .parquet, .json (the pipeline will immediately detect and load new files)</span>
                 </div>
 
                 <!-- Files Table -->
@@ -2280,7 +2280,7 @@
           <div class="p-3 border-b border-dbx-border flex items-center justify-between">
             <div class="flex items-center space-x-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200">
               <i class="ph ph-tree-structure text-sm text-dbx-blue"></i>
-              <span>Unity Catalog</span>
+              <span>Catalog</span>
             </div>
             <div class="flex items-center space-x-1">
               <button @click="toggleAllSchemas()" class="text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white text-xs p-1 rounded hover:bg-slate-100 dark:hover:bg-dbx-hover transition" :title="allSchemasExpanded ? 'Collapse All Schemas' : 'Expand All Schemas'">
@@ -2376,7 +2376,7 @@
                           </button>
                         </template>
 
-                        <!-- Registered ML Models (Unity Catalog 3-Level Governance) -->
+                        <!-- Registered ML Models (3-Level catalog Governance) -->
                         <template x-for="mdl in (schema.models || [])" :key="mdl.name">
                           <button @click="selectModel(mdl, cat.id, schema.name)" :class="selectedModel && selectedModel.name === mdl.name && (selectedModel.catalog_name || 'warehouse') === cat.id ? 'bg-purple-50 dark:bg-purple-950/40 text-purple-900 dark:text-purple-200 border-l-2 border-purple-500' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-dbx-hover/50'" class="w-full flex items-center justify-between px-2 py-1 rounded text-left transition text-xs">
                             <div class="flex items-center space-x-1.5 truncate">
@@ -2971,7 +2971,7 @@
             </div>
           </template>
 
-          <!-- Model Inspection Details Pane (Unity Catalog 3-Level Governance) -->
+          <!-- Model Inspection Details Pane (3-Level catalog Governance) -->
           <template x-if="selectedModel && !selectedTable">
             <div class="flex-1 flex flex-col overflow-hidden bg-white dark:bg-slate-950">
               <!-- Model Header with Breadcrumb & Primary Actions -->
@@ -2982,7 +2982,7 @@
                     <span class="text-slate-400">/</span>
                     <span class="text-xs px-2 py-0.5 rounded bg-purple-100 dark:bg-purple-950 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800/60 font-mono flex items-center space-x-1">
                       <i class="ph ph-cpu text-[11px]"></i>
-                      <span>Unity Catalog Model</span>
+                      <span>Catalog Model</span>
                     </span>
                   </div>
                   <div class="flex items-center space-x-3 mt-1 flex-wrap gap-y-1">
@@ -3045,9 +3045,9 @@
                   <div class="bg-purple-50 dark:bg-purple-950/20 border border-purple-200 dark:border-purple-800/40 rounded-lg p-3 text-xs flex items-start space-x-3">
                     <i class="ph ph-info text-base text-purple-600 dark:text-purple-400 mt-0.5 shrink-0"></i>
                     <div>
-                      <p class="font-semibold text-purple-900 dark:text-purple-200">Unity Catalog 3-Level Governance with Model Aliases</p>
+                      <p class="font-semibold text-purple-900 dark:text-purple-200">3-Level Catalog Governance with Model Aliases</p>
                       <p class="text-purple-800/80 dark:text-purple-300/80 mt-0.5 leading-relaxed">
-                        Models in Unity Catalog are governed under <span class="font-mono font-bold" x-text="(selectedModel.catalog_name || 'warehouse') + '.' + (selectedModel.schema_name || 'dbo') + '.' + selectedModel.name"></span>.
+                        Models in the catalog are governed under <span class="font-mono font-bold" x-text="(selectedModel.catalog_name || 'warehouse') + '.' + (selectedModel.schema_name || 'dbo') + '.' + selectedModel.name"></span>.
                         Assign the <span class="font-mono font-semibold text-amber-700 dark:text-amber-300">@champion</span> alias to designate the production-serving model version, and <span class="font-mono font-semibold text-blue-700 dark:text-blue-300">@challenger</span> for A/B testing and performance benchmarking directly in SQL.
                       </p>
                     </div>
@@ -3224,7 +3224,7 @@
                 <div x-show="modelActiveTab === 'governance'" class="space-y-4">
                   <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div class="border border-slate-200 dark:border-dbx-border rounded-lg p-4 bg-white dark:bg-slate-900/60 space-y-3">
-                      <h4 class="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">Unity Catalog Metadata</h4>
+                      <h4 class="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">Catalog Metadata</h4>
                       <div class="space-y-2 text-xs">
                         <div class="flex justify-between py-1 border-b border-slate-100 dark:border-dbx-border/40">
                           <span class="text-slate-500">Catalog</span>
@@ -3271,7 +3271,7 @@
                           <span class="text-slate-500">Lineage Status</span>
                           <span class="text-emerald-600 dark:text-emerald-400 font-medium flex items-center space-x-1">
                             <i class="ph ph-check-circle text-xs"></i>
-                            <span>Governed in Unity Catalog</span>
+                            <span>Governed in the catalog</span>
                           </span>
                         </div>
                       </div>
@@ -3285,7 +3285,7 @@
           <template x-if="!selectedTable && !selectedModel">
             <div class="flex-1 flex flex-col items-center justify-center text-slate-500 space-y-3">
               <i class="ph ph-tree-structure text-5xl text-slate-700"></i>
-              <p class="text-sm">Select a Delta table or ML model from the left Unity Catalog tree to inspect</p>
+              <p class="text-sm">Select a Delta table or ML model from the left catalog tree to inspect</p>
             </div>
           </template>
         </div>
@@ -4832,7 +4832,7 @@
               <div class="text-slate-300">PySpark DataFrame API</div>
               <div class="text-slate-300">Delta Lake Storage (S3/ADLS)</div>
               <div class="text-slate-300">Photon / Spark JVM Clusters</div>
-              <div class="text-slate-300">Unity Catalog Metastore</div>
+              <div class="text-slate-300">Catalog Metastore</div>
               <div class="text-slate-300">Cloud workspace & SQL editor</div>
             </div>
             <div class="p-3 bg-slate-900/80 rounded border border-dbx-border space-y-1.5">
@@ -5928,7 +5928,7 @@
         </div>
       </div>
 
-      <!-- ================= 5. LAKEVIEW DASHBOARDS VIEW ================= -->
+      <!-- ================= 5. DASHBOARDS VIEW ================= -->
       <div x-show="currentView === 'dashboards'" class="flex-1 flex flex-col overflow-hidden">
         <!-- Dashboard Top Toolbar -->
         <div class="h-14 border-b border-slate-200 dark:border-dbx-border bg-white dark:bg-dbx-sidebar/80 px-6 flex items-center justify-between shrink-0">
@@ -6153,7 +6153,7 @@
             </div>
             <div class="text-center">
               <h3 class="text-sm font-semibold text-white">No widgets in this dashboard yet</h3>
-              <p class="text-xs text-slate-400 mt-1 max-w-sm">Build your Lakeview dashboard by adding real-time SQL-backed charts, KPI metrics, or data tables.</p>
+              <p class="text-xs text-slate-400 mt-1 max-w-sm">Build your dashboard by adding real-time SQL-backed charts, KPI metrics, or data tables.</p>
             </div>
             <button @click="openAddWidgetModal()" class="px-4 py-2 bg-dbx-orange hover:bg-dbx-orange/90 text-white text-xs font-semibold rounded shadow transition flex items-center space-x-2">
               <i class="ph ph-plus"></i>
@@ -6934,7 +6934,7 @@
                 <option value="ALL">All Sources</option>
                 <option value="SQL_EDITOR">SQL Editor</option>
                 <option value="NOTEBOOK">Notebook</option>
-                <option value="DASHBOARD">Lakeview Dashboard</option>
+                <option value="DASHBOARD">Dashboard</option>
                 <option value="INGESTION">Data Ingestion</option>
               </select>
             </div>
@@ -8233,7 +8233,7 @@
 
       <!-- ================= 8. GENIE (CONVERSATIONAL TEXT-TO-SQL) VIEW ================= -->
       <div x-show="currentView === 'genie'" class="flex-1 flex flex-col overflow-hidden">
-        <!-- Genie Top Toolbar -->
+        <!-- Ask Data top Toolbar -->
         <div class="h-14 border-b border-slate-200 dark:border-dbx-border bg-white dark:bg-dbx-sidebar/80 px-6 flex items-center justify-between shrink-0">
           <div class="flex items-center space-x-3">
             <div class="h-8 w-8 rounded bg-fuchsia-100 dark:bg-fuchsia-950/80 border border-fuchsia-300 dark:border-fuchsia-800 text-fuchsia-700 dark:text-fuchsia-400 flex items-center justify-center shrink-0 shadow-xs">
@@ -8275,7 +8275,7 @@
           </div>
         </div>
 
-        <!-- Genie Workspace: Left Threads History + Right Chat Flow -->
+        <!-- Ask Data workspace: Left Threads History + Right Chat Flow -->
         <div class="flex-1 flex overflow-hidden">
           <!-- Left Sidebar: Conversations & Tables Context -->
           <div class="w-72 border-r border-dbx-border bg-slate-950/40 flex flex-col overflow-hidden shrink-0">
@@ -8339,7 +8339,7 @@
                 <div class="space-y-2">
                   <h3 class="text-xl font-bold text-white">Ask AI Query Assistant Anything</h3>
                   <p class="text-xs text-slate-400 leading-relaxed max-w-lg mx-auto">
-                    Genie understands your Unity Catalog schemas and generates vectorized DuckDB SQL queries with live data visualizations and explanations.
+                    Ask Data understands your catalog schemas and generates vectorized DuckDB SQL queries with live data visualizations and explanations.
                   </p>
                 </div>
 
@@ -8378,7 +8378,7 @@
                     </div>
                   </div>
 
-                  <!-- Assistant (Genie) Message -->
+                  <!-- Assistant (Ask Data) Message -->
                   <div x-show="msg.role === 'assistant'" class="flex space-x-3 max-w-4xl">
                     <div class="h-8 w-8 rounded-full bg-fuchsia-950 border border-fuchsia-700 text-fuchsia-400 flex items-center justify-center shrink-0 shadow">
                       <i class="ph ph-sparkle text-sm"></i>
@@ -8388,7 +8388,7 @@
                       <!-- Assistant Header -->
                       <div class="flex items-center justify-between text-[11px] pb-2 border-b border-dbx-border/60">
                         <div class="flex items-center space-x-2">
-                          <span class="font-bold text-white">Genie AI</span>
+                          <span class="font-bold text-white">Ask Data</span>
                           <span class="text-[9px] px-1.5 py-0.2 bg-slate-900 text-fuchsia-300 rounded font-mono border border-dbx-border" x-text="(msg.provider || 'AI') + ' : ' + (msg.model || '')"></span>
                         </div>
                         <div class="text-[10px] text-slate-400 font-mono flex items-center space-x-2">
@@ -8498,7 +8498,7 @@
                 </div>
                 <div class="bg-dbx-panel border border-dbx-border rounded-xl px-4 py-2.5 text-xs text-slate-300 flex items-center space-x-2 shadow">
                   <i class="ph ph-spinner animate-spin text-fuchsia-400 text-sm"></i>
-                  <span>Genie is analyzing schema and generating SQL query...</span>
+                  <span>Analyzing the schema and generating a SQL query...</span>
                 </div>
               </div>
             </div>
@@ -8510,7 +8510,7 @@
                   <textarea
                     x-model="genieInputPrompt"
                     @keydown.enter.exact.prevent="submitGeniePrompt()"
-                    placeholder="Ask Genie a question about your tables (e.g. 'Show me average salary by department')..."
+                    placeholder="Ask a question about your tables (e.g. 'Show me average salary by department')..."
                     rows="2"
                     class="w-full bg-slate-950 border border-dbx-border rounded-xl px-4 py-2.5 pr-24 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-fuchsia-500 resize-none leading-relaxed shadow-inner"
                     :disabled="isGenieThinking"
@@ -9937,7 +9937,7 @@
                       <span class="text-xs font-mono font-bold text-slate-800 dark:text-slate-200 truncate" x-text="n.name"></span>
                     </div>
                     <div class="flex items-center justify-between text-[10px] text-slate-500">
-                      <span class="uppercase font-semibold" x-text="n.node_type === 'VOLUME' ? 'VOLUME / AUTO-LOADER' : 'FILE / INGESTION'"></span>
+                      <span class="uppercase font-semibold" x-text="n.node_type === 'VOLUME' ? 'VOLUME / INGESTION' : 'FILE / INGESTION'"></span>
                       <span class="text-emerald-600 dark:text-emerald-400 font-mono font-semibold" x-text="getNodeConnectionsCount(n.id) + ' edges'"></span>
                     </div>
                   </div>
@@ -10235,17 +10235,17 @@
             <i class="ph ph-database text-lg"></i>
           </div>
           <h4 class="text-xs font-bold text-white">Explore Catalog</h4>
-          <p class="text-[11px] text-slate-400 mt-1">Browse Unity Catalog tables and Delta commit logs</p>
+          <p class="text-[11px] text-slate-400 mt-1">Browse catalog tables and Delta commit logs</p>
         </button>
 
-        <!-- Lakeview Dashboard -->
+        <!-- Dashboard -->
         <button @click="showNewModal = false; currentView = 'dashboards'; if(!currentDashboard) loadDashboards(); showNewDashboardModal = true" class="p-4 bg-slate-900/90 hover:bg-dbx-hover border border-dbx-border rounded-lg text-left transition group col-span-2">
           <div class="flex items-center space-x-3">
             <div class="h-8 w-8 rounded bg-indigo-950/80 border border-indigo-800 text-indigo-400 flex items-center justify-center shrink-0 group-hover:scale-105 transition">
               <i class="ph ph-chart-line-up text-lg"></i>
             </div>
             <div>
-              <h4 class="text-xs font-bold text-white">Lakeview BI Dashboard</h4>
+              <h4 class="text-xs font-bold text-white">BI Dashboard</h4>
               <p class="text-[11px] text-slate-400">Build interactive charts, live KPI tiles, and executive reports</p>
             </div>
           </div>
@@ -10264,14 +10264,14 @@
           </div>
         </button>
 
-        <!-- Genie AI Conversation -->
+        <!-- Ask Data conversation -->
         <button @click="showNewModal = false; currentView = 'genie'; initGenie(); startNewGenieChat();" class="p-4 bg-slate-900/90 hover:bg-dbx-hover border border-dbx-border rounded-lg text-left transition group col-span-2">
           <div class="flex items-center space-x-3">
             <div class="h-8 w-8 rounded bg-fuchsia-950/80 border border-fuchsia-800 text-fuchsia-400 flex items-center justify-center shrink-0 group-hover:scale-105 transition">
               <i class="ph ph-sparkle text-lg"></i>
             </div>
             <div>
-              <h4 class="text-xs font-bold text-white">Genie AI Chat Space</h4>
+              <h4 class="text-xs font-bold text-white">Ask Data</h4>
               <p class="text-[11px] text-slate-400">Conversational natural language Text-to-SQL exploration powered by local LLM</p>
             </div>
           </div>
@@ -10703,7 +10703,7 @@
       <div class="flex items-center justify-between border-b border-dbx-border pb-3">
         <h3 class="text-sm font-bold text-white flex items-center space-x-2">
           <i class="ph ph-chart-line-up text-indigo-400 text-lg"></i>
-          <span>Create New Lakeview Dashboard</span>
+          <span>Create New Dashboard</span>
         </h3>
         <button @click="showNewDashboardModal = false" class="text-slate-400 hover:text-white text-sm">
           <i class="ph ph-x"></i>
@@ -11448,7 +11448,7 @@
               <button type="button" @click="jobForm.triggers.push({type:'job', job_id:'', on:'success', pipeline_id:'', min_files:1, table:''})" class="text-[11px] text-cyan-400 hover:text-cyan-300">+ trigger</button></div>
             <template x-for="(tr, ti) in jobForm.triggers" :key="ti">
               <div class="grid grid-cols-12 gap-1.5 text-xs items-center">
-                <select x-model="tr.type" class="col-span-3 bg-slate-950 border border-dbx-border rounded px-1 py-1 text-cyan-300"><option value="job">after another job</option><option value="autoloader">Auto-Loader ingested files</option><option value="table">Delta table changed</option></select>
+                <select x-model="tr.type" class="col-span-3 bg-slate-950 border border-dbx-border rounded px-1 py-1 text-cyan-300"><option value="job">after another job</option><option value="autoloader">Ingestion pipeline loaded files</option><option value="table">Delta table changed</option></select>
                 <template x-if="tr.type === 'job'"><div class="col-span-8 grid grid-cols-8 gap-1.5">
                   <select x-model="tr.job_id" class="col-span-5 bg-slate-950 border border-dbx-border rounded px-1 py-1 font-mono text-white"><option value="">- job -</option><template x-for="j in jobs.filter(j => j.id !== jobForm.id)" :key="j.id"><option :value="j.id" x-text="j.name + ' (' + j.id + ')'"></option></template></select>
                   <select x-model="tr.on" class="col-span-3 bg-slate-950 border border-dbx-border rounded px-1 py-1 text-white"><option value="success">succeeds</option><option value="failure">fails</option><option value="completion">finishes</option></select></div></template>
@@ -12206,7 +12206,7 @@
     </div>
   </div>
 
-  <!-- Modal: Connections (HTTP(S)/REST and SFTP sources for Auto-Loader) -->
+  <!-- Modal: Connections (HTTP(S)/REST and SFTP sources for file ingestion) -->
   <div x-show="dsh.open" x-cloak class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4" @keydown.escape.window="dsh.open = false">
     <div class="bg-white dark:bg-dbx-panel border border-slate-200 dark:border-dbx-border rounded-xl w-full max-w-4xl shadow-2xl p-6 space-y-4 max-h-[92vh] overflow-y-auto text-xs" data-testid="sharing-modal">
       <div class="flex items-center justify-between border-b border-slate-200 dark:border-dbx-border pb-3">
@@ -12449,7 +12449,7 @@
 
         <div x-show="connForm.type === 'kafka'" class="space-y-3" data-testid="conn-kafka">
           <div><label class="block text-slate-400 font-medium mb-1 uppercase text-[10px]">Bootstrap servers</label><input type="text" x-model="connForm.bootstrap_servers" placeholder="broker1:9092, broker2:9092" data-testid="conn-bootstrap" class="w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-3 py-2 text-slate-900 dark:text-white font-mono focus:outline-none focus:border-dbx-orange">
-            <p class="text-[10px] text-slate-500 mt-1">Apache Kafka, Redpanda, Confluent Cloud, MSK... Streams read topics through this connection (Auto-Loader pipelines do not use it).</p></div>
+            <p class="text-[10px] text-slate-500 mt-1">Apache Kafka, Redpanda, Confluent Cloud, MSK... Streams read topics through this connection (ingestion pipelines do not use it).</p></div>
           <div class="grid grid-cols-3 gap-3">
             <div><label class="block text-slate-400 font-medium mb-1 uppercase text-[10px]">Security</label><select x-model="connForm.security_protocol" data-testid="conn-protocol" class="w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-3 py-2 text-slate-900 dark:text-white font-mono focus:outline-none focus:border-dbx-orange"><option value="PLAINTEXT">PLAINTEXT (no login, no TLS)</option><option value="SSL">SSL (TLS)</option><option value="SASL_SSL">SASL_SSL (login + TLS)</option><option value="SASL_PLAINTEXT">SASL_PLAINTEXT (login, no TLS)</option></select></div>
             <div x-show="connForm.security_protocol.startsWith('SASL')"><label class="block text-slate-400 font-medium mb-1 uppercase text-[10px]">SASL mechanism</label><select x-model="connForm.sasl_mechanism" class="w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-3 py-2 text-slate-900 dark:text-white font-mono focus:outline-none focus:border-dbx-orange"><option value="PLAIN">PLAIN</option><option value="SCRAM-SHA-256">SCRAM-SHA-256</option><option value="SCRAM-SHA-512">SCRAM-SHA-512</option></select></div>
@@ -12730,13 +12730,13 @@
     </div>
   </div>
 
-  <!-- Modal: Create Auto-Loader Pipeline -->
+  <!-- Modal: Create ingestion pipeline -->
   <div x-show="showCreatePipelineModal" x-init="$watch('showCreatePipelineModal', open => { if (open) loadAutoloaderTargets(); })" class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4" @keydown.escape.window="showCreatePipelineModal = false">
     <div class="bg-white dark:bg-dbx-panel border border-slate-200 dark:border-dbx-border rounded-xl w-full max-w-lg shadow-2xl p-6 space-y-4" @click.outside="showCreatePipelineModal = false">
       <div class="flex items-center justify-between border-b border-dbx-border pb-3">
         <h3 class="text-base font-bold text-slate-900 dark:text-white flex items-center space-x-2">
           <i class="ph ph-lightning text-dbx-orange"></i>
-          <span>Create Auto-Loader Pipeline</span>
+          <span>Create Ingestion Pipeline</span>
         </h3>
         <button @click="showCreatePipelineModal = false" class="text-slate-400 hover:text-white text-sm">
           <i class="ph ph-x"></i>
@@ -12975,7 +12975,7 @@
       <div class="flex items-center justify-between border-b border-dbx-border pb-3">
         <h3 class="text-base font-bold text-slate-900 dark:text-white flex items-center space-x-2">
           <i class="ph ph-folder-plus text-sky-400"></i>
-          <span>Create Unity Catalog Volume</span>
+          <span>Create Volume</span>
         </h3>
         <button @click="showCreateVolumeModal = false" class="text-slate-400 hover:text-white text-sm">
           <i class="ph ph-x"></i>
@@ -15319,7 +15319,7 @@
 
         <!-- Azure Blob Storage Specific Settings -->
         <div x-show="mountFormTab === 'azure'" data-testid="mount-panel-azure" class="space-y-3 p-3 bg-sky-50/40 dark:bg-sky-950/20 border border-sky-200 dark:border-sky-900/60 rounded-lg">
-          <p class="text-[10px] text-slate-500 dark:text-slate-400">Used as an Auto-Loader <code class="font-mono">azure://</code> source. Not yet queryable as a catalog the way S3 mounts are.</p>
+          <p class="text-[10px] text-slate-500 dark:text-slate-400">Used as a file ingestion <code class="font-mono">azure://</code> source. Not yet queryable as a catalog the way S3 mounts are.</p>
           <div class="grid grid-cols-2 gap-3">
             <div>
               <label class="block text-slate-500 dark:text-slate-400 font-medium mb-1 uppercase text-[10px]">Container</label>
@@ -15348,7 +15348,7 @@
 
         <!-- GCS Specific Settings -->
         <div x-show="mountFormTab === 'gcs'" data-testid="mount-panel-gcs" class="space-y-3 p-3 bg-rose-50/40 dark:bg-rose-950/20 border border-rose-200 dark:border-rose-900/60 rounded-lg">
-          <p class="text-[10px] text-slate-500 dark:text-slate-400">Used as an Auto-Loader <code class="font-mono">gcs://</code> source, through GCS's S3-compatible interoperability API (Cloud Storage &gt; Settings &gt; Interoperability, HMAC keys). Not yet queryable as a catalog the way S3 mounts are.</p>
+          <p class="text-[10px] text-slate-500 dark:text-slate-400">Used as a file ingestion <code class="font-mono">gcs://</code> source, through GCS's S3-compatible interoperability API (Cloud Storage &gt; Settings &gt; Interoperability, HMAC keys). Not yet queryable as a catalog the way S3 mounts are.</p>
           <div class="grid grid-cols-3 gap-3">
             <div>
               <label class="block text-slate-500 dark:text-slate-400 font-medium mb-1 uppercase text-[10px]">Bucket</label>
@@ -15628,7 +15628,7 @@
 
         <div class="bg-slate-100 dark:bg-slate-900/80 p-2.5 rounded border border-slate-200 dark:border-slate-800 text-[11px] text-slate-600 dark:text-slate-400 flex items-start space-x-2">
           <i class="ph ph-info text-sky-500 mt-0.5 shrink-0"></i>
-          <span>Assigning an alias moves it from any previously assigned version to the selected version in Unity Catalog.</span>
+          <span>Assigning an alias moves it from any previously assigned version to the selected version in the catalog.</span>
         </div>
       </div>
 
@@ -16614,7 +16614,7 @@
             </div>
             <p class="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
               Configure local inference servers (Ollama, LM Studio) and cloud LLM providers (OpenAI, Google Gemini, Anthropic Claude).
-              These endpoints hot-update across <strong>Genie Space</strong>, <strong>Copilot SQL Assistant</strong>, and the <strong>Prompt Playground</strong>.
+              These endpoints hot-update across <strong>Ask Data</strong>, <strong>Copilot SQL Assistant</strong>, and the <strong>Prompt Playground</strong>.
             </p>
           </div>
 
@@ -16850,7 +16850,7 @@
             <div class="flex items-center justify-between">
               <div>
                 <label class="block text-slate-700 dark:text-slate-300 font-bold uppercase text-[10px]">Studio Default LLM Provider</label>
-                <p class="text-[10px] text-slate-500">Default inference provider used across Genie Space and Copilot SQL assistant</p>
+                <p class="text-[10px] text-slate-500">Default inference provider used across Ask Data and Copilot SQL assistant</p>
               </div>
               <div class="w-64">
                 <select x-model="llmConfig.default_provider" class="w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-dbx-border rounded-lg px-2.5 py-1.5 text-slate-900 dark:text-white text-xs focus:outline-none focus:border-indigo-500">
@@ -16860,7 +16860,7 @@
                   <option value="openai">OpenAI (Cloud)</option>
                   <option value="gemini">Google Gemini (Cloud)</option>
                   <option value="anthropic">Anthropic Claude (Cloud)</option>
-                  <option value="heuristic">Offline keyword engine (Genie only; the SQL copilot always needs an LLM)</option>
+                  <option value="heuristic">Offline keyword engine (Ask Data only; the SQL copilot always needs an LLM)</option>
                 </select>
               </div>
             </div>
@@ -29384,7 +29384,7 @@
         jobTriggersText(job) {
           const t = (job && job.triggers) || [];
           if (!t.length) return 'none';
-          return t.map(x => x.type === 'job' ? 'after ' + x.job_id + ' (' + x.on + ')' : x.type === 'autoloader' ? 'Auto-Loader ' + x.pipeline_id : 'table ' + x.table).join(', ');
+          return t.map(x => x.type === 'job' ? 'after ' + x.job_id + ' (' + x.on + ')' : x.type === 'autoloader' ? 'ingestion pipeline ' + x.pipeline_id : 'table ' + x.table).join(', ');
         },
 
         toggleJobDetails() { this.jobDetailsOpen = !this.jobDetailsOpen; try { localStorage.setItem('dkwJobDetails', this.jobDetailsOpen ? 'open' : 'closed'); } catch (e) {} },
@@ -30591,7 +30591,7 @@
         },
 
         async deleteAutoloaderPipeline(pipelineId) {
-          if (!confirm('Are you sure you want to delete this Auto-Loader pipeline? Target Delta tables will NOT be deleted.')) return;
+          if (!confirm('Are you sure you want to delete this ingestion pipeline? Target Delta tables will NOT be deleted.')) return;
           try {
             const res = await fetch(`/api/autoloader/pipelines/${pipelineId}`, { method: 'DELETE' });
             if (res.ok) {
@@ -31069,7 +31069,7 @@
             });
             const data = await res.json();
             if (res.ok) {
-              this.showToast(`Auto-Loader pipeline '${data.name}' created!`, 'success');
+              this.showToast(`ingestion pipeline '${data.name}' created!`, 'success');
               this.showCreatePipelineModal = false;
               await this.fetchAutoloaderPipelines();
               await this.fetchAutoloaderStats();
@@ -31341,7 +31341,7 @@
               }
             }
           } catch (e) {
-            console.error('Failed to load Genie config:', e);
+            console.error('Failed to load Ask Data config:', e);
           }
         },
 
@@ -31378,7 +31378,7 @@
               }
             }
           } catch (e) {
-            console.error('Failed to load Genie chats:', e);
+            console.error('Failed to load Ask Data chats:', e);
           }
         },
 
@@ -31394,7 +31394,7 @@
               });
             }
           } catch (e) {
-            console.error('Failed to fetch Genie chat:', e);
+            console.error('Failed to fetch Ask Data chat:', e);
           }
         },
 
@@ -31480,10 +31480,10 @@
               await this.loadGenieChats();
             } else {
               const err = await res.json();
-              alert('Genie error: ' + (err.detail || 'Unknown error'));
+              alert('Ask Data error: ' + (err.detail || 'Unknown error'));
             }
           } catch (e) {
-            alert('Failed to get answer from Genie: ' + e.message);
+            alert('Failed to get answer from Ask Data: ' + e.message);
           } finally {
             this.isGenieThinking = false;
             this.$nextTick(() => {

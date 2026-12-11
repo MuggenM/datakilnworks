@@ -186,6 +186,9 @@ def kernel_checks():
                 "dbutils.fs.mv('/Volumes/warehouse/raw/iot_stream/p.csv', '/Volumes/warehouse/raw/iot_stream/old/p.csv'); "
                 "print(spark.read.csv('/Volumes/warehouse/raw/iot_stream/old/p.csv', header=True).collect()[0]['h'])")
         check("put + mv + read in a kernel", r == "5", r)
+        r = run("kiln.fs.put('/Volumes/warehouse/raw/iot_stream/q.csv', 'h\\n6\\n'); "
+                "print(kiln is dbutils, spark.read.csv('/Volumes/warehouse/raw/iot_stream/q.csv', header=True).collect()[0]['h'])")
+        check("kiln is the documented name, dbutils the same object", r == "True 6", r)
         # Writes: df.write to /Volumes paths lands in the volume's folder (a missing sub folder is made), reads back.
         r = run("spark.createDataFrame([(1, 'a'), (2, 'b')], ['n', 's']).write.csv('/Volumes/warehouse/raw/iot_stream/out/w.csv', header=True); "
                 "print(spark.read.csv('/Volumes/warehouse/raw/iot_stream/out/w.csv', header=True).count())")

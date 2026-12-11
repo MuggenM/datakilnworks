@@ -1,5 +1,5 @@
 """
-File-watch-based triggering for Auto-Loader pipelines: a step up from polling.
+File-watch-based triggering for ingestion pipelines: a step up from polling.
 
 A pipeline with `watch_enabled` is woken by the kernel (inotify) the moment a file lands in its volume folder,
 instead of scanning on a timer. Ingestion itself is unchanged (`run_pipeline_cycle` scans, fingerprints and loads),
@@ -168,7 +168,7 @@ class InotifyWatcher:
         try:
             self.on_event(path)
         except Exception as exc:                     # a callback bug must never kill the watcher
-            logger.error(f"Auto-Loader watch callback failed: {exc}", exc_info=True)
+            logger.error(f"File Ingestion watch callback failed: {exc}", exc_info=True)
 
     def _run(self):
         try:
@@ -187,7 +187,7 @@ class InotifyWatcher:
                     pos += _EVENT_HEADER.size + length
                     self._handle(wd, mask, os.fsdecode(name))
         except Exception as exc:
-            logger.error(f"Auto-Loader watcher for {self.root} stopped: {exc}", exc_info=True)
+            logger.error(f"File Ingestion watcher for {self.root} stopped: {exc}", exc_info=True)
             self.detail = f"watcher stopped: {exc}"
         finally:
             self.dead = True
@@ -251,7 +251,7 @@ class WatchManager:
             if result.get("skipped"):                    # another trigger was mid-cycle: it may have scanned before our file
                 self.notify(pid)
         except Exception as exc:
-            logger.error(f"Auto-Loader watch-triggered cycle for {pid} failed: {exc}", exc_info=True)
+            logger.error(f"File Ingestion watch-triggered cycle for {pid} failed: {exc}", exc_info=True)
         finally:
             with self._cv:
                 st = self._state.get(pid)
@@ -290,15 +290,15 @@ class WatchManager:
                 self._watchers[pid] = InotifyWatcher(path, pattern, lambda _p, pid=pid: self.notify(pid))
                 self._keys[pid] = (path, pattern)
                 self._problem.pop(pid, None)
-                logger.info(f"Auto-Loader pipeline {pid}: watching {path} ({self._watchers[pid].watch_count} directories)")
+                logger.info(f"Ingestion pipeline {pid}: watching {path} ({self._watchers[pid].watch_count} directories)")
                 self.notify(pid)                          # catch files that arrived while nobody was watching
             except WatchUnavailable as exc:
                 if self._problem.get(pid) != str(exc):
-                    logger.warning(f"Auto-Loader pipeline {pid}: file watching unavailable ({exc}); using polling")
+                    logger.warning(f"Ingestion pipeline {pid}: file watching unavailable ({exc}); using polling")
                 self._problem[pid] = str(exc)
             except Exception as exc:
                 self._problem[pid] = str(exc)
-                logger.error(f"Auto-Loader pipeline {pid}: could not start watcher: {exc}", exc_info=True)
+                logger.error(f"Ingestion pipeline {pid}: could not start watcher: {exc}", exc_info=True)
 
     def is_watching(self, pipeline_id: str) -> bool:
         w = self._watchers.get(pipeline_id)

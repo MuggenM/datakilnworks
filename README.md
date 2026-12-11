@@ -4,7 +4,7 @@
 
 A lightweight, local data lakehouse platform that provides full Lakehouse and Spark DataFrame developer parity without requiring a JVM or cloud cluster infrastructure.
 
-Includes **Data Kiln Works**—a powerful data lakehouse web workbench with **Data Ingestion ("Add Data" Wizard)**, **Unity Catalog Explorer**, **Monaco SQL Editor**, and **Delta Time-Travel Inspector**.
+Includes **Data Kiln Works**—a powerful data lakehouse web workbench with **Data Ingestion ("Add Data" Wizard)**, **Catalog Explorer**, **Monaco SQL Editor**, and **Delta Time-Travel Inspector**.
 
 ---
 
@@ -14,12 +14,12 @@ Includes **Data Kiln Works**—a powerful data lakehouse web workbench with **Da
 ┌──────────────────────────────────────────────────────────────────────────────────┐
 │  DATA KILN WORKS WEB UI (Port 8891)                                              │
 │  - Data Ingestion Wizard (CSV, TSV, Parquet, JSON drag-and-drop across Catalogs) │
-│  - Lakeview Dashboards (KPI tiles, Bar, Line, Pie/Donut charts, Data tables)     │
+│  - Dashboards (KPI tiles, Bar, Line, Pie/Donut charts, Data tables)              │
 │  - AI Query Assistant (Conversational Text-to-SQL with LM Studio, Ollama & charts)│
 │  - SQL Warehouses Manager (Compute cluster sizing, vCPU threads & RAM controls)  │
 │  - Query History & Audit Logging (SQLite WAL log with Warehouse & Catalog tags)  │
 │  - Jobs & Pipelines / Local Workflows (DAG engine, Delta compaction & Papermill) │
-│  - Unity Catalog Explorer (3-Level Namespace: catalog.schema.table, ACID log)    │
+│  - Catalog Explorer (3-Level Namespace: catalog.schema.table, ACID log)          │
 │  - Monaco SQL Editor (Live compute warehouse selector, cross-catalog joins)      │
 │  - Workspace (In-Studio notebook runner, per-user folders, per-user kernels)     │
 │  - Compute Monitor (DuckDB engine stats & active cluster pools)                  │
@@ -39,7 +39,7 @@ Includes **Data Kiln Works**—a powerful data lakehouse web workbench with **Da
 └────────────────────────┬─────────────────────────────────────────────────────────┘
                          │ Arrow C-Stream & In-Memory Attach
 ┌────────────────────────▼─────────────────────────────────────────────────────────┐
-│  Storage Layer: Unity Catalog Multi-Warehouse Storage (duckrun + delta-rs)       │
+│  Storage Layer: Multi-Warehouse Catalog Storage (duckrun + delta-rs)             │
 │  - 3-Level Namespace Hierarchy: catalog.schema.table                             │
 │  - Multi-Lakehouse Catalog Isolation: ./warehouse/catalogs/{catalog_id}/         │
 │  - Sub-millisecond ATTACH for instant zero-copy cross-catalog joins              │
@@ -79,7 +79,7 @@ docker compose up -d
 * **ACID Delta Lake Materialization**: Creates a true Delta table with Parquet columnar data and `_delta_log/` transaction versioning via `duckrun` & `delta-rs`.
 * **One-Click Transitions**: Jump immediately from ingestion into either the **Catalog Explorer** or the **Monaco SQL Editor**.
 
-### 2. 📊 Lakeview BI Dashboards
+### 2. 📊 BI Dashboards
 * **Interactive Data Visualizations**: Built-in Chart.js charting engine rendering Bar charts, Line charts, Pie / Donut charts, and live tabular grids.
 * **KPI Number Cards**: Single-metric KPI tiles with currency / unit formatting, sub-millisecond query latency badges, and query hints.
 * **Live In-Process Query Execution**: Dashboards execute SQL queries directly against underlying Delta Lake tables via DuckDB's vectorized C++ engine, returning sub-10ms results without cluster startup delays.
@@ -94,7 +94,7 @@ docker compose up -d
 * **Persistent Storage**: Dashboard definitions and widget layouts are persisted in `warehouse/.metadata/dashboards.json`.
 
 ### 3. ⏱️ Query History & Audit Logging
-* **Universal Execution Tracking**: Automatically logs every SQL statement executed across the Monaco SQL Workbench, Lakeview Dashboards, Data Ingestion, and notebooks (`%%sql`, `spark.sql()`, `conn.sql()`).
+* **Universal Execution Tracking**: Automatically logs every SQL statement executed across the Monaco SQL Workbench, Dashboards, Data Ingestion, and notebooks (`%%sql`, `spark.sql()`, `conn.sql()`).
 * **Persistent SQLite WAL Backend**: High-performance SQLite engine (`warehouse/.metadata/history.db`) operating with Write-Ahead Logging (`WAL`) to prevent lock contention between concurrent readers and writers.
 * **Granular Audit Metrics**:
   - `query_id`, `query_text`, `executed_at`, `duration_ms`, `rows_produced`, `status` (`SUCCESS` / `FAILED`), `error_message`, `client` (`SQL_EDITOR`, `NOTEBOOK`, `DASHBOARD`, `INGESTION`), and `user`.
@@ -110,7 +110,7 @@ docker compose up -d
 ### 4. 🔄 Jobs & Pipelines (Local Workflows / DLT)
 * **Workflows & DLT Orchestration**: Full DAG orchestration engine running in-process without requiring external workflow tools (no Apache Airflow, Celery, or Redis dependencies).
 * **Access**: a job, its SQL and its runs are visible only to its **owner and admins**, who are also the only ones who can start or change it; it always runs with the owner's rights. Jobs without an owner, such as the samples, are for admins.
-* **Orchestration**: per-task **retries with backoff**, **timeouts** (task and job; SQL is interrupted), **run conditions** (`all_success`, `all_done`, `at_least_one_failed`, ... for error handlers), **run parameters** (`{{ params.x }}`, injection-guarded because jobs run with the owner's rights), **event triggers** (after another job, Auto-Loader ingested files, Delta table changed), **cancel** and **repair run** (re-run only what failed), max-concurrent-runs, cron catch-up after downtime and **failure/success notifications** (email, Slack, webhook). Tasks of one run execute sequentially by default, or **in parallel** opt-in per job: independent tasks (no dependency between them) are dispatched as soon as they are ready, each on its own connection; saving a parallel job is refused if that would let two tasks with no dependency race on the same table.
+* **Orchestration**: per-task **retries with backoff**, **timeouts** (task and job; SQL is interrupted), **run conditions** (`all_success`, `all_done`, `at_least_one_failed`, ... for error handlers), **run parameters** (`{{ params.x }}`, injection-guarded because jobs run with the owner's rights), **event triggers** (after another job, Ingestion pipeline loaded files, Delta table changed), **cancel** and **repair run** (re-run only what failed), max-concurrent-runs, cron catch-up after downtime and **failure/success notifications** (email, Slack, webhook). Tasks of one run execute sequentially by default, or **in parallel** opt-in per job: independent tasks (no dependency between them) are dispatched as soon as they are ready, each on its own connection; saving a parallel job is refused if that would let two tasks with no dependency race on the same table.
 * **Task graph and run page** (`web/static/dag.js`, `dag.css`; Jobs & Pipelines): the tasks of a workflow are a **graph you edit by dragging** (move tasks, drag from a task's port to another to add a dependency, click a line + Delete to remove one, add / rename / delete tasks, side panel for every task setting, draft + Save with server validation, positions stored), switchable with the classic list. A **workflows table** (last run, sparkline of the last 10 runs, next run, owner, filters and sort, Run), a **details block** with owner / run as / next run, **Pause / Resume** and a **runs timeline** with success rate and durations complete the overview. A **run opens as a page**: graph coloured by result and live, run selector, Cancel / Repair, per-task table with logs and attempts; each run keeps a snapshot of its graph.
 * **Multi-Type Task Pipeline**:
   - **SQL Transformations (`sql`)**: Vectorized DuckDB execution (`CREATE OR REPLACE TABLE ... AS SELECT ...`).
@@ -128,7 +128,7 @@ docker compose up -d
 
 ### 5. ✨ AI Query Assistant (Conversational Text-to-SQL)
 * **Natural Language Exploration**: Chat directly with local Delta Lakehouse tables in conversational plain English.
-* **Automatic Schema Extraction & Value Sampling**: Backend extracts table definitions, column types, nullability, and actual sample rows from Unity Catalog metadata to ground LLM completions in real schema context.
+* **Automatic Schema Extraction & Value Sampling**: Backend extracts table definitions, column types, nullability, and actual sample rows from catalog metadata to ground LLM completions in real schema context.
 * **Vectorized DuckDB SQL Generation**: Generates high-efficiency DuckDB-compatible SQL queries with automatic self-correction against syntax or column hallucinations.
 * **Integrated Data & Chart Visualizations**:
   - Automatically recommends and renders visual charts (Bar, Line, Donut) or data tables based on query shape.
@@ -140,7 +140,7 @@ docker compose up -d
   - **Instant Rule-Based Heuristics**: Built-in offline fallback parser ensuring zero-latency responses for common queries even when models are offline.
 * **Persistent Multi-Turn Conversations**: Preserves chat threads and execution history across sessions in `warehouse/.metadata/genie_chats.json`.
 
-### 6. 🗄️ Unity Catalog (Multi-Catalog Lakehouses)
+### 6. 🗄️ Catalogs (Multi-Catalog Lakehouses)
 * **3-Level Namespace (`catalog.schema.table`)**: Three-level names across multiple storage warehouses (e.g. `warehouse.dbo.silver_employees`, `dev_catalog.dbo.test_dev`, `finance_lake.invoicing.invoices`).
 * **Multi-Catalog Storage Isolation**: Catalogs are stored as isolated Delta Lake directories in `./warehouse/catalogs/{catalog_id}/`.
 * **Zero-Copy Cross-Catalog Joins**: Secondary lakehouses are mounted via DuckDB's in-memory `ATTACH` mechanism, allowing seamless cross-catalog queries, joins, and aggregations in a single SQL statement.
@@ -204,7 +204,7 @@ docker compose up -d
   - **Tables & Catalogs**: Search across all lakehouse catalogs with direct navigation to table inspection.
   - **Columns & Data Types**: Instant fuzzy search across table schemas (e.g. `price`, `salary`, `market_cap_b`) with direct routing to the Schema tab.
   - **Notebooks**: Recursive discovery in `./notebooks/*.ipynb` opened in the in-Studio notebook runner.
-  - **Lakeview Dashboards**: Match by dashboard names and widget titles.
+  - **Dashboards**: Match by dashboard names and widget titles.
   - **Jobs & Pipelines**: Match workflow DAGs and individual task names.
   - **Query History**: Search historical SQL executions from SQLite WAL logs with 1-click loading into the Monaco SQL Editor.
   - **SQL Warehouses**: Search compute profiles and active cluster endpoints.
@@ -215,7 +215,7 @@ docker compose up -d
 * **Native In-Studio Notebook Execution (no separate Jupyter server)**:
   - **Direct In-Browser Cell Execution**: Execute any code cell directly inside the Data Kiln Works right-pane with the **▶ Run** button or the Jupyter keys: <kbd>Shift+Enter</kbd> runs and moves to the next cell (a new one after the last), <kbd>Ctrl+Enter</kbd> runs and stays, <kbd>Alt+Enter</kbd> runs and inserts a cell below. You can type on while a cell runs: the run writes only its own cell.
   - **Persistent Stateful Kernel Sessions**: Built-in `IPython` / `ipykernel` runner maintains live in-memory state across cell executions (variables, DataFrames, and imports persist from cell to cell).
-  - **Pre-loaded notebook globals**: Native access to `spark` (SQLFrame session), `conn` (duckrun Delta session), `dbutils` (`dbutils.fs` ls / head / put / cp / mv / rm / mkdirs; `/Volumes/<catalog>/<schema>/<volume>/...` paths work there and in `spark.read`; in admin notebooks also in `df.write.csv` / `parquet` / `json`), `display()` (rich DataTables & HTML previews), and `%sql` / `%%sql` magics.
+  - **Pre-loaded notebook globals**: Native access to `spark` (SQLFrame session), `conn` (duckrun Delta session), `kiln` (`dbutils` is an older name that still works; `kiln.fs` ls / head / put / cp / mv / rm / mkdirs; `/Volumes/<catalog>/<schema>/<volume>/...` paths work there and in `spark.read`; in admin notebooks also in `df.write.csv` / `parquet` / `json`), `display()` (rich DataTables & HTML previews), and `%sql` / `%%sql` magics.
   - **Sequential "▶ Run All"**: Execute all cells in order with a single click, with live execution spinners and cumulative runtime tracking.
   - **Editable Cells**: Live in-browser code editor with auto-growing textarea, code syntax formatting, auto-saving, and quick cell management (`+ Code`, `+ Text`, `Delete Cell`, `Copy Source`).
   - **Rich Multi-MIME Outputs**: Live output rendering for stdout/stderr console streams, interactive HTML tables, Matplotlib/Seaborn charts (`image/png`), and formatted tracebacks with ANSI code stripping.
@@ -237,7 +237,7 @@ docker compose up -d
   - `Upload`: Upload notebooks or scripts from your desktop directly into any workspace folder.
   - In-place renaming and deletion with confirmation safeguards and path traversal protection.
 * **Per-user access**: every notebook, file and kernel endpoint requires a valid session and only serves `Users/<you>/` and `Shared/` (admins see everything). Kernels are per user, so two people opening the same Shared notebook never share variables. There is deliberately no JupyterLab server: one shared server saw every user's folder plus the warehouse files.
-* **Running notebooks: only admins run in the studio**: a kernel in the studio container can read and write every catalog's table files, so neither catalog grants nor masking can be enforced inside it. By default (`GOVERNANCE_NOTEBOOK_EXECUTION=admin_local`) only admins no masking policy applies to get such a kernel; everyone else's notebooks, and their scheduled notebook jobs, run in the **notebook sandbox**, a separate container with no warehouse mount (see *Notebook sandbox* below), and keep their features through checked studio routes: SQL reads and writes (`spark.sql`, `%sql`, `CREATE TABLE AS`, `INSERT`, `DROP` ...: the SQL editor's own checks), `df.write.saveAsTable`, `mlflow` (runs, models, registry), and `dbutils.fs` / `spark.read` on `/Volumes/...`. A notebook shows a *sandbox* badge. If the sandbox is not running, those users can open and edit notebooks but not run them.
+* **Running notebooks: only admins run in the studio**: a kernel in the studio container can read and write every catalog's table files, so neither catalog grants nor masking can be enforced inside it. By default (`GOVERNANCE_NOTEBOOK_EXECUTION=admin_local`) only admins no masking policy applies to get such a kernel; everyone else's notebooks, and their scheduled notebook jobs, run in the **notebook sandbox**, a separate container with no warehouse mount (see *Notebook sandbox* below), and keep their features through checked studio routes: SQL reads and writes (`spark.sql`, `%sql`, `CREATE TABLE AS`, `INSERT`, `DROP` ...: the SQL editor's own checks), `df.write.saveAsTable`, `mlflow` (runs, models, registry), and `kiln.fs` / `spark.read` on `/Volumes/...`. A notebook shows a *sandbox* badge. If the sandbox is not running, those users can open and edit notebooks but not run them.
 * **Universal Search (`Ctrl+P`) Deep-Linking**: Selecting any notebook result in Universal Search opens it immediately in the interactive in-studio notebook runner.
 
 ### 12. 🎨 Data Kiln Works UI/UX & Themes
@@ -247,12 +247,12 @@ docker compose up -d
 ### 13. ⚙️ Compute & Engine Monitor
 * Active DuckDB engine version, duckrun adapter version, total registered catalogs, and active tables.
 
-### 14. 🏛️ Data Governance & Interactive Lakehouse Lineage (Unity Catalog Parity)
+### 14. 🏛️ Data Governance & Interactive Lakehouse Lineage
 * **Access**: tables, jobs, saved queries and dashboards appear only for people who may see them. The SQL of an editor query is only returned to its author, admins and power users; links between readable tables stay for everyone. Lineage works per table, not per column.
-* **Automated AST Pipeline Parsing**: `sqlglot` DuckDB dialect parser continuously extracts lineage edges from SQL `CREATE TABLE AS SELECT`, `INSERT INTO`, `MERGE INTO`, `SELECT ... FROM read_csv/read_parquet`, jobs, and Lakeview Dashboards into an embedded SQLite graph store.
+* **Automated AST Pipeline Parsing**: `sqlglot` DuckDB dialect parser continuously extracts lineage edges from SQL `CREATE TABLE AS SELECT`, `INSERT INTO`, `MERGE INTO`, `SELECT ... FROM read_csv/read_parquet`, jobs, and Dashboards into an embedded SQLite graph store.
 * **5-Stage Medallion Dependency DAG**: Visualizes end-to-end data lifecycle across `1. Sources & Files` $\rightarrow$ `2. Bronze Layer (Raw)` $\rightarrow$ `3. Silver Layer (Cleaned)` $\rightarrow$ `4. Gold Layer (Business Aggregates)` $\rightarrow$ `5. Dashboards & BI`.
 * **Global Lineage Explorer & Search**: Dedicated navigation link (`/lineage`), stage column filtering, real-time node search, and Slide-over Node Inspector displaying full schema metadata, upstream sources, downstream consumers, and direct navigation links.
-* **In-Catalog Table Lineage View**: Unity Catalog Table detail view includes a dedicated **Lineage Graph** tab highlighting the active focus table with connected upstream inputs and downstream targets.
+* **In-Catalog Table Lineage View**: The table detail view includes a dedicated **Lineage Graph** tab highlighting the active focus table with connected upstream inputs and downstream targets.
 * **Automated Blast Radius (Impact Analysis)**: One-click downstream impact analysis calculates every dependent table, pipeline, and BI dashboard that would be affected by schema changes or upstream disruptions.
 
 ### 15. ⏱️ Delta Lake Time-Travel Visual Diff & 1-Click ACID Restore
@@ -261,7 +261,7 @@ docker compose up -d
   - **Row Mutations**: Interactive paginated tables displaying exact added rows (green `+`) and removed rows (red `-`).
   - **Schema Evolution Detection**: Automated detection of added columns, removed columns, and mutated data types between Delta versions.
 * **1-Click ACID Rollback**: Roll back any table to a historical version with zero data copying or destructive file deletion. Powered by `deltalake.DeltaTable.restore()`, this appends an immutable, audited `RESTORE` transaction commit into the Delta Lake transaction log (`_delta_log/`).
-* **Delta History Actions**: One-click **Diff** inspection, snapshot **Query** generation (`SELECT * FROM delta_scan(..., version => N)`), and instant **Restore** confirmation modal directly within Unity Catalog table history.
+* **Delta History Actions**: One-click **Diff** inspection, snapshot **Query** generation (`SELECT * FROM delta_scan(..., version => N)`), and instant **Restore** confirmation modal directly within the table history.
 
 * **Delta Shallow Clone** (`web/table_clone.py`): `CREATE [OR REPLACE] TABLE [IF NOT EXISTS] t SHALLOW CLONE src [VERSION AS OF n | TIMESTAMP AS OF '...']` from the SQL editor, a **Clone** button in the Catalog explorer, or `POST /api/table/{schema}/{table}/clone`. The clone is a new Delta table with its own log (version 0 is an audited `CLONE` commit) that shares the source's Parquet files, so it copies no data and costs no storage until it diverges.
   - **Hard links rather than path references**: neither delta-rs nor DuckDB follows an absolute path into another table, and a reference-based clone breaks when the source is vacuumed. Hard-linking the immutable data files keeps the clone an ordinary table for every reader and keeps it valid if the source is vacuumed, rewritten or dropped. Requires local catalogs on one filesystem; tables with deletion vectors or row tracking are refused; file statistics are preserved exactly; works on partitioned tables, at any version still covered by the log, and for a clone of a clone.
@@ -279,8 +279,8 @@ docker compose up -d
   - **Monaco SQL Editor**: Dedicated **⚡ Profile** toolbar button, "Table" vs. "Query Profile" results tabs, and instant latency pill.
   - **Query History & Audit Log**: **Profile** action button on every historical query and interactive plan tree in the Query Execution Details modal.
 
-### 17. 📊 Interactive Dashboard Parameters & Cross-Filtering (Lakeview Parity)
-* **Global Parameters Toolbar**: Top filter ribbon on Lakeview Dashboards featuring dynamic category dropdowns (`department`, `sector`, `category`), quick date range presets (`All Time`, `Last 7D`, `Last 30D`, `YTD`), and instant filter reset.
+### 17. 📊 Interactive Dashboard Parameters & Cross-Filtering
+* **Global Parameters Toolbar**: Top filter ribbon on Dashboards featuring dynamic category dropdowns (`department`, `sector`, `category`), quick date range presets (`All Time`, `Last 7D`, `Last 30D`, `YTD`), and instant filter reset.
 * **Dynamic Warehouse Discovery**: Dropdowns automatically query distinct dimension values from underlying Delta Lake warehouse tables without manual configuration.
 * **Interactive Chart Cross-Filtering**: Direct click-to-filter on Chart.js visualizations (bar charts, pie charts, donut charts). Clicking any segment automatically applies the clicked dimension as an active filter across all widgets on the dashboard.
 * **Active Filter Pills & Reset**: Visual badge displaying active cross-filtered dimensions with 1-click dismissal (`×`) and a global **Reset Filters** action.
@@ -293,8 +293,8 @@ docker compose up -d
 * **Runs as the viewer.** Masking, row filters and catalog/table access apply to whoever is looking (not the author); the dashboard list, read, query, export and edit endpoints now enforce dashboard permissions (viewer / editor / owner), which they did not before. Click a bar or slice to set a parameter; export any widget (CSV, Excel, Parquet, JSON) with the page's current values.
 * Design notes: `proposals/declarative-apps.md`. Write-back (forms inserting rows) is deliberately not part of this; apps are read-only.
 
-### 18. 🧠 Monaco Context-Aware Autocomplete (Unity Catalog Parity)
-* **Live Catalog Metadata Ingestion**: Dynamically indexes all catalogs, schemas, tables, and column schemas with data types (`BIGINT`, `VARCHAR`, `TIMESTAMP`, etc.) from DuckDB and Unity Catalog via fast in-memory caching.
+### 18. 🧠 Monaco Context-Aware Autocomplete
+* **Live Catalog Metadata Ingestion**: Dynamically indexes all catalogs, schemas, tables, and column schemas with data types (`BIGINT`, `VARCHAR`, `TIMESTAMP`, etc.) from DuckDB and the catalog via fast in-memory caching.
 * **Clause-Aware Completion**:
   - Automatically suggests tables and views (with row count and column previews) after `FROM`, `JOIN`, `INTO`, or `TABLE`.
   - Prioritizes table columns (with data types) after `SELECT`, `WHERE`, `GROUP BY`, `ORDER BY`, `HAVING`, and `ON`.
@@ -316,10 +316,10 @@ docker compose up -d
   - **S3 / MinIO / Garage S3**: Direct object storage queries via DuckDB's native `httpfs` extension and S3 secrets configuration (`CREATE SECRET (TYPE s3, KEY_ID '...', SECRET '...', ENDPOINT '...', URL_STYLE 'path')`). Exposes remote Parquet/Delta buckets as first-class schemas.
   - **SQLite**: Local relational database attachment (`ATTACH '/path/to/db.sqlite' AS sqlite_db (TYPE sqlite)`).
   - **Microsoft Fabric OneLake**: a Lakehouse mounted read-only as a catalog through a service principal (`web/onelake.py`); its managed tables under `Tables/<table>` become the catalog's tables. For testing against an emulator, `POST /api/catalogs/onelake/mount` also accepts an optional `authority` (a non-Microsoft sign-in authority) and `ca_cert_pem` (trusted container-wide while mounted); neither is needed for a real tenant. Verified end to end against [fabric-emulator](https://github.com/calvinchengx/fabric-emulator).
-  - **Azure Blob Storage / Google Cloud Storage**: mounts used as Auto-Loader sources (`azure://`, `gcs://`), not yet queryable as catalogs.
-* **Unity Catalog 3-Level Namespace Integration**: Mounted external databases automatically populate the Unity Catalog hierarchy (`pg_local.public.demo_data`, `garage_s3.localspark.demo_metrics.parquet`) alongside local Delta Lakehouses, complete with catalog type badges (`POSTGRES`, `GARAGE S3`, `SQLITE`).
+  - **Azure Blob Storage / Google Cloud Storage**: mounts used as file ingestion sources (`azure://`, `gcs://`), not yet queryable as catalogs.
+* **3-Level Namespace Integration**: Mounted external databases automatically populate the catalog hierarchy (`pg_local.public.demo_data`, `garage_s3.localspark.demo_metrics.parquet`) alongside local Delta Lakehouses, complete with catalog type badges (`POSTGRES`, `GARAGE S3`, `SQLITE`).
 * **Interactive Mount Manager**:
-  - Dedicated **Mount** modal in the Unity Catalog toolbar with multi-database tab configuration.
+  - Dedicated **Mount** modal in the catalog toolbar with multi-database tab configuration.
   - Live connection testing (`POST /api/mounts/test`) validating credentials and discovering remote tables/files before mounting.
   - Active mount registry management (`warehouse/.metadata/mounts.json`) with auto-attachment across all SQL warehouse sessions.
 * **Monaco SQL & Copilot Autocomplete**: Tables and columns from external mounts are automatically indexed into Monaco Editor context-aware autocomplete and Copilot prompts for seamless cross-database joins (`SELECT * FROM warehouse.dbo.silver_employees e JOIN pg_local.public.demo_data p ON e.id = p.id`).
@@ -479,7 +479,7 @@ spec:
 * **Granular Role-Based Access Control (RBAC)**:
   - Pre-defined roles: `admin`, `power_user`, and `user`.
   - Zero-trust Catalog permissions (`READ`, `WRITE`, `ADMIN`) with query-level AST authorization checks.
-* **Groups** (`web/groups.py`; IAM > Groups): named sets of users (local, LDAP and OIDC accounts alike). Grant access to a group instead of to each person: a person's access is the highest of their own and their groups' grants; groups only add access and never change a role. Grantable to a group: **catalogs** (READ/WRITE/ADMIN), **dashboards** (viewer/editor), **saved queries** (View/Edit), **Auto-Loader pipelines** (Run/Manage), **tables and schemas** (see below) and, in governance, **policy exemptions and row-filter attributes**. Deleting a group removes every grant it held. Changes are audited (`GROUP_*`, `GRANT_*`).
+* **Groups** (`web/groups.py`; IAM > Groups): named sets of users (local, LDAP and OIDC accounts alike). Grant access to a group instead of to each person: a person's access is the highest of their own and their groups' grants; groups only add access and never change a role. Grantable to a group: **catalogs** (READ/WRITE/ADMIN), **dashboards** (viewer/editor), **saved queries** (View/Edit), **ingestion pipelines** (Run/Manage), **tables and schemas** (see below) and, in governance, **policy exemptions and row-filter attributes**. Deleting a group removes every grant it held. Changes are audited (`GROUP_*`, `GRANT_*`).
 * **Directory group sync**: a group can be mapped to an **LDAP group DN** (*Browse…* lists the directory's groups) or an **OIDC groups-claim value**. Members follow the directory at sign-in, on *Sync LDAP now* and on LDAP discovery/sync, are marked *via directory* and cannot be removed by hand; manual members are never touched. If the directory cannot really be asked (a missing search base, a failed search, an OIDC token without the claim) nobody loses access.
 * **Table- and schema-level grants** (`web/table_access.py`): *Select* or *Modify* on `catalog.schema.table`, or on a whole schema (including tables created later), for someone without access to the rest of the catalog. They only add access; the explorer shows such a user a pruned, read-only catalog, and SQL is admitted only when the parser and tokenizer agree that every reference to the catalog is a fully qualified granted table (anything else is refused). The catalog SQL fence itself is tokenizer-based, so quoted identifiers, comments inside names and `USE <catalog>` cannot dodge it. The same grants are managed with **SQL `GRANT` / `REVOKE` / `SHOW GRANTS`** in the SQL editor (`web/sql_grants.py`): `GRANT SELECT ON TABLE c.s.t TO GROUP g`, schemas (including `FUTURE TABLES IN SCHEMA`), catalogs, `ALL PRIVILEGES`, users and groups; grants only raise, revokes remove the privilege and those above it, and every statement is audited.
   - **`WITH GRANT OPTION` / `GRANT OPTION FOR`** (table and schema grants only, never a catalog): `GRANT SELECT ON TABLE c.s.t TO GROUP g WITH GRANT OPTION` lets that group grant SELECT on that same table to further principals without being an administrator or the catalog owner; `REVOKE GRANT OPTION FOR SELECT ON TABLE c.s.t FROM GROUP g` drops just the option, keeping the privilege. Revoking the underlying privilege is never delegated, only granting it.
@@ -517,9 +517,9 @@ spec:
   value. Administrators and power users set them up. The same roles set job notifications and the email of scheduled exports, and the
   owner's role is checked again at every send.
 
-### 27. 📂 Unity Catalog Volumes & Volume Auto-Loader (automatic file loading)
+### 27. 📂 Volumes & File Ingestion (automatic file loading)
 * **Volumes** (`/Volumes/<catalog>/<schema>/<volume>/`): create, browse, upload, preview and delete files; paths are traversal-guarded and stored under `warehouse/volumes/`.
-* **Auto-Loader pipelines**: a background daemon polls a volume folder (`*.csv`, `*.tsv`, `*.json`, `*.jsonl`, `*.parquet`) every 5s or more, or on a 5-field cron schedule (UTC; missed ticks run once on catch-up), and loads new files into a Delta table.
+* **Ingestion pipelines**: a background daemon polls a volume folder (`*.csv`, `*.tsv`, `*.json`, `*.jsonl`, `*.parquet`) every 5s or more, or on a 5-field cron schedule (UTC; missed ticks run once on catch-up), and loads new files into a Delta table.
   - **S3 and S3-compatible sources** (`web/autoloader_s3.py`, needs `boto3`): use `s3://bucket/prefix/` as the source. Each poll lists the prefix (`ListObjectsV2`, paginated), skips objects already checkpointed and streams each new one from S3 through DuckDB into Delta, so nothing is downloaded. Endpoint and credentials come from an S3 storage mount (choose one in the form, or it defaults to a mount for that bucket, else the first S3 mount). An object's identity is key + size + ETag: identical bytes re-uploaded are not reloaded, a replaced object is. Same filters as local volumes (hidden segments, `_quarantine/`, `.tmp`/`.part`, pattern); csv/json/parquet, append/merge and schema policies unchanged. A malformed object is copied under `<prefix>/_quarantine/` and removed if the key may delete it (otherwise it stays and is recorded, never retried); a network or access error is a retryable FAILED, never a quarantine. S3 sources are polled (interval or cron): filesystem events do not exist for object stores, so *File events* is refused for them. Bucket-notification-driven triggering (SQS/webhooks) is not implemented.
   - **Azure Blob Storage and Google Cloud Storage sources** (`web/autoloader_azure.py`, `web/autoloader_gcs.py`; source only, not a target), mirroring the S3 path above: `azure://container/prefix/` (an Azure storage mount: account name/key or a connection string, via `azure-storage-blob`, listing/copy/delete, and DuckDB's native `azure` extension for in-place reads) and `gcs://bucket/prefix/` (a GCS storage mount: bucket + HMAC access key/secret from Cloud Storage's Interoperability settings, through GCS's S3-compatible API, reusing the S3 code above almost unchanged). Same polling, identity, filters, quarantine and error handling as S3; no file events, no bucket-notification triggering for either. `azure-storage-blob` is a new requirement. Tests: `scratch/test_autoloader_azure.py` (throwaway Azurite) and `scratch/test_autoloader_gcs.py` (throwaway Garage standing in for GCS's endpoint).
   - **File-watch triggering** (`web/autoloader_watch.py`): choose *File events* instead of a poll interval and the pipeline starts the moment a file lands, using Linux inotify (no dependency), so latency is about the 1 s debounce rather than a poll tick. Only "the writer is finished" events count (`IN_CLOSE_WRITE`, `IN_MOVED_TO`), so a half-written file is never loaded; `.part`/`.tmp`/hidden files, non-matching patterns and `_quarantine/` never trigger; sub-folders (also ones renamed in later) are watched recursively; bursts coalesce into a few cycles; a pipeline never runs two cycles at once. Ingestion is unchanged (same exactly-once checkpoints, schema policies and quarantine).
@@ -555,14 +555,14 @@ spec:
 * How to use it and its settings: the built-in manual (`/docs/`, *Supplier portal*). Design: `proposals/supplier-portal.md`. Do a security review before opening the portal to the internet.
 
 ### 28. 🛡️ Data Governance: Tags, Tag-Driven Column Masking & Row-Level Security
-* **Tags** on catalogs, schemas, tables and columns (`pii=email`, `sensitivity=confidential`), stored in `warehouse/.metadata/governance.db`. Tags **inherit downward** (catalog → schema → table → column, most specific wins), so new columns from schema evolution or the Auto-Loader are covered automatically. Optional allowed-value lists, an audit trail, orphan detection when a column is dropped, and a name-based **classifier** that suggests tags without reading any data.
+* **Tags** on catalogs, schemas, tables and columns (`pii=email`, `sensitivity=confidential`), stored in `warehouse/.metadata/governance.db`. Tags **inherit downward** (catalog → schema → table → column, most specific wins), so new columns from schema evolution or file ingestion are covered automatically. Optional allowed-value lists, an audit trail, orphan detection when a column is dropped, and a name-based **classifier** that suggests tags without reading any data.
 * **Masking policies** point at a tag, not at objects: *"mask everything tagged `pii` for everyone except admins"* protects every current and future column carrying that tag. Mask types: `redact`, `hash` (stable keyed pseudonym, joins still work), `partial`, `email`, `null`, `generalize` and validated `custom` expressions. Masks are type-aware and always cast back to the column's type; a mask that does not fit a type yields `NULL`, so a policy can never leak because it did not apply. Exemptions by role and by user, priorities, and a per-type filter.
 * **Row filter policies** (`web/governance/row_filters.py`) point at a tag on a catalog/schema/table (never a column, since a row filter restricts the whole table) and keep only the rows a column matches for the caller: **owner** (the column equals the caller's username), **attribute** (the column must be one of the caller's assigned values for a key in the built-in `principal_attributes` membership table — nothing assigned means nothing visible, never everything) or a validated **custom** boolean expression (`{col}`/`{user}`/`{role}` placeholders). Multiple applicable policies on one table combine with `AND`.
 * **Enforced at query time by rewriting the SQL** (`web/governance/enforce.py`): each scan of a table with masked columns and/or a row filter becomes `(SELECT * [REPLACE (mask AS col)] FROM table [WHERE predicate AND ...])`, so filters, joins, aggregates and `ORDER BY` only ever see masked values and filtered rows (no `WHERE ssn = '…'` oracle, no `WHERE region = 'other'` oracle either). Views are inlined recursively, path scans (`delta_scan('…')`, `read_parquet('…')`) map back to their table, and the rewritten SQL is what workers, Ray and the local engine execute. Masked or row-filtered principals get a default-deny statement allowlist; anything that cannot be verified is refused, never run unmasked or unfiltered.
-* **Every data-egress path is governed**: SQL editor, exports, profiles, previews, version diffs (Arrow-level masking and row filtering), dashboards (with a result cache keyed by the mask *and* row-filter predicate set — two users under one policy can resolve to different predicates and never share a cached result), Genie (LLM prompt samples are *always* masked, whoever asks), alerts, scheduled exports and jobs (run as their owner). Features that read data outside the governed catalogs (dbt, direct OneLake queries, distributed scans, notebook kernels) are refused for masked or row-filtered users. `scratch/test_governance_coverage.py` fails when a new unreviewed DuckDB execution site appears.
+* **Every data-egress path is governed**: SQL editor, exports, profiles, previews, version diffs (Arrow-level masking and row filtering), dashboards (with a result cache keyed by the mask *and* row-filter predicate set — two users under one policy can resolve to different predicates and never share a cached result), Ask Data (LLM prompt samples are *always* masked, whoever asks), alerts, scheduled exports and jobs (run as their owner). Features that read data outside the governed catalogs (dbt, direct OneLake queries, distributed scans, notebook kernels) are refused for masked or row-filtered users. `scratch/test_governance_coverage.py` fails when a new unreviewed DuckDB execution site appears.
 * **UI**: a *Governance* view (tags; masking policies with a live mask tester; row filter policies and a user-attributes manager; suggestions; *preview as user*; audit and coverage), tag chips and lock badges in the Catalog Explorer, and masked-column indicators in SQL results. Admins are exempt by default (`except_roles`), and their reads of tagged columns or row-filtered tables are audited (`EXEMPT_READ` / `ROW_FILTER_EXEMPT_READ`).
 * **Groups in policies**: masking and row-filter policies can **exempt whole groups**, and attribute-mode row filters can give a **group** its own attribute values (a member sees the union of their own, their role's and their groups' values; no value still means no rows). Membership is read on every query, so joins, leaves and directory syncs act immediately; deleting a group removes it from every exemption (stricter, never looser).
-* **Lifecycle**: when an exempt user (an admin, say) materialises tagged columns with `CREATE TABLE AS` / `INSERT ... SELECT` (SQL editor or a job), the new table is tagged like its sources (`source=propagated`); computed columns are tagged `sensitivity=unclassified` for review, and a copy of a row-filtered table is tagged with the same table-level tag so it isn't a full unfiltered leak of the original. Dropping a table removes its tags, tags of dropped columns are flagged as orphans (never silently deleted), and the Auto-Loader's `_rescued_data` column is flagged `unclassified`.
+* **Lifecycle**: when an exempt user (an admin, say) materialises tagged columns with `CREATE TABLE AS` / `INSERT ... SELECT` (SQL editor or a job), the new table is tagged like its sources (`source=propagated`); computed columns are tagged `sensitivity=unclassified` for review, and a copy of a row-filtered table is tagged with the same table-level tag so it isn't a full unfiltered leak of the original. Dropping a table removes its tags, tags of dropped columns are flagged as orphans (never silently deleted), and file ingestion's `_rescued_data` column is flagged `unclassified`.
 * **Cost**: secret-free masks are SQL macros and run at native speed (about 50-70 M rows/s on one thread in our benchmark); the keyed `hash` mask is a vectorised Python UDF (about 1 M rows/s), so prefer `partial`/`email`/`generalize` on very large scans and reserve `hash` for join keys. Rewriting a query takes about 5-9 ms; installs without tags skip catalog lookups entirely.
 * **Rollout**: `GOVERNANCE_ENFORCEMENT=audit` computes and logs what would be masked without changing results; `enforce` (default) applies it; `off` disables the gateway.
 * **Verification**: `scratch/test_governance_phase{0..6}.py`, `scratch/test_governance_coverage.py`, and `scratch/verify_governance_ui.py` (Playwright, throwaway instance only).
@@ -594,9 +594,9 @@ spec:
 * *Container:* no warehouse, metadata or notebooks mounted; read-only root; `cap_drop: ALL` plus only what switching users and stopping their kernels needs; PID and memory limits; it is alone with the studio on an `internal` network (no internet, no compute nodes, no Ray).
 * *OS user:* every Studio user gets a separate uid and each kernel drops to it before any user code runs, so kernels of different users cannot read each other's files, memory or connection keys, and cannot regain root.
 * *Data:* kernels reach the studio only through `/api/sandbox/*` (SQL, DataFrame writes, volume files) with a short-lived token bound to the user, and the MLflow API with a second token valid only there (both readable only by that uid). Every call re-resolves the user and applies the same permission check, masking rewrite and audit as the SQL editor (writes run the editor's own code path), so a changed policy or disabled account applies immediately. The studio refuses every other route to the sandbox's address, so the credential-less "local admin" of single-user mode is not reachable from a kernel.
-* *Inside the kernel:* `spark`, `conn` and `%sql` work on a private in-memory DuckDB. A query that only reads warehouse tables is answered by the studio in one round trip (joins, filters and aggregates run there); a query that also touches local DataFrames pulls the tables it names (already masked, capped at `SANDBOX_MAX_ROWS`) and runs locally. Writes go to the studio: SQL statements that change a table run through the editor's checks; `df.write.saveAsTable` sends the rows, and the written columns get the tags of same-named columns in every table that user's notebooks read (so a tagged column is never copied into an untagged table). `mlflow` logs through the studio's MLflow API; `dbutils.fs` and `spark.read` work on `/Volumes/...` only. Table files are not reachable.
+* *Inside the kernel:* `spark`, `conn` and `%sql` work on a private in-memory DuckDB. A query that only reads warehouse tables is answered by the studio in one round trip (joins, filters and aggregates run there); a query that also touches local DataFrames pulls the tables it names (already masked, capped at `SANDBOX_MAX_ROWS`) and runs locally. Writes go to the studio: SQL statements that change a table run through the editor's checks; `df.write.saveAsTable` sends the rows, and the written columns get the tags of same-named columns in every table that user's notebooks read (so a tagged column is never copied into an untagged table). `mlflow` logs through the studio's MLflow API; `kiln.fs` and `spark.read` work on `/Volumes/...` only. Table files are not reachable.
 
-**What column masking will and will not cover.** Studio queries (SQL editor, dashboards, previews, exports, alerts, Genie, jobs) are governed. **Notebook kernels and anything that can read `warehouse/` directly are outside that boundary**, because a Python process can open the files itself. Notebook code of everyone but admins therefore runs in the notebook sandbox instead (`GOVERNANCE_NOTEBOOK_EXECUTION`). Compute workers (`compute-node-01..03`) are no longer published on the host; they are reachable only on the compose network and require the compute token.
+**What column masking will and will not cover.** Studio queries (SQL editor, dashboards, previews, exports, alerts, Ask Data, jobs) are governed. **Notebook kernels and anything that can read `warehouse/` directly are outside that boundary**, because a Python process can open the files itself. Notebook code of everyone but admins therefore runs in the notebook sandbox instead (`GOVERNANCE_NOTEBOOK_EXECUTION`). Compute workers (`compute-node-01..03`) are no longer published on the host; they are reachable only on the compose network and require the compute token.
 
 ---
 
@@ -605,7 +605,7 @@ spec:
 Open [`notebooks/sample_lakehouse_pipeline.ipynb`](notebooks/sample_lakehouse_pipeline.ipynb) in the Studio Workspace:
 1. **PySpark DataFrame Transformations**: Create PySpark DataFrames, apply window functions (`dense_rank`), and view rich tables with `display()`.
 2. **Delta Lake Materialization**: Materialize DataFrames to Delta tables via `conn.sql("CREATE OR REPLACE TABLE silver_employees AS SELECT * FROM transformed_df")`.
-3. **Inspect Delta Logs**: Run `dbutils.fs.ls("dbfs:/silver_employees")` to inspect Parquet data and `_delta_log/` transaction files.
+3. **Inspect Delta Logs**: Run `kiln.fs.ls("dbfs:/silver_employees")` to inspect Parquet data and `_delta_log/` transaction files.
 4. **Interactive SQL**: Run SQL analytics with `%%sql`.
 5. **ACID Transactions & Time Travel**: Execute `UPDATE` statements and query historical snapshots using `delta_scan('...', version => 0)`.
 

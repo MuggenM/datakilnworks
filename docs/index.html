@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>DataKilnWorks Documentation | Zero-JVM Data Lakehouse & AI Operating System</title>
-  <meta name="description" content="Exhaustive manual, architecture guide, and hands-on tutorials for DataKilnWorks Studio: DuckDB, Ray, Delta Lake, Unity Catalog, dbt Core, MLflow, and Genie Spaces.">
+  <meta name="description" content="Exhaustive manual, architecture guide, and hands-on tutorials for DataKilnWorks Studio: DuckDB, Ray, Delta Lake, catalogs, dbt Core, MLflow, and Ask Data.">
   
   <!-- Docs stylesheet -->
   <link rel="stylesheet" href="assets/docs.css">
@@ -110,7 +110,7 @@
         <div class="sidebar-group-title">Catalog & Governance</div>
         <a href="#unity-catalog-namespace" class="sidebar-nav-item">
           <i class="ph ph-database"></i>
-          <span>Unity Catalog 3-Level</span>
+          <span>3-Level Catalog</span>
         </a>
         <a href="#delta-lake-time-travel" class="sidebar-nav-item">
           <i class="ph ph-hourglass-high"></i>
@@ -153,7 +153,7 @@
         </a>
         <a href="#lakeview-dashboards" class="sidebar-nav-item">
           <i class="ph ph-chart-line-up"></i>
-          <span>Lakeview BI Dashboards</span>
+          <span>BI Dashboards</span>
         </a>
         <a href="#query-history-audit" class="sidebar-nav-item">
           <i class="ph ph-clock"></i>
@@ -161,7 +161,7 @@
         </a>
         <a href="#genie-spaces-ai" class="sidebar-nav-item">
           <i class="ph ph-sparkle"></i>
-          <span>Genie Space (Text-to-SQL)</span>
+          <span>Ask Data (Text-to-SQL)</span>
           <span class="sidebar-badge">AI</span>
         </a>
         <a href="#supplier-portal" class="sidebar-nav-item">
@@ -187,7 +187,7 @@
         </a>
         <a href="#autoloader-pipelines" class="sidebar-nav-item">
           <i class="ph ph-arrows-in-line-horizontal"></i>
-          <span>Auto-Loader Pipelines</span>
+          <span>File Ingestion Pipelines</span>
           <span class="sidebar-badge">New</span>
         </a>
         <a href="#jobs-pipelines-workflows" class="sidebar-nav-item">
@@ -332,7 +332,7 @@
           </div>
           <div class="feature-card">
             <div class="feature-card-icon"><i class="ph ph-shield-check"></i></div>
-            <div class="feature-card-title">Unity Catalog Governance</div>
+            <div class="feature-card-title">Catalog Governance</div>
             <div class="feature-card-desc">3-level namespace (<code>catalog.schema.table/model/volume</code>), interactive lineage graph, and multi-user home isolation with RBAC.</div>
           </div>
         </div>
@@ -354,7 +354,7 @@
 │                           DATAKILNWORKS CLIENT INTERFACE (Port 8891)                    │
 │  FastAPI Web Application • Alpine.js Reactive State • Monaco Editor • ECharts • Phosphor│
 │  ┌───────────────────┬───────────────────┬────────────────────┬──────────────────────┐  │
-│  │ Workspace (Users) │ Catalog & Volumes │ SQL Editor & BI    │ Genie Space (AI)     │  │
+│  │ Workspace (Users) │ Catalog & Volumes │ SQL Editor & BI    │ Ask Data (AI)        │  │
 │  │ Data Ingestion    │ Transformations   │ MLflow Tracing     │ Model Serving        │  │
 │  └───────────────────┴───────────────────┴────────────────────┴──────────────────────┘  │
 └────────────────────────────────────────────┬────────────────────────────────────────────┘
@@ -369,10 +369,10 @@
 └────────────────────────────────────────────┬────────────────────────────────────────────┘
                                              │ Sub-Millisecond In-Memory ATTACH
 ┌────────────────────────────────────────────▼────────────────────────────────────────────┐
-│                    STORAGE LAYER: UNITY CATALOG & DELTA LAKE STORAGE                    │
+│                       STORAGE LAYER: CATALOG & DELTA LAKE STORAGE                       │
 │  - 3-Level Namespace Hierarchy: catalog.schema.table / view / model / volume           │
 │  - Multi-Catalog Directories: ./warehouse/catalogs/{catalog_id}/ (Delta Lake tables)    │
-│  - Unity Catalog Volumes: POSIX pathing (/Volumes/catalog/schema/volume/)               │
+│  - Volumes: POSIX pathing (/Volumes/catalog/schema/volume/)                             │
 │  - SQLite Write-Ahead Log (WAL): Query History (history.db) & Audit Trails              │
 │  - MLflow Tracking & Metadata: SQLite / Local Storage for runs, models, and traces      │
 └─────────────────────────────────────────────────────────────────────────────────────────┘</code></pre>
@@ -421,7 +421,7 @@
           <div class="callout-body">
             <div class="callout-title">Notebooks are per user and run inside the studio</div>
             <p>
-              There is no separate JupyterLab server. Notebooks are edited and run in the embedded runner. Each cell is a code editor with colours (Python; SQL for a cell that starts with <code>%sql</code>; Markdown while you edit a text cell); <kbd>Shift</kbd>+<kbd>Enter</kbd> or <kbd>Ctrl</kbd>+<kbd>Enter</kbd> runs the cell, and leaving a cell saves it. When the code editor cannot load (it comes from cdnjs), plain text boxes are used. Every notebook endpoint requires a valid session, and each user reaches only <code>Users/&lt;their name&gt;</code> and <code>Shared</code> (administrators reach everything). Kernels are per user and notebook, so two users on the same shared notebook never share variables. Only administrators no masking policy applies to run in the studio; everyone else runs in the <strong>notebook sandbox</strong>: a separate container with no access to the warehouse files, a separate OS user per person, and no network besides the studio. There <code>spark</code>, <code>conn</code> and <code>%sql</code> read data through the governance gateway (so it arrives masked), writes (<code>CREATE TABLE AS</code>, <code>INSERT</code>, <code>df.write.saveAsTable</code>) go through the SQL editor's checks, <code>mlflow</code> works, and <code>dbutils.fs</code> / <code>spark.read</code> reach <code>/Volumes/...</code> only. In both places <code>dbutils.fs</code> has <code>ls</code>, <code>head</code>, <code>put</code>, <code>cp</code>, <code>mv</code>, <code>rm</code> and <code>mkdirs</code>, and <code>/Volumes/&lt;catalog&gt;/&lt;schema&gt;/&lt;volume&gt;/...</code> is the volume shown in the catalog. In administrators' notebooks <code>df.write.csv</code>, <code>parquet</code>, <code>json</code> and <code>save</code> write to such a path too (one file, missing folders are made). If the sandbox is not running, sandboxed users can read and edit notebooks but not run them.
+              There is no separate JupyterLab server. Notebooks are edited and run in the embedded runner. Each cell is a code editor with colours (Python; SQL for a cell that starts with <code>%sql</code>; Markdown while you edit a text cell); <kbd>Shift</kbd>+<kbd>Enter</kbd> or <kbd>Ctrl</kbd>+<kbd>Enter</kbd> runs the cell, and leaving a cell saves it. When the code editor cannot load (it comes from cdnjs), plain text boxes are used. Every notebook endpoint requires a valid session, and each user reaches only <code>Users/&lt;their name&gt;</code> and <code>Shared</code> (administrators reach everything). Kernels are per user and notebook, so two users on the same shared notebook never share variables. Only administrators no masking policy applies to run in the studio; everyone else runs in the <strong>notebook sandbox</strong>: a separate container with no access to the warehouse files, a separate OS user per person, and no network besides the studio. There <code>spark</code>, <code>conn</code> and <code>%sql</code> read data through the governance gateway (so it arrives masked), writes (<code>CREATE TABLE AS</code>, <code>INSERT</code>, <code>df.write.saveAsTable</code>) go through the SQL editor's checks, <code>mlflow</code> works, and <code>kiln.fs</code> (older name <code>dbutils.fs</code>) / <code>spark.read</code> reach <code>/Volumes/...</code> only. In both places <code>kiln.fs</code> has <code>ls</code>, <code>head</code>, <code>put</code>, <code>cp</code>, <code>mv</code>, <code>rm</code> and <code>mkdirs</code>, and <code>/Volumes/&lt;catalog&gt;/&lt;schema&gt;/&lt;volume&gt;/...</code> is the volume shown in the catalog. In administrators' notebooks <code>df.write.csv</code>, <code>parquet</code>, <code>json</code> and <code>save</code> write to such a path too (one file, missing folders are made). If the sandbox is not running, sandboxed users can read and edit notebooks but not run them.
             </p>
           </div>
         </div>
@@ -456,7 +456,7 @@ from pyspark.sql.functions import col, sum as _sum, avg, to_date
 
 spark = SparkSession.builder.getOrCreate()
 
-# Read directly from an ACID Delta Lake table in Unity Catalog
+# Read directly from an ACID Delta Lake table in the catalog
 df = spark.read.table("warehouse.dbo.silver_yellow_tripdata")
 
 # Standard PySpark transformations
@@ -482,9 +482,9 @@ summary_df.show()</code></pre>
 
       <!-- SECTION 3: CATALOG & GOVERNANCE -->
       <section id="unity-catalog-namespace" class="doc-section">
-        <h2>3. Catalog & Governance (Unity Catalog)</h2>
+        <h2>3. Catalog & Governance</h2>
         <p>
-          DataKilnWorks implements full Unity Catalog 3-level namespace compatibility: <code>catalog.schema.table</code>.
+          DataKilnWorks implements a 3-level namespace: <code>catalog.schema.table</code>.
         </p>
 
         <h3 id="3-level-namespace">Namespace Architecture & Cross-Catalog Joins</h3>
@@ -577,7 +577,7 @@ CREATE TABLE sandbox.scratch.emp SHALLOW CLONE warehouse.dbo.silver_employees;</
           <li><strong>REST:</strong> <code>POST /api/table/{schema}/{table}/clone</code> with <code>{"target_table": "...", "target_schema": "...", "target_catalog": "...", "catalog": "...", "version": N, "timestamp": "...", "replace": false, "if_not_exists": false}</code>.</li>
         </ul>
 
-        <h3 id="unity-catalog-volumes">Unity Catalog Volumes</h3>
+        <h3 id="unity-catalog-volumes">Volumes</h3>
         <p>
           Volumes govern unstructured and semi-structured assets (raw CSVs, PDF documentation, model weights, audio, images). Volumes are addressed via POSIX-compliant paths:
         </p>
@@ -585,13 +585,13 @@ CREATE TABLE sandbox.scratch.emp SHALLOW CLONE warehouse.dbo.silver_employees;</
         <ul>
           <li><strong>Managed Volumes:</strong> Storage is hosted and governed directly inside the studio storage layer (<code>./warehouse/volumes/{catalog}/{schema}/{volume}/</code>).</li>
           <li><strong>External Volumes:</strong> Mapped to external storage mounts, NFS, or S3-compatible endpoints.</li>
-          <li><strong>Auto-Loader:</strong> a volume can be watched by an <a href="#autoloader-pipelines">Auto-Loader pipeline</a> that ingests new files into a Delta table.</li>
+          <li><strong>File Ingestion:</strong> a volume can be watched by an <a href="#autoloader-pipelines">ingestion pipeline</a> that ingests new files into a Delta table.</li>
           <li><strong>Interactive Volume Explorer:</strong> Browse folders, upload, preview and delete files in the studio. Volumes have no download or presigned links.</li>
         </ul>
 
         <h3 id="external-mounts">External Mounts (PostgreSQL, S3, OneLake, ...)</h3>
         <p>
-          <em>Mount</em> in the catalog toolbar attaches external storage as a catalog: PostgreSQL and SQLite databases and S3-compatible buckets are queryable in place, Azure Blob and Google Cloud Storage mounts serve as Auto-Loader sources.
+          <em>Mount</em> in the catalog toolbar attaches external storage as a catalog: PostgreSQL and SQLite databases and S3-compatible buckets are queryable in place, Azure Blob and Google Cloud Storage mounts serve as file ingestion sources.
         </p>
         <ul>
           <li><strong>Microsoft Fabric OneLake:</strong> choose <em>OneLake (Fabric)</em> and enter the workspace and Lakehouse names and a service principal (tenant id, client id, client secret). The Lakehouse is mounted <strong>read-only</strong>; its managed tables (<code>Tables/&lt;table&gt;</code>) appear as tables of the catalog.</li>
@@ -600,7 +600,7 @@ CREATE TABLE sandbox.scratch.emp SHALLOW CLONE warehouse.dbo.silver_employees;</
 
         <h3 id="interactive-data-lineage">Interactive Data Lineage</h3>
         <p>
-          The <strong>Data Lineage</strong> workbench shows which tables, files, jobs, dashboards, saved queries and models are connected. It reads SQL, the dbt project, Auto Loader pipelines and streams. It works per table, not per column, and may miss some SQL.
+          The <strong>Data Lineage</strong> workbench shows which tables, files, jobs, dashboards, saved queries and models are connected. It reads SQL, the dbt project, ingestion pipelines and streams. It works per table, not per column, and may miss some SQL.
         </p>
         <p>Lineage follows the access rules. You only see tables you can read, and only the jobs, saved queries and dashboards you can open. The API, which also returns SQL, gives the SQL of an editor query only to the person who ran it, administrators and power users. If you can read both tables, you still see the link between them.</p>
 
@@ -612,7 +612,7 @@ CREATE TABLE sandbox.scratch.emp SHALLOW CLONE warehouse.dbo.silver_employees;</
           <li><strong>Tags:</strong> a key with an optional list of allowed values (for example <code>pii</code> = <code>email</code>, <code>phone</code>, <code>name</code>). Manage them in the <strong>Governance</strong> view (admins) or from the <strong>Tags</strong> column of the catalog explorer schema tab.</li>
           <li><strong>Masking policies:</strong> bind a tag (and optionally a value) to a mask, with exemptions by role, user or <strong>group</strong> (members of an exempt group see the raw values; leaving the group ends it on the next query). Built-in masks: <code>full</code>, <code>partial</code>, <code>email</code>, <code>null</code>, <code>hash</code> (keyed, so it cannot be reversed by a dictionary attack), <code>date_year</code>, <code>round</code> and a validated <code>custom</code> SQL expression. Each mask states what it does per column type.</li>
           <li><strong>Row filter policies (row-level security):</strong> bind a tag on a catalog/schema/table (never a column, since a row filter restricts the whole table) to a column and a mode: <code>owner</code> (that column must equal the caller's username), <code>attribute</code> (that column must be one of the caller's assigned values for a key, from a built-in membership table you populate under <strong>Row Filters &rarr; User attributes</strong> &mdash; nothing assigned means nothing visible, never everything) or a validated <code>custom</code> boolean expression using <code>{col}</code>/<code>{user}</code>/<code>{role}</code>. Several applicable policies on one table combine with <code>AND</code>.</li>
-          <li><strong>Enforcement at query time:</strong> a gateway rewrites the SQL of every governed execution path (SQL editor, dashboards, Genie, alerts, scheduled exports, jobs, time travel, Auto-Loader, compute nodes) into <code>SELECT * [REPLACE (...)] FROM table [WHERE predicate AND ...]</code>, using scope analysis so that CTEs, joins, subqueries, aliases and <code>SELECT *</code> cannot bypass it. It fails closed: SQL it cannot analyse is refused, and users a policy applies to may only run allow-listed read statements.</li>
+          <li><strong>Enforcement at query time:</strong> a gateway rewrites the SQL of every governed execution path (SQL editor, dashboards, Ask Data, alerts, scheduled exports, jobs, time travel, file ingestion, compute nodes) into <code>SELECT * [REPLACE (...)] FROM table [WHERE predicate AND ...]</code>, using scope analysis so that CTEs, joins, subqueries, aliases and <code>SELECT *</code> cannot bypass it. It fails closed: SQL it cannot analyse is refused, and users a policy applies to may only run allow-listed read statements.</li>
           <li><strong>Suggestions:</strong> the classifier proposes tags for untagged columns (emails, phone numbers, names) which an admin accepts in bulk.</li>
           <li><strong>Preview as user:</strong> shows which columns another user sees masked, which tables have a row filter applied for them, and the rewritten SQL, without impersonating them.</li>
           <li><strong>Groups in policies:</strong> both masking and row-filter policies can exempt whole groups (<em>Exempt groups</em> in the policy form). For attribute-mode row filters, <em>Assign to: a group</em> gives a group its own attribute values (e.g. the EMEA team gets <code>region = EMEA</code>): a member sees the union of their own, their role's and all their groups' values, so belonging to more groups can only show more rows, and no value at all still means no rows. Membership is read on every query, so joins, leaves and directory syncs take effect immediately. Deleting a group removes it from every policy's exemptions (the policy becomes stricter, never looser) and deletes its attribute values. A notebook kernel that is already running keeps the execution route (sandbox or not) it started with until it is restarted.</li>
@@ -648,7 +648,7 @@ SELECT name, region FROM warehouse.hr.employees;
 
       <!-- SECTION 4: SQL & BI -->
       <section id="monaco-sql-editor" class="doc-section">
-        <h2>4. SQL & Business Intelligence (Lakeview)</h2>
+        <h2>4. SQL & Business Intelligence</h2>
 
         <h3 id="monaco-sql-workbench">Monaco SQL Workbench</h3>
         <p>
@@ -756,9 +756,9 @@ SELECT name, region FROM warehouse.hr.employees;
         </div>
         <p>Only administrators and power users can send a message directly. To stop a job when data is bad, create a scheduled job with a SQL task that <strong>fails</strong> when something is wrong, and add a Slack or webhook notification for failed runs. For example: <code>SELECT CASE WHEN count(*) &gt; 0 THEN error('Late orders found') END FROM warehouse.dbo.orders WHERE status = 'late'</code>.</p>
 
-        <h3 id="lakeview-dashboards">Lakeview BI Dashboards</h3>
+        <h3 id="lakeview-dashboards">BI Dashboards</h3>
         <p>
-          The <strong>Lakeview Dashboards</strong> system delivers enterprise BI directly on top of Delta Lake tables. Powered by the high-performance Apache ECharts engine, Lakeview supports 13+ native widget types:
+          The <strong>Dashboards</strong> system delivers enterprise BI directly on top of Delta Lake tables. Powered by the high-performance Apache ECharts engine, Dashboards support 13+ native widget types:
         </p>
 
         <div class="table-wrapper">
@@ -875,16 +875,16 @@ SELECT name, region FROM warehouse.hr.employees;
           For anyone else, or when there is no profile yet, the query runs again with the rights of the person opening it. This works only for a single query that reads data.
         </p>
 
-        <h3 id="genie-spaces-ai">Genie Space: Conversational Text-to-SQL AI Analyst</h3>
+        <h3 id="genie-spaces-ai">Ask Data: Conversational Text-to-SQL</h3>
         <p>
-          <strong>Genie Space</strong> enables conversational data analysis in plain English. Genie converts natural language questions into executable DuckDB SQL.
+          <strong>Ask Data</strong> enables conversational data analysis in plain English. Ask Data converts natural language questions into executable DuckDB SQL.
         </p>
 
         <div class="feature-card-grid">
           <div class="feature-card">
             <div class="feature-card-icon"><i class="ph ph-tree-structure"></i></div>
             <div class="feature-card-title">Schema Grounding</div>
-            <div class="feature-card-desc">Injects live Unity Catalog metadata, column types, and actual sample values into the LLM context to prevent hallucinations.</div>
+            <div class="feature-card-desc">Injects live catalog metadata, column types, and actual sample values into the LLM context to prevent hallucinations.</div>
           </div>
           <div class="feature-card">
             <div class="feature-card-icon"><i class="ph ph-gauge"></i></div>
@@ -1074,9 +1074,9 @@ FROM staged
 WHERE trip_distance > 0 AND total_amount > 0</code></pre>
         </div>
 
-        <h3 id="autoloader-pipelines">Auto-Loader Pipelines (Volume to Delta)</h3>
+        <h3 id="autoloader-pipelines">File Ingestion Pipelines (Volume to Delta)</h3>
         <p>
-          Auto-Loader pipelines incrementally ingest files that land in a Volume into a Delta table, tracking which files were already loaded so each file is processed once.
+          Ingestion pipelines incrementally ingest files that land in a Volume into a Delta table, tracking which files were already loaded so each file is processed once.
         </p>
         <ul>
           <li><strong>Formats:</strong> CSV, JSON, Parquet and text, with schema inference and schema evolution.</li>
@@ -1086,7 +1086,7 @@ WHERE trip_distance > 0 AND total_amount > 0</code></pre>
           <li><strong>Triggers:</strong> a poll interval (5 s and up), a cron schedule, on demand, or <strong>File events</strong>: the pipeline starts as soon as a file is completely written or renamed into the folder (Linux inotify; typically about a second). A file that is still being written is never loaded; hidden, <code>.tmp</code>, <code>.part</code> and non-matching files are ignored, and a burst of files becomes a few runs. A low-frequency <em>safety-net rescan</em> (default every 5 minutes) still runs, because filesystem events can be missed on network drives or while the studio is down, and a catch-up run starts whenever watching starts. If inotify is unavailable the card shows <em>watch unavailable</em> and the pipeline keeps polling. File events and a cron schedule are alternatives.</li>
           <li><strong>S3 and S3-compatible buckets:</strong> set the source to <code>s3://bucket/prefix/</code> (AWS S3, MinIO, Garage, Ceph, R2, ...) and pick an S3 storage mount (added with <em>Mount</em> in the catalog) for the endpoint and credentials. Each poll lists the prefix and streams new objects straight from the bucket into Delta without downloading them. An object counts as new when its key, size or ETag is new; identical bytes uploaded again are not reloaded. Objects under hidden folders, <code>_quarantine/</code>, <code>.tmp</code>/<code>.part</code> files and non-matching names are ignored. A malformed object is copied under <code>_quarantine/</code> and deleted from its original key when the credentials allow it. S3 sources use a poll interval (30 seconds or more recommended, since every poll is a list request) or a cron schedule; <em>File events</em> is local-only.</li>
           <li><strong>Azure Blob Storage and Google Cloud Storage:</strong> set the source to <code>azure://container/prefix/</code> or <code>gcs://bucket/prefix/</code> (note <code>gcs://</code>, not <code>gs://</code>) and pick an <em>Azure Blob Storage</em> or <em>Google Cloud Storage</em> mount. Azure takes a connection string or an account name and key; GCS takes an HMAC key and secret (<em>Cloud Storage &gt; Settings &gt; Interoperability</em>) and is reached through its S3-compatible API. Files are read in place, quarantine works as for S3, and both are sources only: a pipeline cannot write its table there, and these mounts are not queryable as catalogs yet.</li>
-          <li><strong>S3 bucket events (instant, no polling):</strong> instead of listing the bucket every few seconds, let the bucket tell Data Kiln Works. An administrator opens <em>S3 events</em> at the top of the Auto-Loader view, creates an <strong>access token</strong> (shown once, stored only as a hash, revocable) and copies the <strong>receiver URL</strong> (<code>/hooks/s3-events</code>). MinIO is pointed at it with <code>mc admin config set ALIAS notify_webhook:dkw endpoint=&lt;URL&gt; auth_token=&lt;token&gt;</code>, a service restart and <code>mc event add ALIAS/BUCKET arn:minio:sqs::dkw:webhook --event put</code>; Garage and any S3-compatible server that can POST S3 event JSON with an <code>Authorization: Bearer</code> header work the same way. Then choose <em>S3 events</em> as the polling interval of an <code>s3://</code> pipeline. An event only <strong>wakes</strong> the pipeline: what it loads still comes from listing the bucket, so a forged, repeated or lost event can never load anything wrong. Only object-created events for a key under the pipeline's prefix that matches its file pattern (and is not hidden, <code>.tmp</code>/<code>.part</code> or under <code>_quarantine/</code>) count; a burst of uploads starts one run (debounce of <code>S3_EVENTS_DEBOUNCE</code> seconds, default 2), events during a run cause exactly one more run, and a low-frequency <em>safety-net rescan</em> (default 5 minutes) catches events lost to a restart or a network problem. S3 events are an alternative to a cron schedule and to file events. The dialog for the events shows each pipeline's wake count, last event and last run and the recent notifications. If you use an IP allowlist, allow the bucket server's address, since the receiver is called by it and not by a browser.</li>
+          <li><strong>S3 bucket events (instant, no polling):</strong> instead of listing the bucket every few seconds, let the bucket tell Data Kiln Works. An administrator opens <em>S3 events</em> at the top of the File Ingestion view, creates an <strong>access token</strong> (shown once, stored only as a hash, revocable) and copies the <strong>receiver URL</strong> (<code>/hooks/s3-events</code>). MinIO is pointed at it with <code>mc admin config set ALIAS notify_webhook:dkw endpoint=&lt;URL&gt; auth_token=&lt;token&gt;</code>, a service restart and <code>mc event add ALIAS/BUCKET arn:minio:sqs::dkw:webhook --event put</code>; Garage and any S3-compatible server that can POST S3 event JSON with an <code>Authorization: Bearer</code> header work the same way. Then choose <em>S3 events</em> as the polling interval of an <code>s3://</code> pipeline. An event only <strong>wakes</strong> the pipeline: what it loads still comes from listing the bucket, so a forged, repeated or lost event can never load anything wrong. Only object-created events for a key under the pipeline's prefix that matches its file pattern (and is not hidden, <code>.tmp</code>/<code>.part</code> or under <code>_quarantine/</code>) count; a burst of uploads starts one run (debounce of <code>S3_EVENTS_DEBOUNCE</code> seconds, default 2), events during a run cause exactly one more run, and a low-frequency <em>safety-net rescan</em> (default 5 minutes) catches events lost to a restart or a network problem. S3 events are an alternative to a cron schedule and to file events. The dialog for the events shows each pipeline's wake count, last event and last run and the recent notifications. If you use an IP allowlist, allow the bucket server's address, since the receiver is called by it and not by a browser.</li>
           <li><strong>Lineage:</strong> the source Volume appears as a node in the lineage graph.</li>
           <li><strong>Who sees a pipeline:</strong> its creator, administrators, power users and anyone it is shared with. The totals only count those pipelines.</li>
           <li><strong>Governance:</strong> ingestion runs as the pipeline owner, and tags propagate to the target table.</li>
@@ -1094,7 +1094,7 @@ WHERE trip_distance > 0 AND total_amount > 0</code></pre>
 
         <h3 id="streaming-ingestion">Streaming Ingestion (Kafka / Redpanda to Delta)</h3>
         <p>
-          A <strong>stream</strong> continuously loads one Kafka topic into a Delta table in micro-batches (Apache Kafka, Redpanda, Confluent Cloud, MSK and other Kafka-compatible brokers). Open it with the <em>Streams</em> button of the Auto-Loader view (administrators and power users).
+          A <strong>stream</strong> continuously loads one Kafka topic into a Delta table in micro-batches (Apache Kafka, Redpanda, Confluent Cloud, MSK and other Kafka-compatible brokers). Open it with the <em>Streams</em> button of the File Ingestion view (administrators and power users).
         </p>
         <ol>
           <li><strong>Create a Kafka connection</strong> (<em>Connections</em> > Type <em>Kafka / Redpanda</em>): bootstrap servers (<code>host:port</code>, comma-separated), the security protocol (<code>PLAINTEXT</code>, <code>SSL</code>, <code>SASL_SSL</code>, <code>SASL_PLAINTEXT</code>), the SASL mechanism (<code>PLAIN</code>, <code>SCRAM-SHA-256</code>, <code>SCRAM-SHA-512</code>), user name and password, a CA certificate for a private CA and, for Avro, Protobuf or JSON Schema topics, the <strong>Schema Registry</strong> URL with an optional user/API key and password. Passwords are stored encrypted and never shown again. A password over <code>SASL_PLAINTEXT</code> is refused unless you tick <em>allow</em> for a trusted internal broker. <em>Test</em> connects to the brokers (and the registry) and reports a rejected login or a TLS problem in plain words.</li>
@@ -1177,7 +1177,7 @@ WHERE trip_distance > 0 AND total_amount > 0</code></pre>
         <h4>Triggers</h4>
         <ul>
           <li><strong>After another job</strong> succeeds, fails or finishes (chains are limited to 5 deep and a loop is stopped).</li>
-          <li><strong>Auto-Loader ingested files:</strong> "file arrived" - runs when a pipeline ingested at least N files in a cycle.</li>
+          <li><strong>Ingestion pipeline loaded files:</strong> "file arrived" - runs when a pipeline ingested at least N files in a cycle.</li>
           <li><strong>Delta table changed:</strong> runs when the table gets a new version (checked every 15 s; the job's own writes do not retrigger it).</li>
         </ul>
 
@@ -1255,7 +1255,7 @@ WHERE trip_distance > 0 AND total_amount > 0</code></pre>
 
         <h3 id="model-registry-serving">Model Registry & Real-Time Model Serving</h3>
         <p>
-          Models registered within the Unity Catalog (<code>cat.sch.model</code>) can be deployed to production using the built-in <strong>Model Serving Engine</strong>:
+          Models registered within the catalog (<code>cat.sch.model</code>) can be deployed to production using the built-in <strong>Model Serving Engine</strong>:
         </p>
         <ul>
           <li><strong>Lifecycle Stages:</strong> Models transition between <code>Production</code>, <code>Staging</code>, and <code>Archived</code>.</li>
@@ -1378,7 +1378,7 @@ LIMIT 50;</code></pre>
               <li><strong>Catalogs</strong> (and so every table in them): choose <em>Group</em> in the catalog's access dialog and pick READ, WRITE or ADMIN. SQL is checked against these grants too.</li>
               <li><strong>Dashboards:</strong> <em>A group</em> in the dashboard's permissions, as viewer or editor.</li>
               <li><strong>Saved queries:</strong> the owner's <em>Share</em> button gives users or groups View (see and run) or Edit (also change). Only the owner or an administrator deletes a query or changes who it is shared with. Sharing never widens data access: the query still runs with each person's own permissions.</li>
-              <li><strong>Auto-Loader pipelines:</strong> <em>Share</em> on a pipeline gives users or groups Run (trigger it) or Manage (also change, reset and delete it). Administrators and power users manage every pipeline as before; a plain user needs a grant to run one.</li>
+              <li><strong>Ingestion pipelines:</strong> <em>Share</em> on a pipeline gives users or groups Run (trigger it) or Manage (also change, reset and delete it). Administrators and power users manage every pipeline as before; a plain user needs a grant to run one.</li>
             </ul>
             <strong>Directory sync:</strong> a group can be mapped to an LDAP group (its DN; <em>Browse…</em> lists the directory's groups) or to a value of the OIDC groups claim. Members of that directory group are then added to the platform group when they sign in, on <em>Sync LDAP now</em> and on every LDAP sync (which also provisions new directory users), and are removed when the directory says they left; they are marked <em>via directory</em> and cannot be removed by hand. Members you added manually are never touched by sync, and if the directory cannot be asked (search base wrong, server down, or an OIDC token without a groups claim) nobody loses access. Changing or clearing a mapping removes the members that came from it. OIDC membership is refreshed at sign-in only.
                         Deleting a group removes every grant it held. Group and grant changes are written to the audit log (<code>GROUP_*</code>, <code>GRANT_*</code>). </li>
@@ -1525,8 +1525,8 @@ docker compose ps</code></pre>
               <tr><td><code>AI_QUERY_MAX_CALLS</code>, <code>AI_QUERY_TIMEOUT</code></td><td>Limits of <code>ai_query</code> with a local LLM, per query: model calls (default 100) and seconds (default 120). Above either, the query fails. The server and the allowed models are set in Settings &gt; LLM.</td></tr>
               <tr><td><code>MODEL_RUNNER</code></td><td><code>on</code> (Compose default): your own models run in the <code>model-runner</code> container (see Model Serving). <code>off</code>: predictions with them give "the model runner is not available". The Helm chart sets <code>off</code>. <code>MODEL_PICKLE_LOADING</code> no longer exists: a model file is never loaded in the studio, and the setting is ignored (the log says so).</td></tr>
               <tr><td><code>MODEL_RUNNER_LOAD_TIMEOUT</code>, <code>MODEL_RUNNER_PREDICT_TIMEOUT</code>, <code>MODEL_RUNNER_IDLE_SECONDS</code>, <code>MODEL_RUNNER_MAX_WORKERS</code>, <code>MODEL_RUNNER_MAX_MODEL_MB</code>, <code>MODEL_RUNNER_WORKER_MEMORY_MB</code></td><td>Limits of the <code>model-runner</code> container (defaults 60 s, 30 s, 600 s, 8 models, 200 MB, 2048 MB). Set them on that service; <code>MODEL_RUNNER_MAX_MODEL_MB</code> on the studio and the compute nodes too.</td></tr>
-              <tr><td><code>AUTOLOADER_BATCH_ROWS</code></td><td>Rows per batch for Auto-Loader ingestion.</td></tr>
-              <tr><td><code>AUTOLOADER_MAX_DOWNLOAD_MB</code></td><td>Largest file, download or API snapshot an Auto-Loader connection source (HTTP, REST, SFTP) may fetch in one go (default 1024).</td></tr>
+              <tr><td><code>AUTOLOADER_BATCH_ROWS</code></td><td>Rows per batch for file ingestion.</td></tr>
+              <tr><td><code>AUTOLOADER_MAX_DOWNLOAD_MB</code></td><td>Largest file, download or API snapshot a file ingestion connection source (HTTP, REST, SFTP) may fetch in one go (default 1024).</td></tr>
               <tr><td><code>GIT_REMOTE_URL</code>, <code>GIT_TOKEN</code>, <code>GIT_BRANCH</code></td><td>Git sync of the dbt project (Transformations &gt; Project files &gt; Git). http(s) URL without credentials; the token has its own variable. Off unless the URL is set.</td></tr>
               <tr><td><code>GIT_MODE</code>, <code>GIT_API_URL</code>, <code>NOTEBOOKS_GIT_MODE</code>, <code>NOTEBOOKS_GIT_API_URL</code></td><td><code>direct</code> (default) or <code>pull_request</code> for the dbt project / the notebooks repository (each independent); the API URL is only needed when the forge API is not <code>http(s)://host[/prefix]/api/v1</code>.</td></tr>
               <tr><td><code>NOTEBOOKS_GIT_REMOTE_URL</code>, <code>NOTEBOOKS_GIT_TOKEN</code>, <code>NOTEBOOKS_GIT_BRANCH</code></td><td>Git sync of the shared notebooks (Workspace &gt; Git; only <code>notebooks/Shared</code>). The token falls back to <code>GIT_TOKEN</code>.</td></tr>
@@ -1585,7 +1585,7 @@ docker compose ps</code></pre>
 
         <div class="step-container">
           <div class="step-number">3</div>
-          <div class="step-title">Train and Register an ML Model in Unity Catalog</div>
+          <div class="step-title">Train and Register an ML Model in the Catalog</div>
           <p>
             Open your personal scratchpad (<code>Users/admin/admin_scratchpad.ipynb</code>) and execute the model training block:
           </p>
@@ -1640,21 +1640,21 @@ curl -X POST http://localhost:8891/api/models/tip_predictor/score \
 
         <div class="step-container">
           <div class="step-number">5</div>
-          <div class="step-title">Ask Genie Space to Analyze Revenue Trends</div>
+          <div class="step-title">Use Ask Data to Analyze Revenue Trends</div>
           <p>
-            Navigate to <strong>Genie Space</strong> and enter the prompt:
+            Navigate to <strong>Ask Data</strong> and enter the prompt:
             <br>
             <em>"Show average tip percentage grouped by passenger count for trips over 2 miles."</em>
             <br>
-            Genie inspects the catalog metadata, formulates the SQL query, executes it on DuckDB, displays the reasoning steps, and renders an interactive Bar Chart in the chat stream.
+            Ask Data inspects the catalog metadata, formulates the SQL query, executes it on DuckDB, displays the reasoning steps, and renders an interactive Bar Chart in the chat stream.
           </p>
         </div>
 
         <div class="step-container">
           <div class="step-number">6</div>
-          <div class="step-title">Publish a Lakeview BI Dashboard</div>
+          <div class="step-title">Publish a BI Dashboard</div>
           <p>
-            Navigate to <strong>Lakeview Dashboards</strong>. Create a dashboard titled <code>Executive Taxi Metrics</code>. Add a Big Number card for Total Gross Revenue and a Donut Chart for Payment Methods. Click <strong>Export &rarr; Excel</strong> to download the underlying data, or <strong>Embed</strong> to generate an iframe snippet.
+            Navigate to <strong>Dashboards</strong>. Create a dashboard titled <code>Executive Taxi Metrics</code>. Add a Big Number card for Total Gross Revenue and a Donut Chart for Payment Methods. Click <strong>Export &rarr; Excel</strong> to download the underlying data, or <strong>Embed</strong> to generate an iframe snippet.
           </p>
         </div>
 
@@ -1779,13 +1779,13 @@ curl -X POST http://localhost:8891/api/models/tip_predictor/score \
               <tr>
                 <td><span class="badge blue">GET</span></td>
                 <td><code>/api/catalogs</code></td>
-                <td>Lists all Unity Catalogs and schemas</td>
+                <td>Lists all catalogs and schemas</td>
                 <td>Returns metadata hierarchy</td>
               </tr>
               <tr>
                 <td><span class="badge green">POST</span></td>
                 <td><code>/api/genie/ask</code></td>
-                <td>Submits natural language prompt to Genie</td>
+                <td>Submits natural language prompt to Ask Data</td>
                 <td><code>{"prompt": "Show top 5...", "chat_id": "genie_123"}</code></td>
               </tr>
               <tr>
@@ -1899,7 +1899,7 @@ curl -X POST http://localhost:8891/api/models/tip_predictor/score \
               <tr>
                 <td><span class="badge blue">GET</span></td>
                 <td><code>/api/autoloader/pipelines</code></td>
-                <td>Lists Auto-Loader pipelines (POST creates, PUT/DELETE on <code>/{id}</code>)</td>
+                <td>Lists ingestion pipelines (POST creates, PUT/DELETE on <code>/{id}</code>)</td>
                 <td>&mdash;</td>
               </tr>
               <tr>
@@ -1989,17 +1989,17 @@ curl -X POST http://localhost:8891/api/models/tip_predictor/score \
         <li class="toc-item"><a href="#external-mounts" class="toc-link" style="padding-left: 1rem;">External Mounts</a></li>
         <li class="toc-item"><a href="#interactive-data-lineage" class="toc-link" style="padding-left: 1rem;">Data Lineage DAG</a></li>
         <li class="toc-item"><a href="#tags-masking-policies" class="toc-link" style="padding-left: 1rem;">Tags, Masking & Row Security</a></li>
-        <li class="toc-item"><a href="#monaco-sql-editor" class="toc-link">SQL & Lakeview BI</a></li>
+        <li class="toc-item"><a href="#monaco-sql-editor" class="toc-link">SQL & BI</a></li>
         <li class="toc-item"><a href="#saved-queries" class="toc-link" style="padding-left: 1rem;">Saved Queries</a></li>
         <li class="toc-item"><a href="#alerts-webhooks" class="toc-link" style="padding-left: 1rem;">Alerts &amp; Notifications</a></li>
         <li class="toc-item"><a href="#lakeview-dashboards" class="toc-link" style="padding-left: 1rem;">Dashboards & Exports</a></li>
-        <li class="toc-item"><a href="#genie-spaces-ai" class="toc-link" style="padding-left: 1rem;">Genie Space (AI)</a></li>
+        <li class="toc-item"><a href="#genie-spaces-ai" class="toc-link" style="padding-left: 1rem;">Ask Data (AI)</a></li>
         <li class="toc-item"><a href="#delta-sharing" class="toc-link" style="padding-left: 1rem;">Delta Sharing</a></li>
         <li class="toc-item"><a href="#supplier-portal" class="toc-link" style="padding-left: 1rem;">Supplier Portal</a></li>
         <li class="toc-item"><a href="#sql-warehouses-compute" class="toc-link" style="padding-left: 1rem;">SQL Warehouses</a></li>
         <li class="toc-item"><a href="#data-ingestion-wizard" class="toc-link">Data Engineering</a></li>
         <li class="toc-item"><a href="#dbt-core-transformations" class="toc-link" style="padding-left: 1rem;">dbt Transformations</a></li>
-        <li class="toc-item"><a href="#autoloader-pipelines" class="toc-link" style="padding-left: 1rem;">Auto-Loader</a></li>
+        <li class="toc-item"><a href="#autoloader-pipelines" class="toc-link" style="padding-left: 1rem;">File Ingestion</a></li>
         <li class="toc-item"><a href="#streaming-ingestion" class="toc-link" style="padding-left: 1rem;">Streaming (Kafka)</a></li>
         <li class="toc-item"><a href="#jobs-pipelines-workflows" class="toc-link" style="padding-left: 1rem;">Jobs & Workflows</a></li>
         <li class="toc-item"><a href="#mlflow-experiments" class="toc-link">Machine Learning & AI</a></li>

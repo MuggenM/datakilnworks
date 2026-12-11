@@ -163,7 +163,7 @@ def _origin(url: str) -> Tuple[str, str]:
 
 def _auth_headers(conn: Dict[str, Any]) -> Tuple[Dict[str, str], Any]:
     cfg, secret = conn["config"], conn.get("secret") or {}
-    headers = {"User-Agent": "DataKilnWorks-AutoLoader/1"}
+    headers = {"User-Agent": "DataKilnWorks-Ingestion/1"}
     auth = None
     if cfg.get("auth") == "bearer":
         headers["Authorization"] = f"Bearer {secret.get('token', '')}"

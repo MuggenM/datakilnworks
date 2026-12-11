@@ -373,7 +373,7 @@ def parse_model_namespace(
     default_schema: Optional[str] = "dbo"
 ) -> Tuple[str, str, str, Optional[str]]:
     """
-    Parses Unity Catalog 3-level or 2-level model specifications, with optional @alias or @version suffix.
+    Parses catalog 3-level or 2-level model specifications, with optional @alias or @version suffix.
     Returns (catalog_name, schema_name, clean_model_name, alias_or_version).
 
     Examples:
@@ -559,7 +559,7 @@ def resolve_model_and_version(
     requested_version: Optional[int] = None
 ) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
     """
-    Resolves Unity Catalog 3-level model specifiers and model aliases:
+    Resolves catalog 3-level model specifiers and model aliases:
     Supported formats:
     - 'employee_turnover_predictor' (defaults to @champion or Production stage)
     - 'employee_turnover_predictor@champion' (resolves alias)
@@ -996,7 +996,7 @@ def score_model(
 
     model, selected_version = resolve_model_and_version(model_name, requested_version=version)
     if not model:
-        raise ValueError(f"Model '{model_name}' not found in Unity Catalog registry.")
+        raise ValueError(f"Model '{model_name}' not found in the catalog registry.")
     if not selected_version:
         raise ValueError(f"No active version found for model '{model_name}'.")
 

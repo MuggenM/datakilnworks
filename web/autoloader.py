@@ -154,7 +154,7 @@ def compute_file_fingerprint(file_path) -> str:
 
 
 def list_pipelines() -> List[Dict[str, Any]]:
-    """Returns all configured Auto-Loader pipelines."""
+    """Returns all configured ingestion pipelines."""
     init_autoloader_db()
     conn = get_db()
     rows = conn.execute("SELECT * FROM autoloader_pipelines ORDER BY created_at DESC").fetchall()
@@ -163,7 +163,7 @@ def list_pipelines() -> List[Dict[str, Any]]:
 
 
 def get_pipeline(pipeline_id: str) -> Optional[Dict[str, Any]]:
-    """Retrieves a single Auto-Loader pipeline by ID."""
+    """Retrieves a single ingestion pipeline by ID."""
     init_autoloader_db()
     conn = get_db()
     row = conn.execute("SELECT * FROM autoloader_pipelines WHERE id = ?", (pipeline_id,)).fetchone()
@@ -214,7 +214,7 @@ def sync_watchers():
             return
         get_watch_manager().sync(rows)
     except Exception as exc:
-        logger.warning(f"Could not sync Auto-Loader file watchers: {exc}")
+        logger.warning(f"Could not sync File Ingestion file watchers: {exc}")
 
 
 def normalize_cron(expr: Optional[str]) -> Optional[str]:
@@ -307,7 +307,7 @@ def _validate_source(source_vol: str, watch_enabled: int, source_mount_id: Optio
 
 
 def create_pipeline(data: Dict[str, Any], created_by: str = "admin") -> Dict[str, Any]:
-    """Creates a new Auto-Loader pipeline."""
+    """Creates a new ingestion pipeline."""
     init_autoloader_db()
     pipeline_id = data.get("id") or f"pipe_{uuid.uuid4().hex[:8]}"
     name = (data.get("name") or "New Ingestion Pipeline").strip()
@@ -361,7 +361,7 @@ def create_pipeline(data: Dict[str, Any], created_by: str = "admin") -> Dict[str
     conn.commit()
     conn.close()
 
-    logger.info(f"Created Auto-Loader pipeline '{name}' ({pipeline_id}): {source_vol} -> {target_cat}.{target_sch}.{target_tbl}")
+    logger.info(f"Created ingestion pipeline '{name}' ({pipeline_id}): {source_vol} -> {target_cat}.{target_sch}.{target_tbl}")
     sync_watchers()
     created = get_pipeline(pipeline_id)
     sync_pipeline_lineage(created)
@@ -369,7 +369,7 @@ def create_pipeline(data: Dict[str, Any], created_by: str = "admin") -> Dict[str
 
 
 def update_pipeline(pipeline_id: str, data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """Updates an existing Auto-Loader pipeline."""
+    """Updates an existing ingestion pipeline."""
     pipe = get_pipeline(pipeline_id)
     if not pipe:
         return None
@@ -436,7 +436,7 @@ def update_pipeline(pipeline_id: str, data: Dict[str, Any]) -> Optional[Dict[str
 
 
 def delete_pipeline(pipeline_id: str) -> bool:
-    """Deletes an Auto-Loader pipeline and its execution history."""
+    """Deletes an ingestion pipeline and its execution history."""
     pipe = get_pipeline(pipeline_id)
     if pipe:
         _remove_pipeline_lineage(pipe)
@@ -483,7 +483,7 @@ def get_pipeline_history(pipeline_id: str, limit: int = 50) -> List[Dict[str, An
 
 
 def get_autoloader_stats(pipeline_ids: Optional[List[str]] = None) -> Dict[str, Any]:
-    """Calculates throughput metrics across all Auto-Loader pipelines, or only the given ones."""
+    """Calculates throughput metrics across all ingestion pipelines, or only the given ones."""
     init_autoloader_db()
     conn = get_db()
     ids = json.dumps(pipeline_ids or [])
@@ -534,7 +534,7 @@ def resolve_target(catalog: str, schema: str, table_name: str) -> Tuple[str, Opt
         if cat.get("read_only"):
             raise TargetError(f"Catalog '{catalog}' is a read-only mount; it cannot receive data.")
         if (cat.get("type") or "").lower() != "s3":
-            raise TargetError(f"Catalog '{catalog}' is a {cat.get('type')} mount; only local catalogs and S3 mounts can receive Delta tables from Auto-Loader.")
+            raise TargetError(f"Catalog '{catalog}' is a {cat.get('type')} mount; only local catalogs and S3 mounts can receive Delta tables from an ingestion pipeline.")
         from web.mounts import get_s3_storage_options
         cfg = cat.get("config") or {}
         return f"s3://{cfg.get('bucket', 'localspark')}/{sch_clean}/{tbl_clean}", get_s3_storage_options(cfg)
@@ -553,7 +553,7 @@ def _is_delta(location: str, storage_options: Optional[Dict[str, str]]) -> bool:
 
 
 def target_catalogs() -> List[Dict[str, Any]]:
-    """Catalogs an Auto-Loader pipeline can load into: writable local catalogs and writable S3 mounts (for the UI's dropdown)."""
+    """Catalogs an ingestion pipeline can load into: writable local catalogs and writable S3 mounts (for the UI's dropdown)."""
     from web.warehouses import load_catalogs
     from web.mounts import load_mounts
     out: List[Dict[str, Any]] = [{"id": "warehouse", "name": "warehouse", "kind": "local", "location": "local storage"}]
@@ -673,7 +673,7 @@ def _open_source_reader(duck_conn, file_path: str, ext_lower: str, limit: Option
     elif ext_lower in ("json", "jsonl", "ndjson"):
         query = f"SELECT * FROM read_json_auto('{safe_path}')"
     else:
-        raise ValueError(f"Unsupported file format '.{ext_lower}' for Auto-Loader.")
+        raise ValueError(f"Unsupported file format '.{ext_lower}' for file ingestion.")
     if limit is not None:
         query += f" LIMIT {int(limit)}"
     return duck_conn.sql(query).fetch_arrow_reader(batch_size=min(BATCH_ROWS, max(1, int(limit))) if limit is not None else BATCH_ROWS)
@@ -812,7 +812,7 @@ def purge_legacy_lineage_nodes():
         from web.lineage import delete_nodes_by_type
         removed = sum(delete_nodes_by_type(t) for t in ("VOLUME_FILE", "AUTOLOADER"))
         if removed:
-            logger.info(f"Auto-Loader: removed {removed} legacy lineage nodes")
+            logger.info(f"File Ingestion: removed {removed} legacy lineage nodes")
     except Exception as err:
         logger.debug(f"Legacy lineage purge skipped: {err}")
 
@@ -1055,7 +1055,7 @@ def _run_remote_cycle(pipe: Dict[str, Any], kind: str, module: Any) -> Dict[str,
         client = module.make_client(conn)
         objects = module.list_objects(pipe, client)
     except module.SOURCE_ERROR as exc:
-        logger.error(f"Auto-Loader pipeline {pipeline_id}: {exc}")
+        logger.error(f"Ingestion pipeline {pipeline_id}: {exc}")
         finish("ERROR", str(exc))
         return {"error": str(exc), "pipeline_id": pipeline_id, "files_found": 0, "files_ingested": 0, "rows_ingested": 0}
 
@@ -1108,7 +1108,7 @@ def _run_connection_cycle(pipe: Dict[str, Any]) -> Dict[str, Any]:
         candidates = autoloader_conn.discover(pipe)
         staging = autoloader_conn.staging_dir(pipeline_id)
     except autoloader_conn.SourceError as exc:
-        logger.error(f"Auto-Loader pipeline {pipeline_id}: {exc}")
+        logger.error(f"Ingestion pipeline {pipeline_id}: {exc}")
         finish("ERROR", str(exc))
         return {**empty, "error": str(exc)}
 
@@ -1137,7 +1137,7 @@ def _run_connection_cycle(pipe: Dict[str, Any]) -> Dict[str, Any]:
         except autoloader_conn.SourceError as exc:
             fetch_failed = True
             results.append({"status": "FAILED", "file_path": cand.rel, "rows": 0, "error": str(exc)})
-            logger.error(f"Auto-Loader pipeline {pipeline_id}: {cand.rel}: {exc}")
+            logger.error(f"Ingestion pipeline {pipeline_id}: {cand.rel}: {exc}")
         except Exception as exc:
             logger.error(f"Unexpected error processing '{cand.rel}': {exc}")
     failed = fetch_failed or any(r["status"] == "FAILED" for r in results)
@@ -1258,10 +1258,10 @@ def _scan_local_source(pipe: Dict[str, Any], source_dir: str, src_fd: int) -> Di
 
 async def autoloader_daemon_loop():
     """
-    Background daemon continuously monitoring active Auto-Loader pipelines.
+    Background daemon continuously monitoring active ingestion pipelines.
     Runs asynchronously alongside the main FastAPI web server.
     """
-    logger.info("Volume Auto-Loader Background Daemon started.")
+    logger.info("File Ingestion Background Daemon started.")
     await asyncio.to_thread(purge_legacy_lineage_nodes)
     last_run_map: Dict[str, float] = {}
 
@@ -1291,7 +1291,7 @@ async def autoloader_daemon_loop():
                     try:
                         due = cron_is_due(cron_expr, p.get("last_run_at") or p.get("created_at"), datetime.utcnow())
                     except Exception as cron_err:
-                        logger.error(f"Auto-Loader pipeline {p_id}: bad cron '{cron_expr}': {cron_err}")
+                        logger.error(f"Ingestion pipeline {p_id}: bad cron '{cron_expr}': {cron_err}")
                         continue
                 else:
                     interval = max(5, int(p.get("poll_interval_seconds", 10)))
@@ -1303,16 +1303,16 @@ async def autoloader_daemon_loop():
                     await asyncio.to_thread(run_pipeline_cycle, p_id)
 
         except asyncio.CancelledError:
-            logger.info("Volume Auto-Loader daemon stopped gracefully.")
+            logger.info("File Ingestion daemon stopped gracefully.")
             break
         except Exception as e:
-            logger.error(f"Error in Auto-Loader daemon loop: {e}", exc_info=True)
+            logger.error(f"Error in File Ingestion daemon loop: {e}", exc_info=True)
 
         await asyncio.sleep(5)
 
 
 def seed_demo_pipeline():
-    """Seeds a demonstration volume and Auto-Loader pipeline if none exist."""
+    """Seeds a demonstration volume and ingestion pipeline if none exist."""
     from web.volumes import create_volume, upload_file_to_volume, list_volumes
 
     # Ensure volume exists
@@ -1331,7 +1331,7 @@ def seed_demo_pipeline():
     existing_pipes = list_pipelines()
     if not existing_pipes:
         pipe = create_pipeline({
-            "name": "IoT Sensor Telemetry Auto-Loader",
+            "name": "IoT Sensor Telemetry Ingestion",
             "description": "Continuously streams incoming sensor CSV files into the bronze Delta table with automatic schema evolution.",
             "source_volume_path": "/Volumes/warehouse/raw/iot_stream",
             "file_pattern": "*.csv",
@@ -1361,4 +1361,4 @@ def seed_demo_pipeline():
             content_bytes=sample_csv.encode("utf-8")
         )
 
-        logger.info("Successfully seeded demo Auto-Loader pipeline and sample volume files.")
+        logger.info("Successfully seeded demo ingestion pipeline and sample volume files.")

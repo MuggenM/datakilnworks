@@ -197,7 +197,7 @@ class DBUtilsFS:
         resolved = cls._resolve_path(path)
         if os.path.isdir(resolved) and not os.path.islink(resolved):
             if not recurse:
-                raise IsADirectoryError(f"{path} is a folder: use dbutils.fs.rm(path, recurse=True)")
+                raise IsADirectoryError(f"{path} is a folder: use kiln.fs.rm(path, recurse=True)")
             shutil.rmtree(resolved)
             return True
         if os.path.lexists(resolved):
@@ -226,7 +226,7 @@ class DBUtilsFS:
         """Writes text (UTF-8) or bytes; an existing file is replaced only with overwrite=True."""
         target = cls._target_path(file)
         if os.path.lexists(target) and not overwrite:
-            raise FileExistsError(f"{file} already exists: use dbutils.fs.put(path, contents, overwrite=True)")
+            raise FileExistsError(f"{file} already exists: use kiln.fs.put(path, contents, overwrite=True)")
         if os.path.isdir(target):
             raise IsADirectoryError(f"{file} is a folder")
         os.makedirs(os.path.dirname(target), exist_ok=True)
@@ -240,7 +240,7 @@ class DBUtilsFS:
         src, dst = cls._resolve_path(from_), cls._target_path(to)
         if os.path.isdir(src):
             if not recurse:
-                raise IsADirectoryError(f"{from_} is a folder: use dbutils.fs.cp(from_, to, recurse=True)")
+                raise IsADirectoryError(f"{from_} is a folder: use kiln.fs.cp(from_, to, recurse=True)")
             shutil.copytree(src, dst, dirs_exist_ok=True)
             return True
         if not os.path.exists(src):
@@ -254,7 +254,7 @@ class DBUtilsFS:
         """Moves a file to the path `to`; a folder needs recurse=True."""
         src, dst = cls._resolve_path(from_), cls._target_path(to)
         if os.path.isdir(src) and not recurse:
-            raise IsADirectoryError(f"{from_} is a folder: use dbutils.fs.mv(from_, to, recurse=True)")
+            raise IsADirectoryError(f"{from_} is a folder: use kiln.fs.mv(from_, to, recurse=True)")
         if not os.path.lexists(src):
             raise FileNotFoundError(f"No such file: {from_}")
         os.makedirs(os.path.dirname(dst), exist_ok=True)
@@ -361,7 +361,8 @@ ipy = get_ipython()
 if ipy is not None:
     globals_dict = {
         "spark": spark,
-        "dbutils": dbutils,
+        "kiln": dbutils,
+        "dbutils": dbutils,  # older name, kept so existing notebooks run
         "display": display,
         "conn": duckrun_conn,
         "duckrun_conn": duckrun_conn,
@@ -377,5 +378,5 @@ if ipy is not None:
 
 print("⚡ Data Kiln Works notebook ready (SQLFrame + duckrun + DuckDB).")
 print(f"📦 SparkSession initialized. Warehouse path: {WAREHOUSE_DIR}")
-print("🔧 Preloaded globals: 'spark', 'dbutils', 'display()', 'conn', 'mlflow', '%sql' / '%%sql'")
+print("🔧 Preloaded globals: 'spark', 'kiln' (file utilities), 'display()', 'conn', 'mlflow', '%sql' / '%%sql'")
 print("🤖 MLflow Autologging enabled for Scikit-Learn & ML frameworks.")

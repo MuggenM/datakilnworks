@@ -79,7 +79,7 @@ def _read(rec, parts, limit: Optional[int]) -> bytes:
         want = opened.stat.st_size if limit is None else min(int(limit), opened.stat.st_size)
         if want > cap:
             raise HTTPException(status_code=413, detail=f"The file is too large to read into a notebook (over {cap // (1024 * 1024)} MB): "
-                                                        "load it into a table with Auto Loader or SQL instead.")
+                                                        "load it into a table with an ingestion pipeline or SQL instead.")
         buf = io.BytesIO()
         while buf.tell() < want:
             chunk = os.read(opened.fd, min(1024 * 1024, want - buf.tell()))

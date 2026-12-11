@@ -36,11 +36,11 @@ def set_theme(page, theme):
 
 def open_modal(page):
     page.get_by_role("button", name="New Pipeline").first.click()
-    page.locator("h3:has-text('Create Auto-Loader Pipeline')").wait_for(state="visible")
+    page.locator("h3:has-text('Create Ingestion Pipeline')").wait_for(state="visible")
 
 
 def fill_form(page, name, source, table, ingest_mode=None, merge_keys=None, cron=None):
-    modal = page.locator("div.fixed:has-text('Create Auto-Loader Pipeline')").first
+    modal = page.locator("div.fixed:has-text('Create Ingestion Pipeline')").first
     modal.get_by_placeholder("e.g. IoT Sensor Telemetry Stream").fill(name)
     modal.get_by_placeholder("/Volumes/warehouse/raw/iot_stream").fill(source)
     modal.get_by_placeholder("bronze_table").fill(table)
@@ -68,17 +68,17 @@ def main():
             "password": os.getenv("AUTOLOADER_UI_PASSWORD", "adminpassword123")})
         check("logged in (session cookie set)", login.ok, login.text()[:200])
         page.goto(BASE_URL, wait_until="networkidle")
-        page.get_by_role("button", name="Auto-Loader").first.click()
-        page.wait_for_selector("text=Volume Auto-Loader", state="visible")
+        page.get_by_role("button", name="File Ingestion").first.click()
+        page.wait_for_selector("text=File Ingestion", state="visible")
         time.sleep(1)
         baseline_errors = len(errors)
         check("no JS / Alpine errors on initial page load", baseline_errors == 0, errors[:3])
-        check("demo pipeline card rendered", page.locator("text=IoT Sensor Telemetry Auto-Loader").first.is_visible())
+        check("demo pipeline card rendered", page.locator("text=IoT Sensor Telemetry Ingestion").first.is_visible())
         page.screenshot(path=f"{OUT_DIR}/01_autoloader_dark.png")
 
         print("\n2. Create modal")
         open_modal(page)
-        modal = page.locator("div.fixed:has-text('Create Auto-Loader Pipeline')").first
+        modal = page.locator("div.fixed:has-text('Create Ingestion Pipeline')").first
         options = modal.locator("select").filter(has_text="Rescue Unknown Columns").locator("option").all_inner_texts()
         check("schema evolution offers add / fail / rescue", len(options) == 3 and any("Rescue" in o for o in options), options)
         check("merge key field hidden for append", not modal.get_by_placeholder("device_id, sensor_id").is_visible())
@@ -111,8 +111,8 @@ def main():
         page.get_by_role("button", name="Create Pipeline").click()
         time.sleep(1)
         check("merge pipeline without keys is rejected (modal stays open)",
-              page.locator("h3:has-text('Create Auto-Loader Pipeline')").is_visible())
-        modal = page.locator("div.fixed:has-text('Create Auto-Loader Pipeline')").first
+              page.locator("h3:has-text('Create Ingestion Pipeline')").is_visible())
+        modal = page.locator("div.fixed:has-text('Create Ingestion Pipeline')").first
         modal.get_by_placeholder("device_id, sensor_id").fill("device_id")
         page.get_by_role("button", name="Create Pipeline").click()
         page.wait_for_selector("text=UI Merge Pipeline", state="visible")
@@ -129,7 +129,7 @@ def main():
         run = page.request.post(f"{BASE_URL}/api/autoloader/pipelines/{merge_id}/run").json()
         check("run ingested the uploaded file", run.get("files_ingested") == 1, run)
         page.get_by_role("button", name="Data Lineage").first.click()
-        page.get_by_role("button", name="Auto-Loader").first.click()
+        page.get_by_role("button", name="File Ingestion").first.click()
         time.sleep(1.5)
         check("KPI cards and the merge pipeline card are rendered after the run",
               page.locator("text=Rows Streamed").first.is_visible() and page.locator("text=UI Merge Pipeline").first.is_visible())
@@ -140,7 +140,7 @@ def main():
         time.sleep(2)
         col = page.locator("[data-node-id^='volume:/Volumes/warehouse/raw/ui_vol']")
         check("VOLUME node visible in the Raw Files column", col.count() >= 1 and col.first.is_visible(), col.count())
-        check("volume node labelled VOLUME / AUTO-LOADER", "VOLUME / AUTO-LOADER" in (col.first.inner_text() if col.count() else ""))
+        check("volume node labelled VOLUME / INGESTION", "VOLUME / INGESTION" in (col.first.inner_text() if col.count() else ""))
         page.screenshot(path=f"{OUT_DIR}/05_lineage_dark.png")
         set_theme(page, "light")
         time.sleep(0.5)

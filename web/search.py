@@ -628,7 +628,7 @@ DOCS_TOPICS = [
     {
         "id": "doc_sql_bi",
         "title": "SQL Editor & BI Warehouses",
-        "subtitle": "ACID transactional queries, time travel snapshots, and Lakeview dashboards",
+        "subtitle": "ACID transactional queries, time travel snapshots, and dashboards",
         "badge": "DOCS",
         "badge_color": "blue",
         "icon": "ph-terminal-window",
@@ -648,7 +648,7 @@ DOCS_TOPICS = [
     {
         "id": "doc_ml",
         "title": "Machine Learning & AI Spaces",
-        "subtitle": "MLflow tracking parity, Unity Catalog model registry, Prompt Playground, Genie Space",
+        "subtitle": "MLflow tracking parity, model registry, Prompt Playground, Ask Data",
         "badge": "DOCS",
         "badge_color": "purple",
         "icon": "ph-flask",
