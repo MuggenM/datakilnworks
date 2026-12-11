@@ -130,6 +130,8 @@ class DBUtilsFS:
         p = path.strip()
         if p.startswith("dbfs:"):
             p = p[len("dbfs:"):]
+        if p.rstrip("/") == "/Volumes":
+            raise ValueError("Name the volume: /Volumes/<catalog>/<schema>/<volume>/...")
         if not p.startswith("/Volumes/"):
             return None
         bits = [b for b in p[len("/Volumes/"):].split("/") if b not in ("", ".")]
