@@ -4476,13 +4476,13 @@
                             <span x-show="!!notebookSandboxed" class="nb-sandbox-badge ml-1 px-1.5 py-0.5 rounded bg-sky-100 dark:bg-sky-900/40 text-sky-800 dark:text-sky-200 text-[10px] font-semibold uppercase tracking-wide" title="This notebook runs in the notebook sandbox">sandbox</span>
                           </span>
                           <span class="text-slate-400 dark:text-slate-600">•</span>
-                          <span class="text-slate-600 dark:text-slate-400 text-[11px] font-sans">Shift+Enter to run cell</span>
+                          <span class="text-slate-600 dark:text-slate-400 text-[11px] font-sans" data-testid="nb-keys-hint">Shift+Enter run and next · Ctrl+Enter run · Alt+Enter run and insert below</span>
                         </div>
                       </div>
 
                       <!-- Notebook Cells Loop -->
                       <template x-for="cell in (workspaceFileDetail?.cells || [])" :key="cell.index">
-                        <div class="rounded-lg border overflow-hidden shadow-sm transition group"
+                        <div class="rounded-lg border overflow-hidden shadow-sm transition group" :data-nb-cell="cell.index"
                              :class="cell.type === 'code' ? 'border-dbx-border bg-dbx-panel/80' : 'border-slate-800/80 bg-slate-900/40'">
                           
                           <!-- Cell Top Bar -->
@@ -4583,15 +4583,16 @@
                                    x-effect="syncCellEditor($el, cell, cell.source, cell.type)"></div>
                               <textarea x-show="!nbMonaco" :id="'cell-textarea-' + cell.index"
                                         x-model="cell.source" 
-                                        @keydown.shift.enter.prevent="runNotebookCell(cell)"
+                                        @keydown.shift.enter.prevent="runCellAndAdvance(cell, 'next')"
                                         @keydown.ctrl.enter.prevent="runNotebookCell(cell)"
+                                        @keydown.alt.enter.prevent="runCellAndAdvance(cell, 'insert')"
                                         @blur="saveNotebookCell(cell)"
                                         rows="3"
                                         @input="$el.style.height = 'auto'; $el.style.height = $el.scrollHeight + 'px'"
                                         x-init="$nextTick(() => { $el.style.height = 'auto'; $el.style.height = Math.max(60, $el.scrollHeight) + 'px'; })"
                                         class="w-full text-xs p-3 focus:outline-none resize-y leading-relaxed border-0 select-text"
                                         :class="cell.type === 'code' ? 'bg-[#0d1117] text-slate-200 font-mono focus:ring-1 focus:ring-purple-500/50' : 'bg-[#0f172a]/70 text-slate-300 font-sans focus:ring-1 focus:ring-blue-500/50'"
-                                        :placeholder="cell.type === 'code' ? 'Enter Python / SQL code... (Press Shift+Enter to run)' : 'Enter Markdown text... (Press Shift+Enter to render)'"
+                                        :placeholder="cell.type === 'code' ? 'Enter Python / SQL code... (Shift+Enter: run and next, Ctrl+Enter: run)' : 'Enter Markdown text... (Shift+Enter: render and next)'"
                                         spellcheck="false"></textarea>
                               
                               <div class="absolute bottom-1 right-2 text-[9px] text-slate-600 font-mono pointer-events-none select-none opacity-0 group-hover:opacity-100 transition">
@@ -24400,9 +24401,17 @@
             if (ed.getModel().getLanguageId() !== lang) monaco.editor.setModelLanguage(ed.getModel(), lang);
           });
           ed.onDidBlurEditorText(() => { const c = el.__dkwCell; if (c) this.saveNotebookCell(c); });
+          // Jupyter's keys: Shift+Enter = run and go to the next cell (a new one after the last), Ctrl+Enter = run,
+          // Alt+Enter = run and insert a cell below
+          ed.addAction({ id: 'dkw-run-cell-next', label: 'Run cell and select below',
+                         keybindings: [monaco.KeyMod.Shift | monaco.KeyCode.Enter],
+                         run: () => { const c = el.__dkwCell; if (c) this.runCellAndAdvance(c, 'next'); } });
           ed.addAction({ id: 'dkw-run-cell', label: 'Run cell',
-                         keybindings: [monaco.KeyMod.Shift | monaco.KeyCode.Enter, monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter],
+                         keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter],
                          run: () => { const c = el.__dkwCell; if (c) this.runNotebookCell(c); } });
+          ed.addAction({ id: 'dkw-run-cell-insert', label: 'Run cell and insert below',
+                         keybindings: [monaco.KeyMod.Alt | monaco.KeyCode.Enter],
+                         run: () => { const c = el.__dkwCell; if (c) this.runCellAndAdvance(c, 'insert'); } });
           this.nbMonaco = true;
           fit();
         },
@@ -24420,20 +24429,48 @@
 
         editNotebookCell(cell) {
           cell.is_rendered = false;
-          this.$nextTick(() => {
+          let tries = 0;
+          const go = () => {                    // a cell just added gets its editor a moment later (Monaco mounts async)
             const box = document.querySelector(`[data-testid=nb-cell-monaco][data-cell="${cell.index}"]`);
             if (box?.__dkwEditor && this.nbMonaco) {
               box.__dkwEditor.layout();
               box.__dkwEditor.focus();
+              box.scrollIntoView({ block: 'nearest' });
               return;
             }
+            if (this.nbMonaco && box && tries++ < 40) { setTimeout(go, 50); return; }
             const el = document.getElementById('cell-textarea-' + cell.index);
             if (el) {
               el.focus();
               el.style.height = 'auto';
               el.style.height = Math.max(60, el.scrollHeight) + 'px';
+              el.scrollIntoView({ block: 'nearest' });
             }
+          };
+          this.$nextTick(go);
+        },
+
+        // Shift+Enter ('next'): run, then the next cell (a new code cell after the last one); Alt+Enter ('insert'): run,
+        // then a new code cell right below. The cursor moves at once, the run goes on (it writes only its own cell).
+        runCellAndAdvance(cell, mode) {
+          const cells = this.workspaceFileDetail?.cells || [];
+          const pos = cells.indexOf(cell);
+          const next = pos >= 0 ? cells[pos + 1] : null;
+          const run = this.runNotebookCell(cell);
+          if (mode === 'next' && next) {
+            if (next.type === 'markdown' && next.is_rendered) {
+              document.activeElement?.blur?.();
+              document.querySelector(`[data-nb-cell="${next.index}"]`)?.scrollIntoView({ block: 'nearest' });
+            } else {
+              this.editNotebookCell(next);
+            }
+            return run;
+          }
+          this.addNotebookCell(cell.index, 'code').then(idx => {
+            const added = (this.workspaceFileDetail?.cells || []).find(c => c.index === idx);
+            if (added) this.editNotebookCell(added);
           });
+          return run;
         },
 
         async runNotebookCell(cell) {
@@ -24451,22 +24488,33 @@
           }
           this.runningCellIdx = cell.index;
           this.kernelStatus = 'busy';
+          const path = this.selectedWorkspaceItem.rel_path;
           try {
             const res = await fetch('/api/workspace/notebook/cell/run', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
-                path: this.selectedWorkspaceItem.rel_path,
+                path,
                 cell_index: cell.index,
                 source: cell.source
               })
             });
             const data = await res.json();
             if (!res.ok) throw new Error(data.detail || 'Cell execution failed');
+            this.kernelStatus = 'idle';
 
-            cell.outputs = data.cell.outputs || [];
-            cell.execution_count = data.cell.execution_count;
-            cell.last_duration_ms = data.duration_ms;
+            // a cell added or deleted while this one ran reloads the list: the answer goes to the cell listed now
+            // (its index as the server found it at the end), and only while the same notebook is open
+            let target = cell;
+            if (this.selectedWorkspaceItem?.rel_path !== path) return;
+            const listed = this.workspaceFileDetail?.cells || [];
+            if (!listed.includes(cell)) {
+              target = listed.find(c => c.index === data.cell?.index && c.type === 'code');
+              if (!target) return;
+            }
+            target.outputs = data.cell.outputs || [];
+            target.execution_count = data.cell.execution_count;
+            target.last_duration_ms = data.duration_ms;
             this.kernelStatus = 'idle';
           } catch (e) {
             alert(`Execution error: ${e.message}`);
@@ -24591,10 +24639,12 @@
                   if (targetCell) this.editNotebookCell(targetCell);
                 });
               }
+              return data.new_cell_index;
             }
           } catch (e) {
             alert(`Add cell error: ${e.message}`);
           }
+          return null;
         },
 
         async deleteNotebookCell(cellIndex) {

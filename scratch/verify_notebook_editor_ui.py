@@ -72,6 +72,7 @@ try:
 
         ctx = b.new_context(viewport={"width": 1500, "height": 1100}); page = _ui_slow.apply(ctx.new_page()); errors = []
         page.on("pageerror", lambda e: errors.append(str(e)))
+        page.on("framenavigated", lambda f: f == page.main_frame and print("  navigated to", f.url))   # a reload mid-test explains a lost context
         data = lambda expr: page.evaluate("() => { const d = Alpine.$data(document.body); return " + expr + "; }")
         box = lambda idx: page.locator(f"[data-testid=nb-cell-monaco][data-cell='{idx}']")
         ed = lambda idx, expr: page.evaluate(f"() => {{ const b = document.querySelector(\"[data-testid=nb-cell-monaco][data-cell='{idx}']\"); const e = b && b.__dkwEditor; return e ? {expr} : null; }}")
@@ -137,6 +138,58 @@ try:
         texts = {i: ed(i, "e.getValue()") for i in (2, 3)}
         check("after deleting it, every cell shows its own text again", "return a + b" in (texts[2] or "") and (texts[3] or "").startswith("%sql"), texts)
         check("editors of removed cells are disposed", page.evaluate("() => [...(window.__dkwCellEditors || [])].every(e => e.getContainerDomNode().isConnected)"))
+        print("Jupyter keys")
+        def focused(idx):
+            return ed(idx, "e.hasTextFocus()") is True
+        def wait_focus(idx, t=15000):
+            try:
+                page.wait_for_function(f"() => {{ const b = document.querySelector(\"[data-testid=nb-cell-monaco][data-cell='{idx}']\"); return !!(b && b.__dkwEditor && b.__dkwEditor.hasTextFocus()); }}", timeout=t)
+                return True
+            except Exception:
+                return False
+        n_cells = lambda: data("d.workspaceFileDetail.cells.length")
+        hint = page.locator("[data-testid=nb-keys-hint]")
+        check("the hint names the three keys", hint.count() == 1 and "Alt+Enter" in hint.inner_text())
+        box(2).locator("textarea").focus()
+        page.keyboard.press("Shift+Enter")
+        check("Shift+Enter moves the cursor to the next cell", wait_focus(3), [focused(i) for i in (2, 3)])
+        check("...without adding a cell when there is one", n_cells() == 3, n_cells())
+        page.keyboard.press("Shift+Enter")                     # cell 3 is the last one
+        page.wait_for_function("() => Alpine.$data(document.body).workspaceFileDetail.cells.length === 4", timeout=15000)
+        check("Shift+Enter in the last cell adds a code cell and moves into it", wait_focus(4), [focused(i) for i in (3, 4)])
+        check("...which is empty Python", ed(4, "e.getValue()") == "" and ed(4, "e.getModel().getLanguageId()") == "python")
+        page.locator("[data-nb-cell='3'] >> text=one").first.wait_for(state="visible", timeout=60000)
+        check("...and the cell that ran shows its output", True)
+        page.keyboard.type("import time; time.sleep(4); print('slow out')")
+        page.keyboard.press("Control+Enter")
+        page.wait_for_timeout(500)
+        check("Ctrl+Enter runs and keeps the cursor in the cell", focused(4) and n_cells() == 4, (focused(4), n_cells()))
+        page.locator("text=slow out").first.wait_for(state="visible", timeout=60000)
+        box(2).locator("textarea").focus()
+        page.keyboard.press("Alt+Enter")
+        page.wait_for_function("() => Alpine.$data(document.body).workspaceFileDetail.cells.length === 5", timeout=15000)
+        check("Alt+Enter inserts a cell right below and moves into it", wait_focus(3) and ed(3, "e.getValue()") == "", (focused(3), ed(3, "e.getValue()")))
+        check("...the cells below keep their text", (ed(4, "e.getValue()") or "").startswith("%sql") and "slow out" in (ed(5, "e.getValue()") or ""), (ed(4, "e.getValue()"), ed(5, "e.getValue()")))
+
+        print("typing on while a cell runs")
+        box(5).locator("textarea").focus()
+        page.keyboard.press("Shift+Enter")                     # the slow last cell: runs, a new cell 6 at once
+        page.wait_for_function("() => Alpine.$data(document.body).workspaceFileDetail.cells.length === 6", timeout=15000)
+        check("the new cell comes while the cell still runs", wait_focus(6) and data("d.runningCellIdx") == 5, (focused(6), data("d.runningCellIdx")))
+        page.keyboard.type("typed_during_run = 1")
+        box(2).locator("textarea").focus()                     # leaving cell 6 saves it, still during the run
+        page.wait_for_function("() => Alpine.$data(document.body).runningCellIdx === null", timeout=60000)
+        page.wait_for_timeout(1000)
+        nb = page.request.get(f"{BASE}/api/workspace/file?path={NB}").json().get("cells", [])
+        check("the run's output is shown on its cell", "slow out" in str(data("d.workspaceFileDetail.cells.find(c => c.index === 5).outputs")))
+        check("...and saved on its cell", "slow out" in str(nb[4].get("outputs") if len(nb) > 4 else None), nb[4:5])
+        check("the text typed in the next cell during the run is saved", len(nb) == 6 and nb[5].get("source") == "typed_during_run = 1", [c.get("source") for c in nb])
+
+        print("markdown and Shift+Enter")
+        page.locator(".notebook-markdown-rendered", has_text="Title here").dblclick()
+        wait_focus(1)
+        page.keyboard.press("Shift+Enter")
+        check("Shift+Enter renders the markdown cell and moves to the next one", wait_focus(2) and page.locator(".notebook-markdown-rendered h1", has_text="Title here").is_visible())
         check("no JavaScript errors", not errors, errors)
 
         print("without Monaco")
@@ -154,6 +207,12 @@ try:
         page.locator("#cell-textarea-3").focus()
         page.wait_for_timeout(1500)
         check("...and leaving it saves", saved_sources(page)[1] == "print('plain')", saved_sources(page))
+        ta.focus(); page.keyboard.press("Shift+Enter")
+        try:
+            page.wait_for_function("() => document.activeElement && document.activeElement.id === 'cell-textarea-3'", timeout=10000); moved = True
+        except Exception:
+            moved = False
+        check("...and Shift+Enter there moves to the next text box", moved, page.evaluate("() => document.activeElement && document.activeElement.id"))
         check("no JavaScript errors without Monaco", not errors2, errors2)
         b.close()
 finally:

@@ -212,7 +212,7 @@ docker compose up -d
 
 ### 11. 📁 Workspace Browser & Native In-Studio Notebook Runner
 * **Native In-Studio Notebook Execution (no separate Jupyter server)**:
-  - **Direct In-Browser Cell Execution**: Execute any code cell directly inside the Data Kiln Works right-pane with the **▶ Run** button or <kbd>Shift+Enter</kbd> / <kbd>Ctrl+Enter</kbd>.
+  - **Direct In-Browser Cell Execution**: Execute any code cell directly inside the Data Kiln Works right-pane with the **▶ Run** button or the Jupyter keys: <kbd>Shift+Enter</kbd> runs and moves to the next cell (a new one after the last), <kbd>Ctrl+Enter</kbd> runs and stays, <kbd>Alt+Enter</kbd> runs and inserts a cell below. You can type on while a cell runs: the run writes only its own cell.
   - **Persistent Stateful Kernel Sessions**: Built-in `IPython` / `ipykernel` runner maintains live in-memory state across cell executions (variables, DataFrames, and imports persist from cell to cell).
   - **Pre-loaded notebook globals**: Native access to `spark` (SQLFrame session), `conn` (duckrun Delta session), `dbutils` (`dbutils.fs` ls / head / put / cp / mv / rm / mkdirs; `/Volumes/<catalog>/<schema>/<volume>/...` paths work there and in `spark.read`; in admin notebooks also in `df.write.csv` / `parquet` / `json`), `display()` (rich DataTables & HTML previews), and `%sql` / `%%sql` magics.
   - **Sequential "▶ Run All"**: Execute all cells in order with a single click, with live execution spinners and cumulative runtime tracking.
