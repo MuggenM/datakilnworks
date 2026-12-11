@@ -70,7 +70,7 @@ def main():
         check("rm of a missing file returns False", fs.rm("/Volumes/warehouse/raw/iot_stream/nope.csv") is False)
 
         print("2. refusals")
-        for bad in ("/Volumes/warehouse/raw", "/Volumes/warehouse/raw/iot_stream/../../../../dbo",
+        for bad in ("/Volumes", "/Volumes/", "dbfs:/Volumes", "/Volumes/warehouse/raw", "/Volumes/warehouse/raw/iot_stream/../../../../dbo",
                     "/Volumes/warehouse/../x/iot_stream/f"):
             try:
                 fs.ls(bad)
