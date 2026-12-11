@@ -86,6 +86,7 @@ docker compose up -d
 * **Dashboard Management**: Switch between multiple dashboards, create new dashboards, and delete dashboards.
 * **Widget Designer Modal**:
   - Add widgets on the fly with custom SQL queries.
+  - The query field of the Add widget and Edit widget dialogs is a SQL code editor (colours, line numbers); **Format** (or Shift+Alt+F) lays a query out over several lines with upper-case keywords and changes nothing else (comments, `:parameters`, strings kept; Ctrl+Z undoes it).
   - Interactive "Test Query" button with live schema / column inference and execution latency stats.
   - Auto-detected X-Axis and Y-Axis column dropdown pickers.
   - Flexible layout support (1/4 width, half width, full width cards).

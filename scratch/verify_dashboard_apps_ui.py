@@ -117,10 +117,65 @@ try:
         check("a https link becomes a link, a javascript: link stays plain text", note.locator("a[href^='https://example.com']").count() == 1 and note.locator("a[href^='javascript']").count() == 0)
         card = page.locator("div.bg-dbx-panel:has(h4:text-is('Average order'))").first
         card.hover(); card.locator("[data-testid=widget-edit]").click(); page.wait_for_selector("[data-testid=widget-edit-dlg]", state="visible")
-        page.fill("[data-testid=wedit-query]", "select 1 from nowhere where :ghost = 1"); page.click("[data-testid=wedit-save]"); page.wait_for_timeout(800)
+        print("the widget query is a SQL editor with a Format button")
+        mon = "[data-testid=wedit-query-monaco] .monaco-editor"
+        try:
+            page.wait_for_selector(mon, state="visible", timeout=20000)
+        except Exception:
+            pass
+        check("the query field is a SQL code editor (Monaco), the plain text box is hidden", page.locator(mon).is_visible() and not page.locator("[data-testid=wedit-query]").is_visible())
+        form_q = lambda: ev("() => Alpine.$data(document.body).wDlg.form.query")
+        shown = lambda sel: ev(f"() => [...document.querySelectorAll('{sel} .view-line')].sort((a, b) => parseFloat(a.style.top) - parseFloat(b.style.top)).map(l => l.textContent).join('\\n')").replace("\u00a0", " ")
+        first = lambda sel: ev(f"() => {{ const ls = [...document.querySelectorAll('{sel} .view-line')].sort((a, b) => parseFloat(a.style.top) - parseFloat(b.style.top)); return ls.length ? ls[0].textContent : ''; }}").replace("\u00a0", " ")
+        try:   # Monaco draws the text a moment after the editor appears
+            page.wait_for_function("() => [...document.querySelectorAll('[data-testid=wedit-query-monaco] .view-line')].some(l => l.textContent.trim())", timeout=10000)
+        except Exception:
+            pass
+        check("it shows the widget's query (its first line; long lines wrap, a long query renders only the visible lines)", "AVG(amount)" in form_q() and len(first("[data-testid=wedit-query-monaco]").strip()) > 10 and form_q().startswith(first("[data-testid=wedit-query-monaco]").strip()), [first("[data-testid=wedit-query-monaco]"), form_q()[:80]])
+        try:   # Monaco loads the SQL colouring after the editor appears
+            page.wait_for_function("() => new Set([...document.querySelectorAll('[data-testid=wedit-query-monaco] .view-line span span')].map(s => s.className)).size >= 3", timeout=10000); coloured = True
+        except Exception:
+            coloured = False
+        check("the query has SQL colours (several token classes)", coloured)
+        def wedit_set(text):
+            page.locator(f"{mon} .view-lines").click(); page.keyboard.press("Control+A"); page.keyboard.insert_text(text); page.wait_for_timeout(200)
+        one = "-- orders per region\nselect region, count(*) as n, sum(amount)::double as total from orders where region = :region and note <> 'a :b -- c' group by region order by n desc"
+        wedit_set(one)
+        check("typing in the editor changes the query", form_q() == one, form_q())
+        page.click("[data-testid=wedit-format]"); page.wait_for_timeout(500)
+        f = form_q()
+        check("Format lays the query out over several lines", f.count("\n") >= 5 and f != one, f)
+        check("...with upper-case keywords", "SELECT" in f and "FROM" in f and "GROUP BY" in f and "ORDER BY" in f, f)
+        check("...and keeps the comment, the :parameter, the cast and the string as they were", f.startswith("-- orders per region") and ":region" in f and "::double" in f.replace(" ", "") and "'a :b -- c'" in f, f)
+        page.locator("[data-testid=widget-edit-dlg]").screenshot(path=f"{ART}/dashapps_widget_sql.png")
+        check("the editor shows the formatted text", shown("[data-testid=wedit-query-monaco]").count("\n") >= 5)
+        page.locator(f"{mon} .view-lines").click(); page.keyboard.press("Control+Z"); page.wait_for_timeout(300)
+        check("Ctrl+Z undoes the formatting", form_q() == one, form_q())
+        page.keyboard.press("Shift+Alt+F"); page.wait_for_timeout(500)
+        check("Shift+Alt+F formats too", form_q() == f, form_q())
+        wedit_set("select 1 from nowhere where :ghost = 1"); page.click("[data-testid=wedit-save]"); page.wait_for_timeout(800)
         check("an undeclared parameter in a query is refused with a message", "':ghost' is not a declared parameter" in page.locator("[data-testid=wedit-error]").inner_text())
-        page.fill("[data-testid=wedit-title]", "Mean order"); page.fill("[data-testid=wedit-query]", "select 12 as v"); page.click("[data-testid=wedit-save]"); page.wait_for_timeout(1500)
+        page.fill("[data-testid=wedit-title]", "Mean order"); wedit_set("select 12 as v"); page.click("[data-testid=wedit-format]"); page.wait_for_timeout(300)
+        page.click("[data-testid=wedit-save]"); page.wait_for_timeout(1500)
         check("a valid edit is saved", page.locator("h4:text-is('Mean order')").count() == 1 and not page.locator("[data-testid=widget-edit-dlg]").is_visible())
+        saved = [w["query"] for w in ctx.request.get(f"{BASE}/api/dashboards/" + ev("() => Alpine.$data(document.body).currentDashboard.id")).json().get("widgets", []) if w.get("title") == "Mean order"]
+        check("the formatted query is what was saved", saved and saved[0].startswith("SELECT") and "\n" in saved[0], saved)
+
+        print("the Add widget dialog has the same SQL editor")
+        ev("() => Alpine.$data(document.body).openAddWidgetModal()")
+        amon = "[data-testid=wadd-query-monaco] .monaco-editor"
+        try:
+            page.wait_for_selector(amon, state="visible", timeout=20000)
+        except Exception:
+            pass
+        check("the Add widget query field is a SQL code editor", page.locator(amon).is_visible())
+        ev("() => { Alpine.$data(document.body).widgetForm.query = 'select department, avg(salary) as s from emp group by department'; }"); page.wait_for_timeout(400)
+        check("a query set by the dialog (a template, a saved query) appears in the editor", "avg(salary)" in shown("[data-testid=wadd-query-monaco]"))
+        page.click("[data-testid=wadd-format]"); page.wait_for_timeout(500)
+        aq = ev("() => Alpine.$data(document.body).widgetForm.query")
+        check("Format works there too", aq.startswith("SELECT") and aq.count("\n") >= 3, aq)
+        page.screenshot(path=f"{ART}/dashapps_add_widget_sql.png")
+        ev("() => { Alpine.$data(document.body).showAddWidgetModal = false; }"); page.wait_for_timeout(300)
         page.click("[data-testid=edit-params]"); page.wait_for_selector("[data-testid=params-dlg]", state="visible")
         page.click("[data-testid=param-add]")
         row = page.locator("[data-testid=param-row]").last
@@ -159,6 +214,22 @@ try:
         check("bob has no widget edit button, but does have export", not bpage.locator("[data-testid=widget-edit]:visible").count() and bcard.locator("button[title='Export Data']").count() == 1)
         bpage.screenshot(path=f"{ART}/dashapps_viewer.png")
         check("no page errors", not errors, errors[:5])
+
+        print("without Monaco (the code editor cannot load) the plain text box and Format still work")
+        nctx = b.new_context(viewport={"width": 1700, "height": 1100}); npage = _ui_slow.apply(nctx.new_page())
+        npage.route("**/cdnjs.cloudflare.com/**monaco-editor**", lambda r: r.abort())
+        nctx.request.post(f"{BASE}/api/auth/login", data={"username": "admin", "password": "adminpassword123"})
+        npage.goto(BASE, wait_until="networkidle"); time.sleep(1)
+        npage.evaluate("async () => { const d = Alpine.$data(document.body); d.currentView = 'dashboards'; await d.selectDashboard(d.dashboards.find(x => x.name === 'My sales').id); }")
+        npage.wait_for_timeout(1500)
+        ncard = npage.locator("div.bg-dbx-panel:has(h4:text-is('Mean order'))").first
+        ncard.hover(); ncard.locator("[data-testid=widget-edit]").click(); npage.wait_for_selector("[data-testid=widget-edit-dlg]", state="visible")
+        npage.wait_for_timeout(1500)
+        check("the plain text box is shown", npage.locator("[data-testid=wedit-query]").is_visible() and not npage.locator("[data-testid=wedit-query-monaco] .monaco-editor").count())
+        npage.fill("[data-testid=wedit-query]", "select a, b from t where x = :region"); npage.click("[data-testid=wedit-format]"); npage.wait_for_timeout(500)
+        tv = npage.input_value("[data-testid=wedit-query]")
+        check("Format works on the plain text box", tv.startswith("SELECT") and "\n" in tv and ":region" in tv, tv)
+        nctx.close()
         b.close()
 finally:
     sh("docker", "rm", "-f", "dapui")

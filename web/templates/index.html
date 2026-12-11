@@ -6750,8 +6750,10 @@
             </template>
             <template x-if="wDlg.form.type !== 'text'">
               <div class="col-span-2 grid grid-cols-2 gap-2">
-                <label class="col-span-2 space-y-1"><span class="font-semibold text-slate-600 dark:text-slate-300">Query <span class="font-normal text-slate-500">(one SELECT; use <code>:name</code> for a parameter)</span></span>
-                  <textarea x-model="wDlg.form.query" rows="7" data-testid="wedit-query" class="w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded-lg px-3 py-2 text-slate-900 dark:text-white font-mono"></textarea></label>
+                <div class="col-span-2 space-y-1"><div class="flex items-center justify-between"><span class="font-semibold text-slate-600 dark:text-slate-300">Query <span class="font-normal text-slate-500">(one SELECT; use <code>:name</code> for a parameter)</span></span>
+                  <button type="button" data-testid="wedit-format" @click="formatSqlBox('wedit')" title="Lay the query out over several lines (Shift+Alt+F)" class="text-[11px] px-2 py-0.5 rounded border border-slate-300 dark:border-dbx-border text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-1"><i class="ph ph-text-align-left"></i>Format</button></div>
+                  <textarea x-show="!sqlBoxOn.wedit" x-model="wDlg.form.query" rows="7" data-testid="wedit-query" class="w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded-lg px-3 py-2 text-slate-900 dark:text-white font-mono" spellcheck="false"></textarea>
+                  <div data-testid="wedit-query-monaco" x-show="sqlBoxOn.wedit" x-effect="syncSqlBox('wedit', $el, wDlg.open ? wDlg.form.query : null)" class="w-full h-48 rounded-lg overflow-hidden border border-slate-300 dark:border-dbx-border"></div></div>
                 <label class="space-y-1"><span class="font-semibold text-slate-600 dark:text-slate-300">X column</span>
                   <input type="text" x-model="wDlg.form.x_col" class="w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded-lg px-3 py-2 text-slate-900 dark:text-white"></label>
                 <label class="space-y-1"><span class="font-semibold text-slate-600 dark:text-slate-300">Y column</span>
@@ -10627,12 +10629,14 @@
               Historical Execution Source
             </span>
           </div>
+          <div class="flex items-center"><button type="button" data-testid="wadd-format" @click="formatSqlBox('wadd')" title="Lay the query out over several lines (Shift+Alt+F)" class="text-xs px-2.5 py-1 mr-1 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 dark:bg-slate-900 dark:hover:bg-slate-800 dark:text-slate-300 dark:border-dbx-border rounded flex items-center gap-1"><i class="ph ph-text-align-left text-xs"></i><span>Format</span></button>
           <button @click="testWidgetQuery()" type="button" class="text-xs px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/80 dark:hover:bg-indigo-900 dark:text-indigo-300 dark:border-indigo-800 rounded flex items-center space-x-1 font-medium transition" :class="{'opacity-50 pointer-events-none': widgetTesting}">
             <i class="ph ph-play text-xs" :class="{'animate-spin': widgetTesting}"></i>
             <span>Test & Infer Columns</span>
-          </button>
+          </button></div>
         </div>
-        <textarea x-model="widgetForm.query" rows="3" class="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded p-2 text-xs font-mono text-slate-800 dark:text-slate-200 focus:outline-none focus:border-indigo-500" placeholder="SELECT ... FROM ..."></textarea>
+        <textarea x-show="!sqlBoxOn.wadd" x-model="widgetForm.query" spellcheck="false" rows="3" class="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded p-2 text-xs font-mono text-slate-800 dark:text-slate-200 focus:outline-none focus:border-indigo-500" placeholder="SELECT ... FROM ..."></textarea>
+        <div data-testid="wadd-query-monaco" x-show="sqlBoxOn.wadd" x-effect="syncSqlBox('wadd', $el, showAddWidgetModal ? widgetForm.query : null)" class="w-full h-40 rounded overflow-hidden border border-slate-300 dark:border-dbx-border"></div>
       </div>
 
       <!-- Test Preview Area -->
@@ -20067,6 +20071,7 @@
         autoRefreshCountdown: 30,
         autoRefreshCountdownTimer: null,
         showAddWidgetModal: false,
+        sqlBoxOn: { wedit: false, wadd: false },   // the widget query fields: true = a Monaco editor is shown instead of the text area
         showNewDashboardModal: false,
         showScheduledExportsModal: false,
         scheduledExports: [],
@@ -23915,6 +23920,106 @@
             }).catch((e) => { window.__dkwMonacoLoad = null; throw e; });
           }
           return window.__dkwMonacoLoad;
+        },
+
+        // The query field of the widget dialogs ('wedit' = Edit widget, 'wadd' = Add widget) is a Monaco SQL editor; the plain text
+        // area stays as the fallback when Monaco cannot load. Instances live in window.__dkwSqlBoxes[key], never in Alpine data. The
+        // host's x-effect passes the form's query (null while the dialog is closed): a change made elsewhere (a template, a saved query)
+        // is copied into the editor, typing in the editor is copied back. A box that x-if replaced gets a new editor.
+        sqlBoxField(key) {
+          return key === 'wedit'
+            ? [() => this.wDlg.form.query || '', (v) => { this.wDlg.form.query = v; }]
+            : [() => this.widgetForm.query || '', (v) => { this.widgetForm.query = v; }];
+        },
+
+        disposeSqlBox(key) {
+          const boxes = window.__dkwSqlBoxes || {};
+          const b = boxes[key];
+          delete boxes[key];
+          try { b?.ed?.getModel()?.dispose(); b?.ed?.dispose(); } catch (e) {}
+          if (this.sqlBoxOn[key]) this.sqlBoxOn = { ...this.sqlBoxOn, [key]: false };
+        },
+
+        syncSqlBox(key, el, text) {
+          const boxes = window.__dkwSqlBoxes || (window.__dkwSqlBoxes = {});
+          if (boxes[key] && (boxes[key].el !== el || !boxes[key].el.isConnected)) this.disposeSqlBox(key);
+          if (text === null || text === undefined) return;
+          const cur = boxes[key];
+          if (cur?.failed) return;
+          if (cur?.ed) {
+            if (cur.ed.getValue() !== text) cur.ed.setValue(text);
+            return;
+          }
+          if (cur) { cur.pending = text; return; }                       // Monaco is still loading
+          const b = boxes[key] = { el, ed: null, pending: text };
+          this.loadMonaco().then(async (monaco) => {
+            if (boxes[key] !== b || !el.isConnected) return;
+            this.sqlBoxOn = { ...this.sqlBoxOn, [key]: true };            // show the box first: Monaco measures it
+            await this.$nextTick();
+            if (boxes[key] !== b || !el.isConnected) return;
+            const ed = monaco.editor.create(el, {
+              model: monaco.editor.createModel(this.sqlBoxField(key)[0](), 'sql'), theme: this.isDarkMode ? 'vs-dark' : 'vs',
+              fontSize: 12, minimap: { enabled: false }, scrollBeyondLastLine: false, automaticLayout: true, wordWrap: 'on',
+              tabSize: 4, insertSpaces: true, detectIndentation: false, padding: { top: 6 }, lineNumbersMinChars: 3
+            });
+            b.ed = ed;
+            ed.onDidChangeModelContent(() => {
+              if (boxes[key]?.ed !== ed) return;
+              const [get, set] = this.sqlBoxField(key);
+              const v = ed.getValue();
+              if (get() !== v) set(v);
+            });
+            ed.addAction({ id: 'dkw-format-sql', label: 'Format SQL', keybindings: [monaco.KeyMod.Shift | monaco.KeyMod.Alt | monaco.KeyCode.KeyF],
+                           run: () => { this.formatSqlBox(key); } });
+          }).catch(() => {
+            if (boxes[key] === b) { b.failed = true; this.sqlBoxOn = { ...this.sqlBoxOn, [key]: false }; }
+          });
+        },
+
+        // sql-formatter (web/static/sql-formatter.min.js, MIT; see sql-formatter.LICENSE.txt) changes only whitespace and keyword case,
+        // never what a query does. The file is UMD: with Monaco's AMD loader on the page it must be loaded through that loader (as a
+        // plain script it would call the loader's define() and set no global); without it, a script tag sets window.sqlFormatter.
+        loadSqlFormatter() {
+          if (window.sqlFormatter?.format) return Promise.resolve(window.sqlFormatter);
+          if (!window.__dkwSqlFmtLoad) {
+            const url = '/static/sql-formatter.min.js';
+            window.__dkwSqlFmtLoad = new Promise((resolve, reject) => {
+              if (typeof window.define === 'function' && window.define.amd && typeof window.require === 'function') {
+                window.require([url], (m) => (m?.format ? resolve(m) : reject(new Error('formatter not loaded'))), (e) => reject(e || new Error('formatter not loaded')));
+                return;
+              }
+              const tag = document.createElement('script');
+              tag.src = url;
+              tag.onload = () => (window.sqlFormatter?.format ? resolve(window.sqlFormatter) : reject(new Error('formatter not loaded')));
+              tag.onerror = () => reject(new Error('formatter not loaded'));
+              document.head.appendChild(tag);
+            }).catch((e) => { window.__dkwSqlFmtLoad = null; throw e; });
+          }
+          return window.__dkwSqlFmtLoad;
+        },
+
+        async formatSqlBox(key) {
+          const ed = window.__dkwSqlBoxes?.[key]?.ed;
+          const [get, set] = this.sqlBoxField(key);
+          const text = ed ? ed.getValue() : get();
+          if (!text.trim()) return;
+          let out;
+          try {
+            const fmt = await this.loadSqlFormatter();
+            out = fmt.format(text, { language: 'duckdb', keywordCase: 'upper', tabWidth: 4, paramTypes: { named: [':'] } });
+          } catch (e) {
+            this.showToast('Could not format the query: ' + (e?.message || e), 'error');
+            return;
+          }
+          if (out === text) return;
+          if (ed && window.__dkwSqlBoxes?.[key]?.ed === ed) {                // as one edit, so Ctrl+Z undoes it
+            const model = ed.getModel();
+            ed.pushUndoStop();
+            ed.executeEdits('dkw-format-sql', [{ range: model.getFullModelRange(), text: out }]);
+            ed.pushUndoStop();
+          } else {
+            set(out);
+          }
         },
 
         disposeWsEditor() {
