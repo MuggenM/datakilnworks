@@ -196,6 +196,21 @@ try:
         check("the picker lists tables and has no ALL entry", len(opts) >= 0 and "ALL" not in opts, opts)
         page.screenshot(path=f"{ART}/dashapps_explorer.png")
 
+        print("a Big Number widget on a plain dashboard (no pages) shows its number, not its query")
+        did = ctx.request.post(f"{BASE}/api/dashboards", data={"name": "Plain board"}).json()["id"]
+        ctx.request.post(f"{BASE}/api/dashboards/{did}/widgets", data={"title": "Answer", "type": "kpi", "query": "select 42 as dkw_query_marker_v", "width": "col-span-1"})
+        page.evaluate(f"async () => {{ const d = Alpine.$data(document.body); d.currentView = 'dashboards'; await d.loadDashboards(); await d.selectDashboard('{did}'); }}")
+        kcard = page.locator("div.bg-dbx-panel:has(h4:text-is('Answer'))").first
+        try:
+            page.wait_for_function("() => { const d = Alpine.$data(document.body); return d.currentDashboard && d.currentDashboard.widgets.every(w => w.result && w.result.success); }", timeout=20000)
+        except Exception:
+            pass
+        page.wait_for_timeout(500)
+        ktext = kcard.inner_text() if kcard.count() else ""
+        check("the Big Number shows its value", "42" in ktext, ktext)
+        check("...and not its query text", "dkw_query_marker" not in ktext and "select 42" not in ktext.lower(), ktext)
+        page.screenshot(path=f"{ART}/dashapps_plain_kpi.png")
+
         print("a viewer sees the app but none of the editing tools")
         app_id = ev("() => Alpine.$data(document.body).dashApps[0].id") or ctx.request.get(f"{BASE}/api/dashboard-apps").json()["apps"][0]["id"]
         sh("docker", "exec", "dapui", "python", "-c", f"import sys;sys.path.insert(0,'/workspace');from web.dashboard_permissions import grant_permission;print(grant_permission('{app_id}', user='bob', level='viewer', granted_by='admin'))")
