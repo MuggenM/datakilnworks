@@ -148,7 +148,7 @@ def create_blank_notebook(full_path: str, title: str = "New Lakehouse Notebook",
             "from sqlframe.duckdb.window import Window\n",
             "\n",
             "# 'spark' is pre-initialized to the default warehouse ('/workspace/warehouse')\n",
-            "df = spark.table(\"silver_employees\")\n",
+            "df = spark.table(\"warehouse.dbo.silver_employees\")\n",
             "display(df.groupBy(\"department\").agg(F.count(\"*\").alias(\"total_employees\")))\n"
         ]
     else:
@@ -168,7 +168,7 @@ def create_blank_notebook(full_path: str, title: str = "New Lakehouse Notebook",
             "# To connect to a specific catalog: duckrun.connect('/workspace/warehouse/catalogs/<catalog_id>')\n",
             "df = conn.sql(\"\"\"\n",
             "    SELECT department, COUNT(*) AS total_employees \n",
-            "    FROM silver_employees \n",
+            "    FROM warehouse.dbo.silver_employees \n",
             "    GROUP BY department \n",
             "    ORDER BY total_employees DESC\n",
             "\"\"\").df()\n",
