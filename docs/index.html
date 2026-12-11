@@ -814,6 +814,7 @@ SELECT name, region FROM warehouse.hr.employees;
         <ul>
           <li>An app contains no code. Values are checked against their type before they reach SQL, and text blocks are escaped.</li>
           <li>Every query runs with the <strong>viewer's</strong> permissions, so masks, row filters and catalog access apply to them, not the author.</li>
+          <li>A widget's query is written in a SQL code editor. <em>Format</em> (or Shift+Alt+F) lays it out over several lines with upper-case keywords and changes nothing else; Ctrl+Z undoes it.</li>
           <li>Viewers can export each widget (CSV, Excel, Parquet, JSON) with the current parameter values, except widgets over supplier portal data. Only editors see the editing tools.</li>
           <li>An app can also be released to outside suppliers: see <a href="#supplier-portal">Supplier portal</a>.</li>
         </ul>
