@@ -541,14 +541,14 @@ class _SandboxFs:
         return True
 
     def __getattr__(self, name):
-        raise PermissionError(f"dbutils.fs.{name} is not available in the notebook sandbox; use ls, head, put, cp, mv or rm on /Volumes/... paths.")
+        raise PermissionError(f"kiln.fs.{name} is not available in the notebook sandbox; use ls, head, put, cp, mv or rm on /Volumes/... paths.")
 
 
 class _SandboxDbutils:
     fs = _SandboxFs()
 
     def __getattr__(self, name):
-        raise PermissionError(f"dbutils.{name} is not available in the notebook sandbox (dbutils.fs works on /Volumes/... paths).")
+        raise PermissionError(f"kiln.{name} is not available in the notebook sandbox (kiln.fs works on /Volumes/... paths).")
 
 
 @register_line_cell_magic
@@ -564,7 +564,9 @@ def sql(line, cell=None):
 
 ipy = get_ipython()
 if ipy is not None:
-    ipy.user_ns.update({"spark": spark, "conn": conn, "duckrun_conn": conn, "display": display, "dbutils": _SandboxDbutils()})
+    _kiln = _SandboxDbutils()
+    ipy.user_ns.update({"spark": spark, "conn": conn, "duckrun_conn": conn, "display": display,
+                        "kiln": _kiln, "dbutils": _kiln})  # dbutils: older name, kept so existing notebooks run
 
 
 def _load_mlflow():

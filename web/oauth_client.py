@@ -78,7 +78,7 @@ def _fetch(conn: Dict[str, Any]) -> Dict[str, Any]:
         auth = HTTPBasicAuth(quote(cfg["client_id"], safe=""), quote(csecret, safe=""))          # RFC 6749 2.3.1: the credentials are form-urlencoded first
     try:
         r = requests.post(cfg["token_url"], data=form, auth=auth, timeout=(min(10, cfg.get("timeout_seconds", 30)), cfg.get("timeout_seconds", 30)),
-                          allow_redirects=False, headers={"Accept": "application/json", "User-Agent": "DataKilnWorks-AutoLoader/1"}, stream=True)
+                          allow_redirects=False, headers={"Accept": "application/json", "User-Agent": "DataKilnWorks-Ingestion/1"}, stream=True)
     except requests.exceptions.SSLError:
         raise OAuthError("TLS to the token endpoint failed (certificate check).")
     except requests.RequestException as exc:

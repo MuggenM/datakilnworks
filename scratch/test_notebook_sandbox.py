@@ -174,6 +174,8 @@ def main():
         check("(control) the studio's own kernel does see the warehouse files", "True" in out, out)
         out, _ = bob.run("dbutils.fs.ls('/')")
         check("dbutils.fs reaches only /Volumes paths", "Only /Volumes/" in out, out)
+        out, _ = bob.run("print(kiln is dbutils)\nkiln.fs.ls('/')")
+        check("kiln is the documented name of the same file utilities", "True" in out and "Only /Volumes/" in out, out)
 
         print("\n4. Users are isolated from each other")
         out, _ = lead.run("import os\nopen(os.path.expanduser('~/secret.txt'), 'w').write('lead-secret')\nprint('LEAD', os.getuid(), os.getpid(), os.path.expanduser('~'))")

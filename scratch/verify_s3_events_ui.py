@@ -85,7 +85,7 @@ def main():
             if "configured" not in r.stdout: raise SystemExit("MinIO could not be configured; the rest of the test cannot run")
             ex(UPLOAD("in/seed.csv", "id,val\n1,a\n"))
             # the pipeline is created in the dialog
-            page.click("button:has-text('New Pipeline'):visible"); page.wait_for_selector("text=Create Auto-Loader Pipeline >> visible=true")
+            page.click("button:has-text('New Pipeline'):visible"); page.wait_for_selector("text=Create Ingestion Pipeline >> visible=true")
             act("Object.assign(d.newPipelineForm, {name: 'Events demo', source_volume_path: 's3://landing/in', file_pattern: '*.csv', target_table: 'events_demo', poll_interval_seconds: 10});")
             time.sleep(0.5); check("the S3 events option is offered for s3:// paths", page.evaluate("() => { const o = document.querySelector('[data-testid=opt-s3events]'); return !!o && getComputedStyle(o).display !== 'none'; }"))
             act("d.newPipelineForm.source_mount_id = 'm1'; d.newPipelineForm.poll_interval_seconds = 's3events'; d.newPipelineForm.watch_sweep_seconds = 3600;")

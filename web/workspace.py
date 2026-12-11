@@ -140,7 +140,7 @@ def create_blank_notebook(full_path: str, title: str = "New Lakehouse Notebook",
             "PySpark notebook created in Data Kiln Works.\n",
             "- **Engine**: SQLFrame + DuckDB (the PySpark API without a JVM)\n",
             "- **Default Warehouse**: `/workspace/warehouse` (pre-initialized as `spark`)\n",
-            "- **Preloaded Globals**: `spark`, `dbutils`, `display()`, `%sql` / `%%sql`"
+            "- **Preloaded Globals**: `spark`, `kiln`, `display()`, `%sql` / `%%sql`"
         ]
         code_text = [
             "# PySpark API via SQLFrame transpiler\n",
@@ -157,7 +157,7 @@ def create_blank_notebook(full_path: str, title: str = "New Lakehouse Notebook",
             "Python & DuckDB notebook created in Data Kiln Works.\n",
             "- **Engine**: DuckDB + duckrun (Direct Delta Lake queries)\n",
             "- **Default Warehouse**: `/workspace/warehouse` (pre-initialized as `conn`)\n",
-            "- **Preloaded Globals**: `conn`, `dbutils`, `display()`, `%sql` / `%%sql`"
+            "- **Preloaded Globals**: `conn`, `kiln`, `display()`, `%sql` / `%%sql`"
         ]
         code_text = [
             "# Direct Delta Lake access via DuckDB & duckrun\n",

@@ -39,7 +39,7 @@ def main():
         act = lambda code: page.evaluate(f"async () => {{ const d = Alpine.$data(document.body); {code} }}")
         act("d.currentView = 'autoloader'; await d.initAutoLoader();")
         page.click("button:has-text('New Pipeline'):visible")
-        page.wait_for_selector("text=Create Auto-Loader Pipeline >> visible=true", timeout=5000)
+        page.wait_for_selector("text=Create Ingestion Pipeline >> visible=true", timeout=5000)
         act("Object.assign(d.newPipelineForm, {name: 'Watch demo', source_volume_path: '/Volumes/warehouse/raw/watchdemo', file_pattern: '*.csv', target_table: 'watch_demo'});")
         page.select_option("select:has(option[value=watch]):visible", "watch")
         page.wait_for_selector("text=Safety-net rescan >> visible=true", timeout=3000)

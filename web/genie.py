@@ -367,7 +367,7 @@ def extract_schema_context(conn=None, can_read=None) -> Dict[str, Any]:
 
 # ==================== LLM INFERENCE ====================
 
-GENIE_SYSTEM_PROMPT = """You are Genie, an expert SQL data assistant for a local Delta Lakehouse powered by DuckDB.
+GENIE_SYSTEM_PROMPT = """You are an expert SQL data assistant for a local Delta Lakehouse powered by DuckDB.
 Your task is to convert natural language questions into fast, accurate, DuckDB-compatible SQL queries.
 
 Database Schema Information:

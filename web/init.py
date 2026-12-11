@@ -119,7 +119,7 @@ def _database_steps() -> List[tuple]:
             ("lineage", "web.lineage:init_lineage_db"), ("recent items", "web.recents:init_recents_db"), ("model serving", "web.serving:init_serving_db"),
             ("job runs", "web.workflow:init_runs_db"), ("MFA policy", "web.mfa_policy:init_policy_db"), ("IP allowlist", "web.ip_allowlist:init_db"),
             ("connections", "web.connections:_db"), ("streams", "web.streaming:_db"), ("groups", "web.groups:_conn"), ("SCIM", "web.scim:_conn"),
-            ("Auto-Loader", "web.autoloader:init_autoloader_db"), ("FIDO metadata cache", "web.fido_mds:init_db"), ("embedded apps", "web.apps:_conn"),
+            ("File Ingestion", "web.autoloader:init_autoloader_db"), ("FIDO metadata cache", "web.fido_mds:init_db"), ("embedded apps", "web.apps:_conn"),
             ("supplier portal", "web.portal_store:init_portal_db"), ("supplier portal catalog", "web.portal_store:ensure_portal_catalog"),
             ("supplier portal store (sessions, passkeys, outbox)", "web.portal_state:migrate"),
             ("sandbox reads", "web.sandbox_reads:init_sandbox_reads_db")]
@@ -243,7 +243,7 @@ def step_seed(rep: Report) -> None:
 
 _OPTIONAL = [("dbt.adapters.duckdb", "dbt runs and the Git sync's `dbt parse` check", "dbt-duckdb"), ("confluent_kafka", "streaming ingestion (Kafka / Redpanda)", "confluent-kafka"),
              ("fastavro", "Avro messages with a Schema Registry", "fastavro"), ("grpc_tools", "Protobuf messages with a Schema Registry", "grpcio-tools>=1.73,<1.77"),
-             ("boto3", "S3 Auto-Loader sources", "boto3"), ("paramiko", "SFTP connections", "paramiko"), ("onelogin.saml2", "SAML sign-in", "python3-saml"),
+             ("boto3", "S3 file ingestion sources", "boto3"), ("paramiko", "SFTP connections", "paramiko"), ("onelogin.saml2", "SAML sign-in", "python3-saml"),
              ("duckrun", "the Delta engine", "duckrun")]
 
 

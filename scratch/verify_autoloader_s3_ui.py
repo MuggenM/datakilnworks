@@ -36,7 +36,7 @@ def main():
         act = lambda code: page.evaluate(f"async () => {{ const d = Alpine.$data(document.body); {code} }}")
         act("d.currentView = 'autoloader'; await d.initAutoLoader();")
         page.click("button:has-text('New Pipeline'):visible")
-        page.wait_for_selector("text=Create Auto-Loader Pipeline >> visible=true", timeout=5000)
+        page.wait_for_selector("text=Create Ingestion Pipeline >> visible=true", timeout=5000)
         check("the mount selector is hidden for a volume path", not page.locator("text=Storage Mount (endpoint & credentials) >> visible=true").count())
         act("Object.assign(d.newPipelineForm, {name: 'S3 demo', source_volume_path: 's3://landing/in', file_pattern: '*.csv', target_table: 's3_demo', poll_interval_seconds: 10});")
         page.wait_for_selector("text=Storage Mount (endpoint & credentials) >> visible=true", timeout=3000)

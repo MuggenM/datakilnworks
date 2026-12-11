@@ -10289,7 +10289,7 @@ async def create_autoloader_pipeline_endpoint(payload: Dict[str, Any], request: 
     current_user = await resolve_principal(request)
 
     if current_user.get("role") not in ("admin", "power_user"):
-        raise HTTPException(status_code=403, detail="Only admins and power users can create Auto-Loader pipelines.")
+        raise HTTPException(status_code=403, detail="Only admins and power users can create ingestion pipelines.")
 
     try:
         pipe = create_pipeline(payload, created_by=current_user.get("username", "admin"))
@@ -10316,7 +10316,7 @@ async def update_autoloader_pipeline_endpoint(pipeline_id: str, payload: Dict[st
     if existing is None:
         raise HTTPException(status_code=404, detail="Pipeline not found")
     if _pipeline_access(current_user, existing) != "manage":
-        raise HTTPException(status_code=403, detail="Only admins, power users and users with Manage access can modify Auto-Loader pipelines.")
+        raise HTTPException(status_code=403, detail="Only admins, power users and users with Manage access can modify ingestion pipelines.")
 
     try:
         pipe = update_pipeline(pipeline_id, payload)
@@ -10337,7 +10337,7 @@ async def delete_autoloader_pipeline_endpoint(pipeline_id: str, request: Request
     if existing is None:
         raise HTTPException(status_code=404, detail="Pipeline not found")
     if _pipeline_access(current_user, existing) != "manage":
-        raise HTTPException(status_code=403, detail="Only admins, power users and users with Manage access can delete Auto-Loader pipelines.")
+        raise HTTPException(status_code=403, detail="Only admins, power users and users with Manage access can delete ingestion pipelines.")
 
     ok = delete_pipeline(pipeline_id)
     if not ok:
