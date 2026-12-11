@@ -504,7 +504,7 @@ summary_df.show()</code></pre>
           <pre><code class="language-sql">-- Seamless cross-catalog query across warehouse and finance catalogs
 SELECT 
     w.employee_id,
-    w.employee_name,
+    w.full_name,
     w.department,
     f.salary,
     f.annual_bonus,

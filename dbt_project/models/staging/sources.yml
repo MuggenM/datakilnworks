@@ -8,7 +8,7 @@ sources:
   - name: silver_employees
     description: Curated employees table with departments and compensation
     columns:
-    - name: name
+    - name: full_name
       tests:
       - unique
       - not_null

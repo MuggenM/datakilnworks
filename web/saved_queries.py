@@ -100,8 +100,8 @@ def get_default_saved_queries() -> List[Dict[str, Any]]:
             "description": "Demonstrates multi-catalog federation joining primary Lakehouse employees with dev_catalog test scores.",
             "query_text": (
                 "SELECT \n"
-                "    e.id AS employee_id,\n"
-                "    e.name,\n"
+                "    e.employee_id,\n"
+                "    e.full_name,\n"
                 "    e.department,\n"
                 "    t.environment,\n"
                 "    t.score\n"
@@ -149,11 +149,11 @@ def get_default_saved_queries() -> List[Dict[str, Any]]:
             "query_text": (
                 "-- The sample model is a fixed formula, not a trained model\n"
                 "WITH scored AS (\n"
-                "    SELECT name, department, salary,\n"
+                "    SELECT full_name, department, salary,\n"
                 "        ai_predict('employee_turnover_predictor', json_object('tenure_years', 2.5, 'salary', salary, 'satisfaction_score', 0.45, 'overtime_hours', 12.0)) AS p\n"
                 "    FROM warehouse.dbo.silver_employees\n"
                 ")\n"
-                "SELECT name, department, salary,\n"
+                "SELECT full_name, department, salary,\n"
                 "    p ->> '$.demo' AS is_demo,\n"
                 "    CAST(p ->> '$.turnover_probability' AS DOUBLE) AS demo_turnover_risk,\n"
                 "    p ->> '$.risk_tier' AS demo_risk_tier\n"

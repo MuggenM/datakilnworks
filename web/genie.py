@@ -560,10 +560,10 @@ def call_heuristic_fallback(user_prompt: str, schema_info: Dict[str, Any]) -> Di
             limit_m = re.search(r"\b(\d+)\b", p)
             limit = int(limit_m.group(1)) if limit_m else 5
             return {
-                "sql": f"SELECT name, department, salary, hire_date, rank FROM warehouse.dbo.silver_employees ORDER BY salary DESC LIMIT {limit};",
+                "sql": f"SELECT full_name, department, salary, hire_date, rank FROM warehouse.dbo.silver_employees ORDER BY salary DESC LIMIT {limit};",
                 "explanation": f"Retrieves the top {limit} highest paid employees sorted by salary descending.",
                 "suggested_visualization": "bar",
-                "x_axis": "name",
+                "x_axis": "full_name",
                 "y_axis": "salary"
             }
         elif any(k in p for k in ["avg", "average", "by department", "department"]):

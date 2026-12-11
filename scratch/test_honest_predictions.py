@@ -162,7 +162,7 @@ print("the sample queries")
 wrong = []
 for q in saved_queries.get_default_saved_queries():
     if "ai_" not in q["query_text"]: continue
-    text = q["query_text"].replace("warehouse.dbo.silver_employees", "(SELECT 'Ann' AS name, 'IT' AS department, 50000 AS salary)")
+    text = q["query_text"].replace("warehouse.dbo.silver_employees", "(SELECT 'Ann' AS full_name, 'IT' AS department, 50000 AS salary)")
     try:
         rows = con.execute(text).fetchall()
         if not rows or not all("demo" in str(row).lower() or "true" in str(row).lower() for row in rows): wrong.append((q["id"], rows))

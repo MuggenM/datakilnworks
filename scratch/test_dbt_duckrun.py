@@ -59,7 +59,7 @@ def main():
         from deltalake import DeltaTable, write_deltalake
         import datetime
         src = lambda table, **cols: write_deltalake(os.path.join(wh, "dbo", table), pa.table(cols))
-        src("silver_employees", name=["a", "b", "c", "d"], department=["eng", "eng", "ops", "ops"], salary=[100.0, 120.0, 80.0, 90.0],
+        src("silver_employees", full_name=["a", "b", "c", "d"], department=["eng", "eng", "ops", "ops"], salary=[100.0, 120.0, 80.0, 90.0],
             hire_date=[datetime.date(2020, 1, 1)] * 4, bonus_estimate=[1.0, 2.0, 3.0, 4.0])
         src("dim_products", product_id=[1, 2, 3], product_name=["x", "y", "z"], category=["c1", "c1", "c2"], price=[10.0, 20.0, 30.0], stock_qty=[10, 40, 100])
         src("nyse_tickers", ticker=["A", "B"], cap=[1, 2])
