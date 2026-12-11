@@ -484,6 +484,21 @@ def _parse_cell_for_ui(cell, index: int) -> Dict[str, Any]:
     }
 
 
+# Every read-modify-write of a notebook file in this process holds this lock (the quick ones whole; a cell run only while
+# it reads and while it writes back, never while the kernel works).
+_NB_FILE_LOCK = threading.RLock()
+
+
+def _nb_file_locked(fn):
+    import functools
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        with _NB_FILE_LOCK:
+            return fn(*args, **kwargs)
+    return wrapper
+
+
 def execute_single_cell(
     notebook_rel_path: str,
     cell_index: int,
@@ -494,42 +509,60 @@ def execute_single_cell(
     """
     Executes a single code cell (1-indexed) in the notebook's persistent kernel.
     Saves outputs and updated execution count back to the .ipynb file.
+
+    The file is read again when the run ends and only this cell (found by its id, else by position and text) gets the
+    outputs: the whole notebook as read at the start used to be written back, which undid every save, added or deleted
+    cell made while the cell ran (Shift+Enter moves on at once). A cell deleted meanwhile gets nothing.
     """
     full_path = get_safe_path(notebook_rel_path)
     if not os.path.exists(full_path):
         raise FileNotFoundError(f"Notebook not found: {notebook_rel_path}")
 
-    nb = nbformat.read(full_path, as_version=4)
-    zero_idx = cell_index - 1
-    if zero_idx < 0 or zero_idx >= len(nb.cells):
-        raise IndexError(f"Cell index {cell_index} out of range (1..{len(nb.cells)})")
+    with _NB_FILE_LOCK:
+        nb = nbformat.read(full_path, as_version=4)
+        zero_idx = cell_index - 1
+        if zero_idx < 0 or zero_idx >= len(nb.cells):
+            raise IndexError(f"Cell index {cell_index} out of range (1..{len(nb.cells)})")
 
-    cell = nb.cells[zero_idx]
-    if source_override is not None:
-        cell.source = source_override
+        cell = nb.cells[zero_idx]
+        if source_override is not None and cell.source != source_override:
+            cell.source = source_override
+            with open(full_path, "w", encoding="utf-8") as f:
+                nbformat.write(nb, f)
 
-    # If it's a markdown cell, save edits without kernel execution
-    if cell.cell_type != "code":
-        with open(full_path, "w", encoding="utf-8") as f:
-            nbformat.write(nb, f)
-        return {
-            "success": True,
-            "status": "ok",
-            "cell": _parse_cell_for_ui(cell, cell_index),
-            "duration_ms": 0
-        }
+        # If it's a markdown cell, the edits are saved; nothing runs
+        if cell.cell_type != "code":
+            return {
+                "success": True,
+                "status": "ok",
+                "cell": _parse_cell_for_ui(cell, cell_index),
+                "duration_ms": 0
+            }
+        cell_id, source = cell.get("id"), cell.source
 
     session, moved = _session_and_move(notebook_rel_path, owner, sandboxed)
-    result = _kernel_moved_result(moved) if moved else session.execute_code(cell.source)
+    result = _kernel_moved_result(moved) if moved else session.execute_code(source)
+    outputs = _convert_raw_outputs_to_nb_outputs(result["outputs"])
 
     cell.execution_count = result["execution_count"]
-    cell.outputs = _convert_raw_outputs_to_nb_outputs(result["outputs"])
+    cell.outputs = outputs
+    index_now = cell_index
+    with _NB_FILE_LOCK:
+        if os.path.exists(full_path):
+            nb = nbformat.read(full_path, as_version=4)
+            pos = None
+            if cell_id:
+                pos = next((i for i, c in enumerate(nb.cells) if c.get("id") == cell_id), None)
+            elif zero_idx < len(nb.cells) and nb.cells[zero_idx].cell_type == "code" and nb.cells[zero_idx].source == source:
+                pos = zero_idx
+            if pos is not None:
+                nb.cells[pos].execution_count = result["execution_count"]
+                nb.cells[pos].outputs = outputs
+                with open(full_path, "w", encoding="utf-8") as f:
+                    nbformat.write(nb, f)
+                index_now = pos + 1
 
-    # Persist updated notebook to disk
-    with open(full_path, "w", encoding="utf-8") as f:
-        nbformat.write(nb, f)
-
-    parsed_cell = _parse_cell_for_ui(cell, cell_index)
+    parsed_cell = _parse_cell_for_ui(cell, index_now)
 
     return {
         "success": True,
@@ -585,6 +618,7 @@ def execute_all_cells(notebook_rel_path: str, owner: str = "anonymous", sandboxe
     }
 
 
+@_nb_file_locked
 def save_cell_source(
     notebook_rel_path: str,
     cell_index: int,
@@ -610,6 +644,7 @@ def save_cell_source(
     }
 
 
+@_nb_file_locked
 def add_new_cell(
     notebook_rel_path: str,
     after_index: int = 0,
@@ -636,6 +671,7 @@ def add_new_cell(
     }
 
 
+@_nb_file_locked
 def delete_cell(notebook_rel_path: str, cell_index: int) -> Dict[str, Any]:
     """Deletes cell at cell_index (1-indexed)."""
     full_path = get_safe_path(notebook_rel_path)
@@ -657,6 +693,7 @@ def delete_cell(notebook_rel_path: str, cell_index: int) -> Dict[str, Any]:
     }
 
 
+@_nb_file_locked
 def clear_notebook_outputs(notebook_rel_path: str) -> Dict[str, Any]:
     """Clears all outputs and execution counts from the notebook."""
     full_path = get_safe_path(notebook_rel_path)

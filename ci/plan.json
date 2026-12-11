@@ -429,6 +429,10 @@
    "extras": ""
   },
   {
+   "name": "notebook_cell_writes",
+   "extras": ""
+  },
+  {
    "name": "email_smtp_tls",
    "extras": ""
   },
