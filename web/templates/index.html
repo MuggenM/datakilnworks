@@ -890,12 +890,16 @@
     }
   </style>
 </head>
-<body class="h-full flex flex-col font-sans antialiased overflow-hidden" x-data="dataKilnWorks()" x-init="initApp()" @keydown.escape.window="if (isExecuting && currentView === 'sql') cancelRunningQuery()" x-cloak>
+<body class="h-full flex flex-col font-sans antialiased overflow-hidden" x-data="dataKilnWorks()" x-init="initApp()" @keydown.escape.window="navOpen = false; if (isExecuting && currentView === 'sql') cancelRunningQuery()" x-cloak>
 
   <!-- Top Header Navigation Bar -->
-  <header class="h-12 bg-dbx-sidebar border-b border-dbx-border flex items-center justify-between px-4 select-none shrink-0 z-20">
+  <header class="h-12 bg-dbx-sidebar border-b border-dbx-border flex items-center justify-between px-2 md:px-4 select-none shrink-0 z-20">
     <!-- Left branding -->
-    <div class="flex items-center space-x-3">
+    <div class="flex items-center space-x-2 md:space-x-3 min-w-0">
+      <!-- Phone: the left menu is a drawer -->
+      <button type="button" @click="navOpen = !navOpen" data-testid="nav-toggle" class="md:hidden p-1.5 bg-dbx-panel hover:bg-dbx-hover rounded border border-dbx-border text-slate-300 flex items-center justify-center" :aria-expanded="navOpen" aria-label="Menu" title="Menu">
+        <i class="ph text-base" :class="navOpen ? 'ph-x' : 'ph-list'"></i>
+      </button>
       <!-- DataKilnWorks Original Emblem: The Geometric Forge Prism -->
       <div class="flex items-center space-x-2 text-[#d95338] font-bold text-lg tracking-tight">
 {% if brand and (brand.logo or brand.logo_dark) %}        <img src="{{ brand.logo or brand.logo_dark }}" alt="" class="h-7 max-w-[140px] object-contain" data-testid="brand-logo">
@@ -905,13 +909,13 @@
           <path d="M12 13V22"/>
           <path d="M12 7.5L15 12C15.2 13.5 14 15 12 15C10 15 8.8 13.5 9 12L12 7.5Z" fill="currentColor" stroke="none"/>
         </svg>
-{% endif %}        <span class="text-white text-sm font-semibold tracking-wide">{% if brand and brand.title %}{{ brand.title }}{% else %}Data Kiln Works{% endif %}</span>
+{% endif %}        <span class="hidden sm:inline text-white text-sm font-semibold tracking-wide">{% if brand and brand.title %}{{ brand.title }}{% else %}Data Kiln Works{% endif %}</span>
       </div>
 
-      <div class="h-4 w-px bg-dbx-border mx-2"></div>
+      <div class="hidden md:block h-4 w-px bg-dbx-border mx-2"></div>
 
       <!-- Active Warehouse Badge -->
-      <div class="flex items-center space-x-2 text-xs bg-dbx-panel px-2.5 py-1 rounded-md border border-dbx-border text-slate-300">
+      <div class="hidden md:flex items-center space-x-2 text-xs bg-dbx-panel px-2.5 py-1 rounded-md border border-dbx-border text-slate-300">
         <span class="relative flex h-2 w-2">
           <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
           <span class="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
@@ -922,16 +926,16 @@
     </div>
 
     <!-- Center Search Bar (matching screenshot Ctrl+P) -->
-    <div class="flex-1 max-w-md mx-8 relative cursor-pointer" @click="openSearchModal()">
+    <div class="flex-1 min-w-0 max-w-md mx-2 md:mx-8 relative cursor-pointer" @click="openSearchModal()">
       <div class="relative flex items-center">
         <i class="ph ph-magnifying-glass absolute left-3 text-slate-500 text-sm"></i>
-        <input type="text" readonly placeholder="Search data, notebooks, recents, and more... CTRL + P" class="w-full bg-slate-900/80 border border-dbx-border/80 rounded-md pl-9 pr-14 py-1 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-dbx-blue transition cursor-pointer">
-        <span class="absolute right-2.5 text-[10px] bg-slate-800 text-slate-400 px-1.5 py-0.5 rounded border border-slate-700 font-mono">Ctrl+P</span>
+        <input type="text" readonly placeholder="Search data, notebooks, recents, and more... CTRL + P" class="w-full bg-slate-900/80 border border-dbx-border/80 rounded-md pl-9 pr-2 md:pr-14 py-1 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-dbx-blue transition cursor-pointer">
+        <span class="hidden md:inline absolute right-2.5 text-[10px] bg-slate-800 text-slate-400 px-1.5 py-0.5 rounded border border-slate-700 font-mono">Ctrl+P</span>
       </div>
     </div>
 
     <!-- Right Actions -->
-    <div class="flex items-center space-x-2 text-xs text-slate-400">
+    <div class="flex items-center space-x-1.5 md:space-x-2 text-xs text-slate-400 shrink-0">
       <!-- Alerts Notification Bell Dropdown -->
       <div class="relative" x-data="{ openAlertsBell: false }" @click.away="openAlertsBell = false">
         <button @click="openAlertsBell = !openAlertsBell" class="relative p-1.5 bg-dbx-panel hover:bg-dbx-hover rounded border border-dbx-border transition flex items-center justify-center text-sm" :class="alertsSummary.triggered > 0 ? 'text-rose-500 dark:text-rose-400 border-rose-500/50 ring-1 ring-rose-500/30' : 'text-slate-600 dark:text-slate-300'" title="Lakehouse SQL Alerts">
@@ -1000,15 +1004,15 @@
         <i class="ph" :class="isDarkMode ? 'ph-sun text-amber-400' : 'ph-moon text-indigo-500'"></i>
       </button>
 
-      <button @click="refreshAll()" class="p-1.5 bg-dbx-panel hover:bg-dbx-hover rounded border border-dbx-border text-slate-300" title="Refresh Platform">
+      <button @click="refreshAll()" class="hidden md:flex p-1.5 bg-dbx-panel hover:bg-dbx-hover rounded border border-dbx-border text-slate-300" title="Refresh Platform">
         <i class="ph ph-arrows-clockwise text-sm" :class="{ 'animate-spin': isRefreshing }"></i>
       </button>
 
       <!-- Help Button (Opens index.html documentation in a new tab) -->
       <a href="/docs/" target="_blank" rel="noopener noreferrer" class="flex items-center space-x-1.5 hover:text-white transition px-2.5 py-1 rounded bg-dbx-panel hover:bg-dbx-hover border border-dbx-border text-slate-300 hover:border-slate-500 shadow-xs" title="Help (Manual & Tutorial)">
         <i class="ph ph-question text-sm text-amber-400"></i>
-        <span class="font-medium">Help</span>
-        <i class="ph ph-arrow-square-out text-[10px] text-slate-400"></i>
+        <span class="hidden md:inline font-medium">Help</span>
+        <i class="hidden md:inline ph ph-arrow-square-out text-[10px] text-slate-400"></i>
       </a>
 
       <!-- User Profile & RBAC Identity Pill (Authenticated) -->
@@ -1021,9 +1025,9 @@
                  :class="currentUser.role === 'admin' ? 'bg-rose-600' : (currentUser.role === 'power_user' ? 'bg-amber-600' : 'bg-sky-600')">
               <span x-text="(currentUser.username || 'U').slice(0, 2).toUpperCase()"></span>
             </div>
-            <span class="font-medium text-slate-700 dark:text-slate-200" x-text="currentUser.username"></span>
+            <span class="hidden md:inline font-medium text-slate-700 dark:text-slate-200" x-text="currentUser.username"></span>
             <!-- Role Badge -->
-            <span class="text-[9px] font-mono uppercase px-1.5 py-0.2 rounded font-semibold"
+            <span class="hidden md:inline text-[9px] font-mono uppercase px-1.5 py-0.2 rounded font-semibold"
                   :class="currentUser.role === 'admin' ? 'bg-rose-100 text-rose-800 border border-rose-300 dark:bg-rose-950/80 dark:text-rose-300 dark:border-rose-800/80' : (currentUser.role === 'power_user' ? 'bg-amber-100 text-amber-800 border border-amber-300 dark:bg-amber-950/80 dark:text-amber-300 dark:border-amber-800/80' : 'bg-sky-100 text-sky-800 border border-sky-300 dark:bg-sky-950/80 dark:text-sky-300 dark:border-sky-800/80')"
                   x-text="currentUser.role === 'admin' ? 'ADMIN' : (currentUser.role === 'power_user' ? 'POWER USER' : (currentUser.role === 'release_approver' ? 'APPROVER' : 'USER'))">
             </span>
@@ -1121,8 +1125,11 @@
   <!-- Main Body Layout: Left Sidebar + Center Workspace -->
   <div class="flex-1 flex overflow-hidden relative">
 
-    <!-- Left Navigation Sidebar (Structured like the screenshot) -->
-    <aside class="w-56 bg-dbx-sidebar border-r border-dbx-border flex flex-col justify-between py-2 select-none shrink-0 overflow-y-auto">
+    <!-- Phone: backdrop behind the menu drawer -->
+    <div x-show="navOpen" x-cloak @click="navOpen = false" data-testid="nav-backdrop" class="md:hidden fixed inset-x-0 top-12 bottom-0 bg-black/50 z-30"></div>
+
+    <!-- Left Navigation Sidebar: fixed column from 768 px (md), a drawer below -->
+    <aside class="w-56 bg-dbx-sidebar border-r border-dbx-border flex flex-col justify-between py-2 select-none shrink-0 overflow-y-auto fixed top-12 bottom-0 left-0 z-40 transition-transform duration-200 md:static md:z-auto md:translate-x-0 md:transition-none" :class="navOpen ? 'translate-x-0 shadow-2xl md:shadow-none' : '-translate-x-full'" @click="if ($event.target.closest('button')) navOpen = false">
       <!-- A release approver (supplier portal) reaches only the release review in the studio (_approver_gate in app.py) -->
       <div x-show="currentUser?.role === 'release_approver'" class="space-y-0.5 px-2" data-testid="approver-nav">
         <div class="px-2.5 py-1 text-[10px] font-bold tracking-wider text-slate-500 uppercase">Supplier portal</div>
@@ -1292,7 +1299,12 @@
     </aside>
 
     <!-- Center Content Workspaces (Switched via currentView) -->
-    <main class="flex-1 flex flex-col bg-slate-950 overflow-hidden">
+    <main class="flex-1 min-w-0 flex flex-col bg-slate-950 overflow-hidden">
+      <!-- Phone: the editors are made for a wide screen -->
+      <div x-show="['sql', 'workspace', 'lineage', 'dbt'].includes(currentView) || (currentView === 'jobs' && selectedJob)" x-cloak data-testid="larger-screen-hint"
+           class="md:hidden shrink-0 px-3 py-1.5 text-[11px] bg-amber-50 text-amber-800 border-b border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-900 flex items-center space-x-1.5">
+        <i class="ph ph-desktop"></i><span>Best used on a larger screen</span>
+      </div>
 
       <!-- ================= 0. DATA INGESTION VIEW (NEW WIZARD) ================= -->
       <div x-show="currentView === 'ingest'" class="flex-1 flex flex-col overflow-y-auto p-6 space-y-6">
@@ -3292,7 +3304,7 @@
       </div>
 
       <!-- ================= 2. SQL EDITOR VIEW ================= -->
-      <div x-show="currentView === 'sql'" class="flex-1 flex flex-col overflow-hidden">
+      <div x-show="currentView === 'sql'" data-wide-ok class="flex-1 min-w-0 flex flex-col overflow-hidden">
         <!-- SQL Workbench Top Bar -->
         <div class="h-10 bg-dbx-panel border-b border-dbx-border px-3 sm:px-4 flex items-center justify-between shrink-0 overflow-hidden relative">
           <!-- Left Controls (Warehouse, Saved Query, Templates) -->
@@ -4200,7 +4212,7 @@
       </div>
 
       <!-- ================= 3. WORKSPACE / NOTEBOOKS VIEW ================= -->
-      <div x-show="currentView === 'workspace'" class="flex-1 flex flex-col overflow-hidden">
+      <div x-show="currentView === 'workspace'" data-wide-ok class="flex-1 min-w-0 flex flex-col overflow-hidden">
         <!-- Top Workspace Bar -->
         <div class="h-11 bg-dbx-panel border-b border-dbx-border px-4 flex items-center justify-between shrink-0">
           <div class="flex items-center space-x-3 text-xs">
@@ -5273,7 +5285,7 @@
       <!-- ================= 4b. SAVED QUERIES LIBRARY VIEW ================= -->
       <div x-show="currentView === 'queries'" class="flex-1 flex flex-col overflow-hidden">
         <!-- Queries Top Toolbar -->
-        <div class="h-14 border-b border-slate-200 dark:border-dbx-border bg-white dark:bg-dbx-sidebar/80 px-6 flex items-center justify-between shrink-0">
+        <div class="min-h-14 md:h-14 border-b border-slate-200 dark:border-dbx-border bg-white dark:bg-dbx-sidebar/80 px-3 md:px-6 py-2 md:py-0 flex flex-wrap md:flex-nowrap gap-2 items-center justify-between shrink-0">
           <div class="flex items-center space-x-3">
             <div class="h-8 w-8 rounded bg-amber-100 dark:bg-amber-950/80 border border-amber-300 dark:border-amber-800 text-amber-700 dark:text-amber-400 flex items-center justify-center shrink-0 shadow-xs">
               <i class="ph ph-scroll text-lg"></i>
@@ -5300,9 +5312,9 @@
         </div>
 
         <!-- Queries Main Content Container -->
-        <div class="flex-1 flex flex-col overflow-hidden p-6 space-y-4">
+        <div class="flex-1 flex flex-col overflow-y-auto md:overflow-hidden p-3 md:p-6 space-y-4">
           <!-- Summary Metrics Cards -->
-          <div class="grid grid-cols-4 gap-4 shrink-0">
+          <div class="grid grid-cols-2 md:grid-cols-4 gap-3 md:gap-4 shrink-0">
             <div class="bg-dbx-panel border border-dbx-border rounded-lg p-3.5 space-y-1">
               <div class="flex items-center justify-between text-slate-400 text-xs">
                 <span>Total Library Queries</span>
@@ -5578,7 +5590,7 @@
       <!-- ================= 4c. SQL ALERTS & LAKEHOUSE MONITORING VIEW ================= -->
       <div x-show="currentView === 'alerts'" class="flex-1 flex flex-col overflow-hidden">
         <!-- Alerts Top Toolbar -->
-        <div class="h-14 border-b border-slate-200 dark:border-dbx-border bg-white dark:bg-dbx-sidebar/80 px-6 flex items-center justify-between shrink-0">
+        <div class="min-h-14 md:h-14 border-b border-slate-200 dark:border-dbx-border bg-white dark:bg-dbx-sidebar/80 px-3 md:px-6 py-2 md:py-0 flex flex-wrap md:flex-nowrap gap-2 items-center justify-between shrink-0">
           <div class="flex items-center space-x-3">
             <div class="h-8 w-8 rounded bg-rose-100 dark:bg-rose-950/80 border border-rose-300 dark:border-rose-800 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
               <i class="ph ph-bell-ringing text-lg"></i>
@@ -5605,9 +5617,9 @@
         </div>
 
         <!-- Alerts Main Content Container -->
-        <div class="flex-1 flex flex-col overflow-hidden p-6 space-y-4">
+        <div class="flex-1 flex flex-col overflow-y-auto md:overflow-hidden p-3 md:p-6 space-y-4">
           <!-- KPI Summary Cards -->
-          <div class="grid grid-cols-4 gap-4 shrink-0">
+          <div class="grid grid-cols-2 md:grid-cols-4 gap-3 md:gap-4 shrink-0">
             <!-- Triggered Breaches Card -->
             <div @click="alertsFilter = 'triggered'" class="cursor-pointer bg-white dark:bg-dbx-panel border rounded-lg p-3.5 space-y-1 transition hover:border-rose-400"
                  :class="alertsSummary.triggered > 0 ? 'border-rose-400/80 ring-1 ring-rose-400/20 shadow-sm' : 'border-slate-200 dark:border-dbx-border'">
@@ -5653,7 +5665,7 @@
           <!-- Filters & Search Toolbar -->
           <div class="bg-white dark:bg-dbx-panel border border-slate-200 dark:border-dbx-border rounded-lg p-3 flex flex-wrap items-center justify-between gap-3 shrink-0">
             <!-- Filter Pills -->
-            <div class="flex items-center space-x-1.5">
+            <div class="flex flex-wrap items-center gap-1.5">
               <button @click="alertsFilter = 'all'" :class="alertsFilter === 'all' ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900 font-bold' : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300'" class="px-2.5 py-1 rounded text-xs transition flex items-center space-x-1.5">
                 <span>All</span>
                 <span class="text-[10px] opacity-75 font-mono" x-text="alerts.length"></span>
@@ -5674,8 +5686,8 @@
             </div>
 
             <!-- Search Box -->
-            <div class="flex items-center space-x-2">
-              <div class="relative w-72">
+            <div class="flex items-center space-x-2 w-full sm:w-auto">
+              <div class="relative w-full sm:w-72">
                 <i class="ph ph-magnifying-glass absolute left-2.5 top-2 text-slate-400 text-xs"></i>
                 <input type="text" x-model="alertsSearch" placeholder="Filter alerts by name, table, column..." class="w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded-md pl-8 pr-7 py-1 text-xs text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:border-rose-500">
                 <button x-show="alertsSearch" @click="alertsSearch = ''" class="absolute right-2 top-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-white text-xs">
@@ -5686,10 +5698,10 @@
           </div>
 
           <!-- Alerts Table & Detail View Container -->
-          <div class="flex-1 flex overflow-hidden border border-slate-200 dark:border-dbx-border rounded-lg bg-white dark:bg-dbx-panel">
+          <div class="flex-1 min-h-[24rem] md:min-h-0 flex overflow-hidden border border-slate-200 dark:border-dbx-border rounded-lg bg-white dark:bg-dbx-panel">
             <!-- Table View -->
-            <div class="flex-1 flex flex-col overflow-hidden">
-              <div class="flex-1 overflow-y-auto">
+            <div class="flex-1 min-w-0 flex flex-col overflow-hidden">
+              <div class="flex-1 overflow-y-auto overflow-x-auto">
                 <table class="w-full text-left text-xs text-slate-700 dark:text-slate-300 divide-y divide-slate-200 dark:divide-dbx-border">
                   <thead class="bg-slate-50 dark:bg-slate-900/80 text-[11px] font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wider sticky top-0 z-10">
                     <tr>
@@ -5931,12 +5943,12 @@
       <!-- ================= 5. DASHBOARDS VIEW ================= -->
       <div x-show="currentView === 'dashboards'" class="flex-1 flex flex-col overflow-hidden">
         <!-- Dashboard Top Toolbar -->
-        <div class="h-14 border-b border-slate-200 dark:border-dbx-border bg-white dark:bg-dbx-sidebar/80 px-6 flex items-center justify-between shrink-0">
-          <div class="flex items-center space-x-4">
-            <div class="flex items-center space-x-2">
+        <div class="min-h-14 border-b border-slate-200 dark:border-dbx-border bg-white dark:bg-dbx-sidebar/80 px-3 md:px-6 py-2 flex flex-wrap gap-2 items-center justify-between shrink-0">
+          <div class="flex items-center space-x-4 min-w-0">
+            <div class="flex items-center space-x-2 min-w-0">
               <i class="ph ph-chart-line-up text-xl text-indigo-600 dark:text-indigo-400"></i>
-              <div class="relative">
-                <select x-model="selectedDashboardId" @change="selectDashboard($event.target.value)" class="bg-white dark:bg-dbx-panel text-slate-900 dark:text-white font-bold text-sm border border-slate-200 dark:border-dbx-border rounded px-3 py-1 pr-8 focus:outline-none focus:border-indigo-500 appearance-none cursor-pointer shadow-xs">
+              <div class="relative min-w-0">
+                <select x-model="selectedDashboardId" @change="selectDashboard($event.target.value)" class="max-w-full bg-white dark:bg-dbx-panel text-slate-900 dark:text-white font-bold text-sm border border-slate-200 dark:border-dbx-border rounded px-3 py-1 pr-8 focus:outline-none focus:border-indigo-500 appearance-none cursor-pointer shadow-xs">
                   <template x-for="d in dashboards" :key="d.id">
                     <option :value="d.id" x-text="d.name"></option>
                   </template>
@@ -5947,7 +5959,7 @@
             <span class="text-xs text-slate-500 dark:text-slate-400 truncate max-w-md hidden md:inline" x-text="currentDashboard ? currentDashboard.description : ''"></span>
           </div>
 
-          <div class="flex items-center space-x-2">
+          <div class="flex flex-wrap items-center justify-end gap-2">
             <button @click="refreshCurrentDashboard()" class="px-3 py-1.5 bg-white hover:bg-slate-50 dark:bg-dbx-panel dark:hover:bg-dbx-hover border border-slate-200 dark:border-dbx-border rounded text-xs text-slate-700 dark:text-slate-200 flex items-center space-x-1.5 transition shadow-xs" :class="{'opacity-50 pointer-events-none': isLoadingDashboard}">
               <i class="ph ph-arrows-clockwise text-xs" :class="{'animate-spin': isLoadingDashboard}"></i>
               <span>Refresh</span>
@@ -6324,7 +6336,7 @@
 
       <!-- ================= SUPPLIER PORTAL: ADMINISTRATION (admins; web/portal_admin.py) ================= -->
       <div x-show="currentView === 'portal'" class="flex-1 flex flex-col overflow-hidden" data-testid="portal-admin-view">
-        <div class="h-14 border-b border-slate-200 dark:border-dbx-border bg-white dark:bg-dbx-sidebar/80 px-6 flex items-center justify-between shrink-0">
+        <div class="min-h-14 md:h-14 border-b border-slate-200 dark:border-dbx-border bg-white dark:bg-dbx-sidebar/80 px-3 md:px-6 py-2 md:py-0 flex flex-wrap md:flex-nowrap gap-2 items-center justify-between shrink-0">
           <div class="flex items-center space-x-2">
             <i class="ph ph-storefront text-lg text-orange-600"></i>
             <h2 class="text-sm font-bold text-slate-900 dark:text-white">Supplier portal</h2>
@@ -6450,7 +6462,7 @@
 
       <!-- ================= SUPPLIER PORTAL: RELEASE REVIEW (approver team; four-eyes) ================= -->
       <div x-show="currentView === 'portal_releases'" class="flex-1 flex flex-col overflow-hidden" data-testid="portal-releases-view">
-        <div class="h-14 border-b border-slate-200 dark:border-dbx-border bg-white dark:bg-dbx-sidebar/80 px-6 flex items-center justify-between shrink-0">
+        <div class="min-h-14 md:h-14 border-b border-slate-200 dark:border-dbx-border bg-white dark:bg-dbx-sidebar/80 px-3 md:px-6 py-2 md:py-0 flex flex-wrap md:flex-nowrap gap-2 items-center justify-between shrink-0">
           <div class="flex items-center space-x-2">
             <i class="ph ph-seal-check text-lg text-orange-600"></i>
             <h2 class="text-sm font-bold text-slate-900 dark:text-white">Releases</h2>
@@ -6541,7 +6553,7 @@
 
       <!-- ================= 5b. EMBEDDED HTML APPS VIEW ================= -->
       <div x-show="currentView === 'apps'" class="flex-1 flex flex-col overflow-hidden">
-        <div class="h-14 border-b border-slate-200 dark:border-dbx-border bg-white dark:bg-dbx-sidebar/80 px-6 flex items-center justify-between shrink-0">
+        <div class="min-h-14 md:h-14 border-b border-slate-200 dark:border-dbx-border bg-white dark:bg-dbx-sidebar/80 px-3 md:px-6 py-2 md:py-0 flex flex-wrap md:flex-nowrap gap-2 items-center justify-between shrink-0">
           <div class="flex items-center space-x-2">
             <i class="ph ph-browser text-lg text-violet-600 dark:text-violet-400"></i>
             <h2 class="text-sm font-bold text-slate-900 dark:text-white">Apps</h2>
@@ -6835,7 +6847,7 @@
       <!-- ================= 6. QUERY HISTORY & AUDIT LOG VIEW ================= -->
       <div x-show="currentView === 'history'" class="flex-1 flex flex-col overflow-hidden">
         <!-- History Top Toolbar -->
-        <div class="h-14 border-b border-slate-200 dark:border-dbx-border bg-white dark:bg-dbx-sidebar/80 px-6 flex items-center justify-between shrink-0">
+        <div class="min-h-14 md:h-14 border-b border-slate-200 dark:border-dbx-border bg-white dark:bg-dbx-sidebar/80 px-3 md:px-6 py-2 md:py-0 flex flex-wrap md:flex-nowrap gap-2 items-center justify-between shrink-0">
           <div class="flex items-center space-x-3">
             <div class="h-8 w-8 rounded bg-amber-100 dark:bg-amber-950/80 border border-amber-300 dark:border-amber-800 text-amber-700 dark:text-amber-400 flex items-center justify-center shrink-0 shadow-xs">
               <i class="ph ph-clock-counter-clockwise text-lg"></i>
@@ -6866,9 +6878,9 @@
         </div>
 
         <!-- History Content Container -->
-        <div class="flex-1 flex flex-col overflow-hidden p-6 space-y-4">
+        <div class="flex-1 flex flex-col overflow-y-auto md:overflow-hidden p-3 md:p-6 space-y-4">
           <!-- Summary Metrics Cards -->
-          <div class="grid grid-cols-4 gap-4 shrink-0">
+          <div class="grid grid-cols-2 md:grid-cols-4 gap-3 md:gap-4 shrink-0">
             <div class="bg-dbx-panel border border-dbx-border rounded-lg p-3.5 space-y-1">
               <div class="flex items-center justify-between text-slate-400 text-xs">
                 <span>Total Executions</span>
@@ -6909,9 +6921,9 @@
           </div>
 
           <!-- Filters Bar -->
-          <div class="bg-dbx-panel border border-dbx-border rounded-lg p-3 flex items-center justify-between gap-3 shrink-0">
+          <div class="bg-dbx-panel border border-dbx-border rounded-lg p-3 flex flex-wrap md:flex-nowrap items-center justify-between gap-3 shrink-0">
             <!-- Search -->
-            <div class="relative flex-1">
+            <div class="relative flex-1 basis-full md:basis-auto">
               <i class="ph ph-magnifying-glass absolute left-3 top-2.5 text-slate-400 text-xs"></i>
               <input type="text" x-model="historyFilter.search" @input.debounce.300ms="fetchHistory()" placeholder="Search SQL statement or error text..." class="w-full bg-slate-900 border border-dbx-border rounded pl-8 pr-3 py-1.5 text-xs text-white focus:outline-none focus:border-amber-500">
             </div>
@@ -6952,7 +6964,7 @@
           </div>
 
           <!-- History Table -->
-          <div class="flex-1 bg-dbx-panel border border-dbx-border rounded-lg overflow-hidden flex flex-col">
+          <div class="flex-1 min-h-[24rem] md:min-h-0 bg-dbx-panel border border-dbx-border rounded-lg overflow-hidden flex flex-col">
             <!-- Loading -->
             <div x-show="historyLoading" class="flex-1 flex items-center justify-center space-x-2 text-slate-400 text-xs py-16">
               <i class="ph ph-spinner animate-spin text-lg text-amber-400"></i>
@@ -7077,9 +7089,9 @@
       </div>
 
       <!-- ================= 6b. TRANSFORMATIONS (DBT CORE & DUCKRUN) VIEW ================= -->
-      <div x-show="currentView === 'dbt'" class="flex-1 flex flex-col overflow-hidden bg-slate-950">
+      <div x-show="currentView === 'dbt'" data-wide-ok class="flex-1 min-w-0 flex flex-col overflow-hidden bg-slate-950">
         <!-- Transformations Top Toolbar -->
-        <div class="h-14 border-b border-slate-200 dark:border-dbx-border bg-white dark:bg-dbx-sidebar/80 px-6 flex items-center justify-between shrink-0">
+        <div class="min-h-14 md:h-14 border-b border-slate-200 dark:border-dbx-border bg-white dark:bg-dbx-sidebar/80 px-3 md:px-6 py-2 md:py-0 flex flex-wrap md:flex-nowrap gap-2 items-center justify-between shrink-0">
           <div class="flex items-center space-x-3">
             <div class="h-8 w-8 rounded bg-teal-100 dark:bg-teal-950/80 border border-teal-300 dark:border-teal-800 text-teal-700 dark:text-teal-400 flex items-center justify-center shrink-0 shadow-xs">
               <i class="ph ph-stack text-lg"></i>
@@ -7121,9 +7133,9 @@
         </div>
 
         <!-- Main dbt Workspace Area -->
-        <div class="flex-1 flex flex-col overflow-hidden p-6 space-y-4">
+        <div class="flex-1 flex flex-col overflow-y-auto md:overflow-hidden p-3 md:p-6 space-y-4">
           <!-- Stats Cards Header -->
-          <div class="grid grid-cols-4 gap-4 shrink-0">
+          <div class="grid grid-cols-2 md:grid-cols-4 gap-3 md:gap-4 shrink-0">
             <!-- Total Models -->
             <div class="bg-white dark:bg-dbx-panel border border-slate-200 dark:border-dbx-border rounded-xl p-4 shadow-xs">
               <div class="flex items-center justify-between">
@@ -7724,7 +7736,7 @@
       <!-- ================= 7. JOBS & PIPELINES (WORKFLOWS) VIEW ================= -->
       <div x-show="currentView === 'jobs'" class="flex-1 flex flex-col overflow-hidden">
         <!-- Jobs Top Toolbar -->
-        <div class="h-14 border-b border-slate-200 dark:border-dbx-border bg-white dark:bg-dbx-sidebar/80 px-6 flex items-center justify-between shrink-0">
+        <div class="min-h-14 md:h-14 border-b border-slate-200 dark:border-dbx-border bg-white dark:bg-dbx-sidebar/80 px-3 md:px-6 py-2 md:py-0 flex flex-wrap md:flex-nowrap gap-2 items-center justify-between shrink-0">
           <div class="flex items-center space-x-3">
             <div class="h-8 w-8 rounded bg-cyan-100 dark:bg-cyan-950/80 border border-cyan-300 dark:border-cyan-800 text-cyan-700 dark:text-cyan-400 flex items-center justify-center shrink-0 shadow-xs">
               <i class="ph ph-git-merge text-lg"></i>
@@ -7754,13 +7766,13 @@
         <div class="flex-1 flex overflow-hidden">
           <!-- Workflows table: shown until a workflow is opened -->
           <div x-show="!selectedJob" class="flex-1 flex flex-col overflow-hidden" data-testid="jobs-table-page">
-            <div class="px-6 py-4 border-b border-dbx-border/60 flex items-center justify-between gap-4 flex-wrap shrink-0 bg-white dark:bg-transparent">
-              <div class="flex items-center space-x-3">
+            <div class="px-3 md:px-6 py-3 md:py-4 border-b border-dbx-border/60 flex items-center justify-between gap-2 md:gap-4 flex-wrap shrink-0 bg-white dark:bg-transparent">
+              <div class="flex flex-wrap items-center gap-2 md:gap-3 min-w-0">
                 <div class="relative">
                   <i class="ph ph-magnifying-glass absolute left-2.5 top-2 text-slate-400 text-xs"></i>
-                  <input type="text" x-model="jobSearch" data-testid="jobs-search" placeholder="Filter workflows by name, owner or id" class="w-72 pl-8 pr-3 py-1.5 text-xs rounded border border-slate-300 dark:border-dbx-border bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:outline-none focus:border-dbx-orange">
+                  <input type="text" x-model="jobSearch" data-testid="jobs-search" placeholder="Filter workflows by name, owner or id" class="w-full sm:w-72 pl-8 pr-3 py-1.5 text-xs rounded border border-slate-300 dark:border-dbx-border bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:outline-none focus:border-dbx-orange">
                 </div>
-                <div class="flex space-x-1" data-testid="jobs-status-filter">
+                <div class="flex flex-wrap gap-1" data-testid="jobs-status-filter">
                   <template x-for="f in [['all','All'],['SUCCESS','Succeeded'],['FAILED','Failed'],['RUNNING','Running'],['NEVER','Never run']]" :key="f[0]">
                     <button @click="jobStatusFilter = f[0]" :data-testid="'jobs-filter-' + f[0]" :class="jobStatusFilter === f[0] ? 'bg-dbx-orange text-white border-dbx-orange' : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-300 dark:border-dbx-border hover:bg-slate-100 dark:hover:bg-dbx-hover'" class="px-2.5 py-1 rounded border text-[11px] font-semibold transition flex items-center space-x-1.5">
                       <span x-text="f[1]"></span><span class="opacity-70 font-mono" x-text="jobStatusCount(f[0])"></span>
@@ -7770,7 +7782,7 @@
               </div>
               <span class="text-[11px] text-slate-500 dark:text-slate-400" x-text="jobsFiltered.length + ' of ' + jobs.length + ' workflows'" data-testid="jobs-count"></span>
             </div>
-            <div class="flex-1 overflow-y-auto bg-white dark:bg-transparent">
+            <div class="flex-1 overflow-y-auto overflow-x-auto bg-white dark:bg-transparent">
               <table class="w-full text-left text-xs border-collapse" data-testid="jobs-table">
                 <thead class="bg-slate-100 dark:bg-slate-900/90 text-slate-500 dark:text-slate-400 text-[10px] uppercase font-mono sticky top-0 border-b border-slate-200 dark:border-dbx-border z-10">
                   <tr>
@@ -7819,7 +7831,7 @@
           </div>
 
           <!-- Left: Jobs List Sidebar (visible while a workflow is open, for quick switching) -->
-          <div x-show="selectedJob" class="w-80 border-r border-dbx-border bg-slate-950/40 flex flex-col overflow-hidden shrink-0">
+          <div x-show="selectedJob" class="hidden md:flex w-80 border-r border-dbx-border bg-slate-950/40 flex-col overflow-hidden shrink-0">
             <div class="p-3 border-b border-dbx-border flex items-center justify-between">
               <span class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Configured Workflows</span>
             </div>
@@ -7849,7 +7861,7 @@
           </div>
 
           <!-- Right: Selected Job Details & Runs -->
-          <div class="flex-1 flex flex-col overflow-hidden bg-slate-950/20" x-show="selectedJob">
+          <div class="flex-1 min-w-0 flex flex-col overflow-hidden bg-slate-950/20" x-show="selectedJob" data-wide-ok>
             <!-- Job Detail Header -->
             <div class="p-6 border-b border-dbx-border bg-dbx-panel/40 space-y-3 shrink-0">
               <button @click="closeJobDetail()" data-testid="job-back" class="text-xs text-cyan-600 dark:text-cyan-400 hover:underline flex items-center space-x-1"><i class="ph ph-arrow-left"></i><span>Workflows</span></button>
@@ -8234,7 +8246,7 @@
       <!-- ================= 8. GENIE (CONVERSATIONAL TEXT-TO-SQL) VIEW ================= -->
       <div x-show="currentView === 'genie'" class="flex-1 flex flex-col overflow-hidden">
         <!-- Ask Data top Toolbar -->
-        <div class="h-14 border-b border-slate-200 dark:border-dbx-border bg-white dark:bg-dbx-sidebar/80 px-6 flex items-center justify-between shrink-0">
+        <div class="min-h-14 md:h-14 border-b border-slate-200 dark:border-dbx-border bg-white dark:bg-dbx-sidebar/80 px-3 md:px-6 py-2 md:py-0 flex flex-wrap md:flex-nowrap gap-2 items-center justify-between shrink-0">
           <div class="flex items-center space-x-3">
             <div class="h-8 w-8 rounded bg-fuchsia-100 dark:bg-fuchsia-950/80 border border-fuchsia-300 dark:border-fuchsia-800 text-fuchsia-700 dark:text-fuchsia-400 flex items-center justify-center shrink-0 shadow-xs">
               <i class="ph ph-sparkle text-lg"></i>
@@ -8565,7 +8577,7 @@
         <!-- Sub-View 1: Experiments & Runs -->
         <div x-show="mlSubTab === 'experiments'" class="flex-1 flex flex-col overflow-hidden">
           <!-- Top Header & Metrics Bar -->
-          <div class="h-14 border-b border-slate-200 dark:border-dbx-border bg-white dark:bg-dbx-sidebar/80 px-6 flex items-center justify-between shrink-0">
+          <div class="min-h-14 md:h-14 border-b border-slate-200 dark:border-dbx-border bg-white dark:bg-dbx-sidebar/80 px-3 md:px-6 py-2 md:py-0 flex flex-wrap md:flex-nowrap gap-2 items-center justify-between shrink-0">
           <div class="flex items-center space-x-3">
             <div class="h-8 w-8 rounded bg-emerald-100 dark:bg-emerald-950/80 border border-emerald-300 dark:border-emerald-800 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0 shadow-sm">
               <i class="ph ph-flask text-lg"></i>
@@ -8804,7 +8816,7 @@
       <!-- Sub-View 2: Models & Serving (MLflow Model Registry) -->
       <div x-show="mlSubTab === 'models'" class="flex-1 flex flex-col overflow-hidden bg-slate-50 dark:bg-slate-950">
         <!-- Top Header & Metrics Bar -->
-        <div class="h-14 border-b border-slate-200 dark:border-dbx-border bg-white dark:bg-dbx-sidebar/80 px-6 flex items-center justify-between shrink-0">
+        <div class="min-h-14 md:h-14 border-b border-slate-200 dark:border-dbx-border bg-white dark:bg-dbx-sidebar/80 px-3 md:px-6 py-2 md:py-0 flex flex-wrap md:flex-nowrap gap-2 items-center justify-between shrink-0">
           <div class="flex items-center space-x-3">
             <div class="h-8 w-8 rounded bg-sky-100 dark:bg-sky-950/80 border border-sky-300 dark:border-sky-800 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0 shadow-sm">
               <i class="ph ph-cpu text-lg"></i>
@@ -9042,7 +9054,7 @@
       <!-- Sub-View 3: GenAI & LLM Traces (MLflow 2.14+ OpenTelemetry Tracing) -->
       <div x-show="mlSubTab === 'traces'" class="flex-1 flex flex-col overflow-hidden bg-slate-50 dark:bg-slate-950">
         <!-- Top Header & Metrics Bar -->
-        <div class="h-14 border-b border-slate-200 dark:border-dbx-border bg-white dark:bg-dbx-sidebar/80 px-6 flex items-center justify-between shrink-0">
+        <div class="min-h-14 md:h-14 border-b border-slate-200 dark:border-dbx-border bg-white dark:bg-dbx-sidebar/80 px-3 md:px-6 py-2 md:py-0 flex flex-wrap md:flex-nowrap gap-2 items-center justify-between shrink-0">
           <div class="flex items-center space-x-3">
             <div class="h-8 w-8 rounded bg-indigo-100 dark:bg-indigo-950/80 border border-indigo-300 dark:border-indigo-800 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0 shadow-sm">
               <i class="ph ph-git-branch text-lg"></i>
@@ -9861,9 +9873,9 @@
       </div>
 
       <!-- ================= 11. GLOBAL DATA LINEAGE EXPLORER VIEW ================= -->
-      <div x-show="currentView === 'lineage'" class="flex-1 flex flex-col overflow-hidden">
+      <div x-show="currentView === 'lineage'" data-wide-ok class="flex-1 min-w-0 flex flex-col overflow-hidden">
         <!-- Lineage Top Toolbar -->
-        <div class="h-14 border-b border-slate-200 dark:border-dbx-border bg-white dark:bg-dbx-sidebar/80 px-6 flex items-center justify-between shrink-0">
+        <div class="min-h-14 md:h-14 border-b border-slate-200 dark:border-dbx-border bg-white dark:bg-dbx-sidebar/80 px-3 md:px-6 py-2 md:py-0 flex flex-wrap md:flex-nowrap gap-2 items-center justify-between shrink-0">
           <div class="flex items-center space-x-4">
             <div class="flex items-center space-x-2.5">
               <div class="h-8 w-8 rounded-lg bg-emerald-100 dark:bg-emerald-950/80 border border-emerald-300 dark:border-emerald-800 flex items-center justify-center text-emerald-600 dark:text-emerald-400">
@@ -15918,9 +15930,9 @@
   </div>
 
   <!-- Modal: Identity & Access Management (Admin Only) -->
-  <div x-show="showIamModal" class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4" @keydown.escape.window="showIamModal = false">
-    <div class="bg-white dark:bg-dbx-panel border border-slate-200 dark:border-dbx-border rounded-2xl w-full max-w-7xl shadow-2xl p-6 space-y-5 max-h-[90vh] flex flex-col" @click.outside="showIamModal = false">
-      <div class="flex items-center justify-between border-b border-slate-200 dark:border-dbx-border pb-3 shrink-0">
+  <div x-show="showIamModal" class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-2 md:p-4" @keydown.escape.window="showIamModal = false">
+    <div class="bg-white dark:bg-dbx-panel border border-slate-200 dark:border-dbx-border rounded-2xl w-full max-w-7xl shadow-2xl p-4 md:p-6 space-y-5 max-h-[90vh] flex flex-col" @click.outside="showIamModal = false">
+      <div class="flex flex-wrap gap-2 items-center justify-between border-b border-slate-200 dark:border-dbx-border pb-3 shrink-0">
         <div class="flex items-center space-x-3">
           <div class="w-9 h-9 rounded-lg bg-indigo-50 dark:bg-indigo-950/80 border border-indigo-200 dark:border-indigo-800/80 flex items-center justify-center text-indigo-600 dark:text-indigo-400 text-lg">
             <i class="ph ph-users-three"></i>
@@ -15945,12 +15957,12 @@
         </div>
       </div>
 
-      <div class="flex items-center space-x-1 shrink-0 border-b border-slate-200 dark:border-dbx-border -mt-2" data-testid="iam-tabs">
-        <button @click="iamTab = 'users'" :class="iamTab === 'users' ? 'border-indigo-500 text-indigo-600 dark:text-indigo-300' : 'border-transparent text-slate-500'" class="px-3 py-1.5 text-xs font-semibold border-b-2" data-testid="iam-tab-users">Users</button>
-        <button @click="iamTab = 'groups'; loadGroups()" :class="iamTab === 'groups' ? 'border-indigo-500 text-indigo-600 dark:text-indigo-300' : 'border-transparent text-slate-500'" class="px-3 py-1.5 text-xs font-semibold border-b-2" data-testid="iam-tab-groups">Groups <span class="ml-1 text-[10px] font-mono px-1.5 rounded bg-slate-100 dark:bg-slate-800" x-text="groupsList.length"></span></button>
-        <button @click="iamTab = 'mfa'; loadMfaPolicy()" :class="iamTab === 'mfa' ? 'border-indigo-500 text-indigo-600 dark:text-indigo-300' : 'border-transparent text-slate-500'" class="px-3 py-1.5 text-xs font-semibold border-b-2" data-testid="iam-tab-mfa">Two-factor policy</button>
-        <button @click="iamTab = 'network'; loadIpAllow(); loadNetworkPolicies(); if (!iamUsers.length) fetchUsers()" :class="iamTab === 'network' ? 'border-indigo-500 text-indigo-600 dark:text-indigo-300' : 'border-transparent text-slate-500'" class="px-3 py-1.5 text-xs font-semibold border-b-2" data-testid="iam-tab-network">Network access</button>
-        <button @click="iamTab = 'scim'; loadScim()" :class="iamTab === 'scim' ? 'border-indigo-500 text-indigo-600 dark:text-indigo-300' : 'border-transparent text-slate-500'" class="px-3 py-1.5 text-xs font-semibold border-b-2" data-testid="iam-tab-scim">Provisioning (SCIM)</button>
+      <div class="flex items-center space-x-1 shrink-0 overflow-x-auto border-b border-slate-200 dark:border-dbx-border -mt-2" data-testid="iam-tabs">
+        <button @click="iamTab = 'users'" :class="iamTab === 'users' ? 'border-indigo-500 text-indigo-600 dark:text-indigo-300' : 'border-transparent text-slate-500'" class="shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold border-b-2" data-testid="iam-tab-users">Users</button>
+        <button @click="iamTab = 'groups'; loadGroups()" :class="iamTab === 'groups' ? 'border-indigo-500 text-indigo-600 dark:text-indigo-300' : 'border-transparent text-slate-500'" class="shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold border-b-2" data-testid="iam-tab-groups">Groups <span class="ml-1 text-[10px] font-mono px-1.5 rounded bg-slate-100 dark:bg-slate-800" x-text="groupsList.length"></span></button>
+        <button @click="iamTab = 'mfa'; loadMfaPolicy()" :class="iamTab === 'mfa' ? 'border-indigo-500 text-indigo-600 dark:text-indigo-300' : 'border-transparent text-slate-500'" class="shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold border-b-2" data-testid="iam-tab-mfa">Two-factor policy</button>
+        <button @click="iamTab = 'network'; loadIpAllow(); loadNetworkPolicies(); if (!iamUsers.length) fetchUsers()" :class="iamTab === 'network' ? 'border-indigo-500 text-indigo-600 dark:text-indigo-300' : 'border-transparent text-slate-500'" class="shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold border-b-2" data-testid="iam-tab-network">Network access</button>
+        <button @click="iamTab = 'scim'; loadScim()" :class="iamTab === 'scim' ? 'border-indigo-500 text-indigo-600 dark:text-indigo-300' : 'border-transparent text-slate-500'" class="shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold border-b-2" data-testid="iam-tab-scim">Provisioning (SCIM)</button>
       </div>
 
       <!-- SCIM 2.0 provisioning for Entra ID / Okta -->
@@ -16352,7 +16364,7 @@
           <span>Show deleted users</span>
         </label>
       </div>
-      <div x-show="iamTab === 'users'" class="flex-1 overflow-y-auto border border-slate-200 dark:border-dbx-border rounded-xl">
+      <div x-show="iamTab === 'users'" class="flex-1 overflow-y-auto overflow-x-auto border border-slate-200 dark:border-dbx-border rounded-xl">
         <table class="w-full text-left text-xs">
           <thead class="bg-slate-100 dark:bg-slate-900/80 text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-dbx-border font-semibold uppercase text-[10px] sticky top-0 backdrop-blur-md">
             <tr>
@@ -16558,8 +16570,8 @@
   </div>
 
   <!-- Modal: Platform Governance Settings (Admin Only) -->
-  <div x-show="showSettingsModal" class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4" @keydown.escape.window="showSettingsModal = false">
-    <div class="bg-white dark:bg-dbx-panel border border-slate-200 dark:border-dbx-border rounded-2xl w-full max-w-3xl max-h-[90vh] flex flex-col shadow-2xl p-6 space-y-4" @click.outside="showSettingsModal = false" x-data="{ settingsTab: 'llm' }">
+  <div x-show="showSettingsModal" class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-2 md:p-4" @keydown.escape.window="showSettingsModal = false">
+    <div class="bg-white dark:bg-dbx-panel border border-slate-200 dark:border-dbx-border rounded-2xl w-full max-w-3xl max-h-[90vh] flex flex-col shadow-2xl p-4 md:p-6 space-y-4" @click.outside="showSettingsModal = false" x-data="{ settingsTab: 'llm' }">
       <div class="flex items-center justify-between border-b border-slate-200 dark:border-dbx-border pb-3 shrink-0">
         <div class="flex items-center space-x-3">
           <div class="w-9 h-9 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 flex items-center justify-center text-slate-700 dark:text-slate-300 text-lg">
@@ -16576,24 +16588,24 @@
       </div>
 
       <!-- Tab Navigation -->
-      <div class="flex border-b border-slate-200 dark:border-dbx-border -mx-6 px-6 shrink-0">
-        <button type="button" @click="settingsTab = 'llm'" class="px-3.5 py-2.5 text-xs font-semibold border-b-2 transition" :class="settingsTab === 'llm' ? 'text-indigo-600 dark:text-indigo-400 border-indigo-600 dark:border-indigo-400' : 'text-slate-500 dark:text-slate-400 border-transparent hover:text-slate-700 dark:hover:text-slate-300'">
+      <div class="flex overflow-x-auto border-b border-slate-200 dark:border-dbx-border -mx-4 px-4 md:-mx-6 md:px-6 shrink-0">
+        <button type="button" @click="settingsTab = 'llm'" class="shrink-0 whitespace-nowrap px-3.5 py-2.5 text-xs font-semibold border-b-2 transition" :class="settingsTab === 'llm' ? 'text-indigo-600 dark:text-indigo-400 border-indigo-600 dark:border-indigo-400' : 'text-slate-500 dark:text-slate-400 border-transparent hover:text-slate-700 dark:hover:text-slate-300'">
           <i class="ph ph-robot mr-1.5 text-amber-500"></i>
           AI & LLM Endpoints
         </button>
-        <button @click="settingsTab = 'auth'" class="px-3.5 py-2.5 text-xs font-semibold border-b-2 transition" :class="settingsTab === 'auth' ? 'text-indigo-600 dark:text-indigo-400 border-indigo-600 dark:border-indigo-400' : 'text-slate-500 dark:text-slate-400 border-transparent hover:text-slate-700 dark:hover:text-slate-300'">
+        <button @click="settingsTab = 'auth'" class="shrink-0 whitespace-nowrap px-3.5 py-2.5 text-xs font-semibold border-b-2 transition" :class="settingsTab === 'auth' ? 'text-indigo-600 dark:text-indigo-400 border-indigo-600 dark:border-indigo-400' : 'text-slate-500 dark:text-slate-400 border-transparent hover:text-slate-700 dark:hover:text-slate-300'">
           <i class="ph ph-key mr-1.5"></i>
           Authentication
         </button>
-        <button @click="settingsTab = 'email'" class="px-3.5 py-2.5 text-xs font-semibold border-b-2 transition" :class="settingsTab === 'email' ? 'text-indigo-600 dark:text-indigo-400 border-indigo-600 dark:border-indigo-400' : 'text-slate-500 dark:text-slate-400 border-transparent hover:text-slate-700 dark:hover:text-slate-300'">
+        <button @click="settingsTab = 'email'" class="shrink-0 whitespace-nowrap px-3.5 py-2.5 text-xs font-semibold border-b-2 transition" :class="settingsTab === 'email' ? 'text-indigo-600 dark:text-indigo-400 border-indigo-600 dark:border-indigo-400' : 'text-slate-500 dark:text-slate-400 border-transparent hover:text-slate-700 dark:hover:text-slate-300'">
           <i class="ph ph-envelope mr-1.5"></i>
           Email
         </button>
-        <button @click="settingsTab = 'integrations'" class="px-3.5 py-2.5 text-xs font-semibold border-b-2 transition" :class="settingsTab === 'integrations' ? 'text-indigo-600 dark:text-indigo-400 border-indigo-600 dark:border-indigo-400' : 'text-slate-500 dark:text-slate-400 border-transparent hover:text-slate-700 dark:hover:text-slate-300'">
+        <button @click="settingsTab = 'integrations'" class="shrink-0 whitespace-nowrap px-3.5 py-2.5 text-xs font-semibold border-b-2 transition" :class="settingsTab === 'integrations' ? 'text-indigo-600 dark:text-indigo-400 border-indigo-600 dark:border-indigo-400' : 'text-slate-500 dark:text-slate-400 border-transparent hover:text-slate-700 dark:hover:text-slate-300'">
           <i class="ph ph-share-network mr-1.5"></i>
           Integrations
         </button>
-        <button @click="settingsTab = 'branding'" class="px-3.5 py-2.5 text-xs font-semibold border-b-2 transition" :class="settingsTab === 'branding' ? 'text-indigo-600 dark:text-indigo-400 border-indigo-600 dark:border-indigo-400' : 'text-slate-500 dark:text-slate-400 border-transparent hover:text-slate-700 dark:hover:text-slate-300'">
+        <button @click="settingsTab = 'branding'" class="shrink-0 whitespace-nowrap px-3.5 py-2.5 text-xs font-semibold border-b-2 transition" :class="settingsTab === 'branding' ? 'text-indigo-600 dark:text-indigo-400 border-indigo-600 dark:border-indigo-400' : 'text-slate-500 dark:text-slate-400 border-transparent hover:text-slate-700 dark:hover:text-slate-300'">
           <i class="ph ph-palette mr-1.5"></i>
           Branding
         </button>
@@ -19009,6 +19021,7 @@
   function dataKilnWorks() {
       return {
         currentView: localStorage.getItem('dbx_current_view') || 'workspace',
+        navOpen: false,                       // the left menu as a drawer below 768 px (md); always shown above
         activeCatalogTab: 'schema',
         showNewModal: false,
 
@@ -23452,6 +23465,7 @@
           this.startVersionWatch();
           await this.checkAuth();
           this.applyTheme(this.isDarkMode);
+          this.$watch('currentView', () => { this.navOpen = false; });
           this.$watch('showLoginModal', (open) => { if (open) this.$nextTick(() => this.startConditionalPasskey()); else this.stopConditionalPasskey(); });
           this.$watch('passkeyLoginAvailable', () => { if (this.showLoginModal) this.$nextTick(() => this.startConditionalPasskey()); });
           const enrollToken = new URLSearchParams(window.location.search).get('enroll');
