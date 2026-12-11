@@ -18,6 +18,11 @@ from IPython.core.magic import register_line_cell_magic
 from itables import show as itables_show
 from IPython.display import display as ipy_display
 
+# SQLFrame's toPandas() hands pandas the DuckDB connection; pandas then warns on every display() that it only supports
+# SQLAlchemy / sqlite3 connections. Harmless here, so only that one message is silenced; every other warning still shows.
+import warnings as _warnings
+_warnings.filterwarnings("ignore", message=r"pandas only supports SQLAlchemy connectable", category=UserWarning)
+
 WAREHOUSE_DIR = os.getenv("WAREHOUSE_DIR", "/workspace/warehouse")
 os.makedirs(WAREHOUSE_DIR, exist_ok=True)
 

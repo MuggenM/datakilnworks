@@ -31,6 +31,11 @@ from sqlframe.duckdb import DuckDBSession
 from sqlframe.duckdb.dataframe import DuckDBDataFrame
 from sqlframe.duckdb.readwriter import DuckDBDataFrameReader, DuckDBDataFrameWriter
 
+# SQLFrame's toPandas() hands pandas the DuckDB connection; pandas then warns on every display() that it only supports
+# SQLAlchemy / sqlite3 connections. Harmless here, so only that one message is silenced; every other warning still shows.
+import warnings as _warnings
+_warnings.filterwarnings("ignore", message=r"pandas only supports SQLAlchemy connectable", category=UserWarning)
+
 GATEWAY = os.environ["DKW_GATEWAY_URL"].rstrip("/")
 TOKEN_FILE = os.environ["DKW_TOKEN_FILE"]
 MAX_ROWS = int(os.environ.get("DKW_MAX_ROWS", "1000000"))

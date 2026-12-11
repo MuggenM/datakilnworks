@@ -425,6 +425,10 @@
    "extras": ""
   },
   {
+   "name": "shim_warnings",
+   "extras": ""
+  },
+  {
    "name": "email_smtp_tls",
    "extras": ""
   },
