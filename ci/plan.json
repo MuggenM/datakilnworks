@@ -543,6 +543,15 @@
   },
   {
    "name": "mobile_ui"
+  },
+  {
+   "name": "workflow_ui"
+  },
+  {
+   "name": "table_grants_ui"
+  },
+  {
+   "name": "groups_ui"
   }
  ]
 }
