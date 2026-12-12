@@ -103,5 +103,30 @@ for label, body in {"an unknown format": {"attachment_format": "exe"}, "a recipi
     r, m = send(ADMIN, **body)
     check(f"{label}: 422, nothing sent", r.status_code == 422 and m is None, (r.status_code, r.text[:200]))
 
+print("POST /api/email/send: a JSON body, like every other dialog (subject and body used to be URL parameters)")
+def send_plain(c, **body):
+    SENT.clear()
+    with mock.patch.object(email_reports, "_connect", lambda cfg: Recorder()):
+        r = c.post("/api/email/send", json={"recipients": ["me@example.com"], "subject": "Hello", "body": "<p>Hi</p>", **body})
+    return r, (SENT[0] if SENT else None)
+r, m = send_plain(PAULA, cc=["cc@example.com"], bcc=["bcc@example.com"])
+check("a power user sends it from the JSON body", r.status_code == 200 and r.json().get("success") and m is not None, (r.status_code, r.text[:300]))
+if m:
+    check("subject and body arrive", m["msg"]["Subject"] == "Hello" and "<p>Hi</p>" in html_of(m), (m["msg"]["Subject"], html_of(m)[:200]))
+    check("cc and bcc get it, bcc is no header", {"cc@example.com", "bcc@example.com"} <= set(m["to"]) and "bcc@example.com" not in m["msg"].as_string(), m["to"])
+r = PAULA.post("/api/email/send?subject=Hello&body=Hi", json=["me@example.com"])
+check("the old URL form is refused (422)", r.status_code == 422, (r.status_code, r.text[:200]))
+for label, body in {"a recipient with a line break": {"recipients": ["a@example.com\r\nBcc: x@evil.test"]},
+                    "a bcc that is no address": {"bcc": ["nope"]}, "no recipient": {"recipients": []},
+                    "a subject with a line break": {"subject": "Hi\r\nBcc: x@evil.test"}, "an empty subject": {"subject": ""},
+                    "51 recipients": {"recipients": [f"r{i}@example.com" for i in range(51)]},
+                    "a body over 200,000 characters": {"body": "x" * 200001}}.items():
+    r, m = send_plain(PAULA, **body)
+    check(f"/api/email/send, {label}: 422, nothing sent", r.status_code == 422 and m is None, (r.status_code, r.text[:200]))
+auth.create_user("ulla", "userpass1234", "Ulla", role="user")
+with auth.get_db_connection() as c: c.execute("UPDATE users SET must_change_password = 0")
+r, m = send_plain(client("ulla"))
+check("a plain user may not send (403)", r.status_code == 403 and m is None, r.status_code)
+
 print("\n" + ("ALL TESTS PASSED" if not FAIL else f"FAILED ({len(FAIL)}): {FAIL}"), flush=True)
 os._exit(1 if FAIL else 0)

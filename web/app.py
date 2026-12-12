@@ -22,7 +22,7 @@ from fastapi import FastAPI, Request, Response, Depends, HTTPException, UploadFi
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from web.auth import (
     get_current_user, resolve_principal, require_role, create_access_token, verify_password, hash_password,
@@ -5933,27 +5933,39 @@ async def test_email_connection(current_user: dict = Depends(require_role("admin
     result = test_email_connection()
     return result
 
-@app.post("/api/email/send")
-async def send_email_report(
-    recipients: List[str],
-    subject: str,
-    body: str,
-    cc: Optional[List[str]] = None,
-    bcc: Optional[List[str]] = None,
-    current_user: dict = Depends(require_role(["admin", "power_user"]))
-):
-    """Send an email."""
-    from web.email_reports import send_email
-    result = send_email(
-        recipients=recipients,
-        subject=subject,
-        body_html=body,
-        cc=cc,
-        bcc=bcc
-    )
-    return result
+from web.dashboard_email import DashboardEmailRequest, MAX_RECIPIENTS as _MAIL_MAX_RECIPIENTS, _ADDRESS as _MAIL_ADDRESS
 
-from web.dashboard_email import DashboardEmailRequest
+
+class EmailSendRequest(BaseModel):
+    """POST /api/email/send: a JSON body (subject and body used to be URL parameters, the recipients a bare JSON array)."""
+    recipients: List[str] = Field(..., min_length=1, max_length=_MAIL_MAX_RECIPIENTS)
+    subject: str = Field(..., min_length=1, max_length=998)
+    body: str = Field(..., max_length=200_000)
+    cc: Optional[List[str]] = Field(None, max_length=_MAIL_MAX_RECIPIENTS)
+    bcc: Optional[List[str]] = Field(None, max_length=_MAIL_MAX_RECIPIENTS)
+
+    @field_validator("recipients", "cc", "bcc")
+    @classmethod
+    def _addresses(cls, v):
+        for a in v or []:
+            if not isinstance(a, str) or len(a) > 254 or not _MAIL_ADDRESS.match(a):
+                raise ValueError(f"not an e-mail address: {str(a)[:80]!r}")
+        return v
+
+    @field_validator("subject")
+    @classmethod
+    def _one_line(cls, v):
+        if any(ch in v for ch in "\r\n\0"):
+            raise ValueError("the subject must be one line")
+        return v
+
+
+@app.post("/api/email/send")
+async def send_email_report(payload: EmailSendRequest, current_user: dict = Depends(require_role(["admin", "power_user"]))):
+    """Send an email (admin / power user). The SMTP call runs in a worker thread."""
+    from web.email_reports import send_email
+    return await asyncio.to_thread(send_email, recipients=payload.recipients, subject=payload.subject, body_html=payload.body,
+                                   cc=payload.cc, bcc=payload.bcc)
 
 
 @app.post("/api/dashboards/{dashboard_id}/email")
