@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
-"""Workflow orchestration UI (Playwright, /usr/bin/python3) against a THROWAWAY studio (admin / adminpassword123):  GIT_UI_URL=http://localhost:8117 python scratch/verify_workflow_ui.py"""
+"""Workflow orchestration UI (Playwright, /usr/bin/python3). Starts its own throwaway studio `wfui` on 8140 (locally with
+DOCKER_NETWORK=datakilnworks_default); GIT_UI_URL=<url> uses one you started instead (admin / adminpassword123).  python scratch/verify_workflow_ui.py"""
 import os, sys, time
 from playwright.sync_api import sync_playwright
-BASE = os.getenv("GIT_UI_URL", "http://localhost:8117").rstrip("/")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _ui_studio
+import _ui_slow  # noqa: F401  (UI_SLOW scales the fixed sleeps on a CI runner)
+SETUP = ""
+BASE, STUDIO = _ui_studio.self_started("wfui", 8140, SETUP)   # GIT_UI_URL = a studio you prepared yourself (see above)
 FAIL = []
 def check(n, c, d=""):
     print(f"  [{'PASS' if c else 'FAIL'}] {n}" + (f" -> {str(d)[:300]}" if d and not c else ""))

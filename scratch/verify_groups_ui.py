@@ -1,9 +1,20 @@
 #!/usr/bin/env python3
-"""Groups end to end (Playwright + API, /usr/bin/python3) against a THROWAWAY studio bootstrapped with admin/adminpassword123, plus users
-alice and bob (role user, password userpass1234) and an LDAP-sourced user carol:  GIT_UI_URL=http://localhost:8117 python scratch/verify_groups_ui.py"""
+"""Groups end to end (Playwright + API, /usr/bin/python3). Starts its own throwaway studio `grui` on 8142 (locally with
+DOCKER_NETWORK=datakilnworks_default): admin/adminpassword123, users alice and bob (role user, password userpass1234) and an LDAP-sourced
+user carol; GIT_UI_URL=<url> uses a studio prepared that way by hand instead.  python scratch/verify_groups_ui.py"""
 import os, sys, time
 from playwright.sync_api import sync_playwright
-BASE = os.getenv("GIT_UI_URL", "http://localhost:8117").rstrip("/")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _ui_studio
+import _ui_slow  # noqa: F401  (UI_SLOW scales the fixed sleeps on a CI runner)
+SETUP = """
+from web import auth
+for u in ("alice", "bob"):
+    auth.create_user(u, "userpass1234", u.title(), role="user")
+auth.upsert_external_user("carol", "Carol", "user", "ldap")
+c = auth.get_db_connection(); c.execute("UPDATE users SET must_change_password = 0"); c.commit()
+"""
+BASE, STUDIO = _ui_studio.self_started("grui", 8142, SETUP)   # GIT_UI_URL = a studio you prepared yourself (see above)
 FAIL = []
 def check(n, c, d=""):
     print(f"  [{'PASS' if c else 'FAIL'}] {n}" + (f" -> {str(d)[:300]}" if d and not c else ""))
@@ -74,8 +85,8 @@ with sync_playwright() as p:
     # ---- pipeline run/manage through the group
     src = "/tmp/gsrc"; pipe = actx.request.post(f"{BASE}/api/autoloader/pipelines", data={"name": "grp pipe", "source_volume_path": "/Volumes/warehouse/raw/grp", "target_table": "grp_t"})
     check("pipeline created by the admin", pipe.ok, pipe.text()[:200]); pid = pipe.json()["id"]
-    pl = lambda ctx: next(x for x in ctx.request.get(f"{BASE}/api/autoloader/pipelines").json()["pipelines"] if x["id"] == pid)
-    check("before: alice has no access to it", pl(alice)["my_access"] is None)
+    pl = lambda ctx: next((x for x in ctx.request.get(f"{BASE}/api/autoloader/pipelines").json()["pipelines"] if x["id"] == pid), None)
+    check("before: alice does not see it (no access)", pl(alice) is None)
     check("before: alice cannot run it", alice.request.post(f"{BASE}/api/autoloader/pipelines/{pid}/run-now").status == 403)
     r = actx.request.post(f"{BASE}/api/grants/pipeline/{pid}", data={"principal": f"group:{gid}", "permission": "RUN"}); check("share RUN with the group", r.ok, r.text())
     check("after: alice may run it", pl(alice)["my_access"] == "run" and alice.request.post(f"{BASE}/api/autoloader/pipelines/{pid}/run-now").status != 403)

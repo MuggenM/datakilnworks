@@ -1,10 +1,27 @@
 #!/usr/bin/env python3
-"""Table-level grants end to end (Playwright + API, /usr/bin/python3) against a THROWAWAY studio with users alice and bob (role user,
-password userpass1234), catalog 'sales' holding Delta tables dbo.orders (3 rows) and dbo.customers, and group 'Analysts' (bob):
-    GIT_UI_URL=http://localhost:8117 python scratch/verify_table_grants_ui.py"""
+"""Table-level grants end to end (Playwright + API, /usr/bin/python3). Starts its own throwaway studio `tgui` on 8141 (locally with
+DOCKER_NETWORK=datakilnworks_default) with users alice and bob (role user, password userpass1234) and catalog 'sales' holding Delta tables
+dbo.orders (3 rows) and dbo.customers; GIT_UI_URL=<url> uses a studio prepared that way by hand instead.
+    python scratch/verify_table_grants_ui.py"""
 import os, sys, time
 from playwright.sync_api import sync_playwright
-BASE = os.getenv("GIT_UI_URL", "http://localhost:8117").rstrip("/")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _ui_studio
+import _ui_slow  # noqa: F401  (UI_SLOW scales the fixed sleeps on a CI runner)
+SETUP = """
+import os
+import pyarrow as pa
+from deltalake import write_deltalake
+from web import auth
+for u in ("alice", "bob"):
+    auth.create_user(u, "userpass1234", u.title(), role="user")
+c = auth.get_db_connection(); c.execute("UPDATE users SET must_change_password = 0"); c.commit()
+root = "/workspace/warehouse/catalogs/sales/dbo"          # the tables before the catalog, so the attached catalog sees them
+write_deltalake(f"{root}/orders", pa.table({"id": [1, 2, 3], "amount": [10.0, 20.0, 30.0]}))
+write_deltalake(f"{root}/customers", pa.table({"id": [1], "name": ["Acme"]}))
+api("POST", "/api/catalogs", {"name": "Sales", "id": "sales"})
+"""
+BASE, STUDIO = _ui_studio.self_started("tgui", 8141, SETUP)   # GIT_UI_URL = a studio you prepared yourself (see above)
 FAIL = []
 def check(n, c, d=""):
     print(f"  [{'PASS' if c else 'FAIL'}] {n}" + (f" -> {str(d)[:300]}" if d and not c else ""))

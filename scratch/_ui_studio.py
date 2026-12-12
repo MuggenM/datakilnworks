@@ -22,12 +22,16 @@ def sh(*a, **kw):
 
 
 class Studio:
-    def __init__(self, name, env=None):
-        self.name, self.env = name, dict(env or {})
+    """`port` and `network` default to the services stack's (8117, dkwci_default); a self-contained script passes its own port and
+    network=os.getenv("DOCKER_NETWORK") (None = Docker's default bridge, which has internet on a CI runner)."""
+    def __init__(self, name, env=None, port=8117, network=NET):
+        self.name, self.env, self.port, self.network = name, dict(env or {}), port, network
+        self.base = f"http://localhost:{port}"
 
     def start(self, timeout=120):
         sh("docker", "rm", "-f", self.name)
-        args = ["docker", "run", "-d", "--name", self.name, "--network", NET, "--dns-search", ".", "-p", "127.0.0.1:8117:8891",
+        args = ["docker", "run", "-d", "--name", self.name, *(["--network", self.network] if self.network else []), "--dns-search", ".",
+                "-p", f"127.0.0.1:{self.port}:8891",
                 "-v", f"{ROOT}/web:/workspace/web", "-v", f"{ROOT}/docs:/workspace/docs", "-w", "/workspace",
                 "-e", "WAREHOUSE_DIR=/workspace/warehouse", "-e", "INIT_ADMIN_USERNAME=admin", "-e", f"INIT_ADMIN_PASSWORD_HASH={HASH}"]
         for k, v in self.env.items():
@@ -37,7 +41,7 @@ class Studio:
             raise RuntimeError(f"could not start the studio: {r.stderr[-500:]}")
         deadline = time.time() + timeout
         while time.time() < deadline:
-            if sh("curl", "-sf", "-o", "/dev/null", f"{BASE}/healthz").returncode == 0:
+            if sh("curl", "-sf", "-o", "/dev/null", f"{self.base}/healthz").returncode == 0:
                 self.py("import sqlite3; c = sqlite3.connect('/workspace/warehouse/.metadata/auth.db'); "
                         "c.execute('UPDATE users SET must_change_password = 0'); c.commit()")
                 return True
@@ -63,3 +67,38 @@ class Studio:
 
     def stop(self):
         sh("docker", "rm", "-f", self.name)
+
+
+# Runs inside the studio container before a setup script: `api(method, path, body)` calls the running studio as the bootstrap admin
+# (catalogs must be created through it, the running process attaches them), the web modules import as usual.
+_PRELUDE = '''
+import json, sys, urllib.request
+sys.path.insert(0, "/workspace")
+_jar = {}
+def api(method, path, body=None):
+    req = urllib.request.Request("http://127.0.0.1:8891" + path, method=method, data=None if body is None else json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json", **({"Cookie": _jar["c"]} if _jar else {})})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        if "c" not in _jar and r.headers.get("Set-Cookie"):
+            _jar["c"] = r.headers["Set-Cookie"].split(";")[0]
+        return json.loads(r.read() or b"null")
+api("POST", "/api/auth/login", {"username": "admin", "password": "adminpassword123"})
+'''
+
+
+def self_started(name, port, setup=""):
+    """A self-contained browser script's studio: GIT_UI_URL = one you started and prepared yourself (returns (url, None)); otherwise a
+    throwaway one on `port` (network DOCKER_NETWORK, else Docker's default bridge), `setup` (Python, after _PRELUDE) run inside it, and
+    removed when the script exits (its log printed when the script failed: pass `failed`, a callable). Exits 1 when it does not start."""
+    import atexit
+    if os.getenv("GIT_UI_URL"):
+        return os.environ["GIT_UI_URL"].rstrip("/"), None
+    st = Studio(name, port=port, network=os.getenv("DOCKER_NETWORK") or None)
+    if not st.start():
+        print("the throwaway studio did not start:\n" + st.logs()); st.stop(); sys.exit(1)
+    atexit.register(st.stop)
+    if setup:
+        r = st.py(_PRELUDE + setup)
+        if r.returncode != 0:
+            print("preparing the throwaway studio failed:\n" + (r.stdout + r.stderr)[-2500:] + "\n" + st.logs()); sys.exit(1)
+    return st.base, st
