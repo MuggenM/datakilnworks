@@ -3,7 +3,9 @@
 # and serves only supplier (external) accounts. A code bug in it must not become the studio's (security check 2026-12-06, design
 # docs/superpowers/specs/2026-12-07-portal-own-session-store-design.md): the warehouse volume read-only (.metadata too), from the keys
 # volume only the `accounts` folder (auth.db) read-only and its own `portal-state` folder (its session key, supplier sessions and
-# passkeys, outbox) writable, never the studio's keys; no capabilities, no privilege escalation, a read-only root. With ReadWriteOnce
+# passkeys, outbox) writable, never the studio's keys nor the compute-shared ones (they live in the keys volume's `compute` folder; the
+# portal gets only the governance_salt copy the studio puts in portal-state/shared, and waits for it); no capabilities, no privilege
+# escalation, the runtime's default seccomp profile (Kubernetes' own default is Unconfined), a read-only root. With ReadWriteOnce
 # volumes it runs on the studio's node. It gets no service account token and nothing to talk to inside the cluster.
 apiVersion: apps/v1
 kind: Deployment
@@ -26,6 +28,8 @@ spec:
         app.kubernetes.io/component: portal
     spec:
       automountServiceAccountToken: false
+      securityContext:
+        seccompProfile: {type: RuntimeDefault}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets: {{- toYaml . | nindent 8 }}
       {{- end }}
@@ -37,6 +41,18 @@ spec:
               labelSelector:
                 matchLabels: {{- include "dkw.studioSelector" . | nindent 18 }}
       {{- end }}
+      initContainers:
+        - name: wait-for-studio     # the studio shares governance_salt (hash masks) into the portal's store at its start: never make another one
+          image: {{ include "dkw.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["python", "-I", "-c", "import os, sys, time\np = '/workspace/portal-state/shared/governance_salt'\nfor i in range(600):\n    if os.path.isfile(p):\n        sys.exit(0)\n    if i % 30 == 0:\n        print('waiting for the studio to share governance_salt', flush=True)\n    time.sleep(1)\nsys.exit('the studio has not shared governance_salt yet')"]
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          resources: {{- toYaml .Values.portal.resources | nindent 12 }}
+          volumeMounts:
+            - {name: secrets, mountPath: /workspace/portal-state, subPath: portal-state, readOnly: true}
       containers:
         - name: portal
           image: {{ include "dkw.image" . }}
@@ -52,12 +68,16 @@ spec:
             - {name: WAREHOUSE_DIR, value: /workspace/warehouse}
             - {name: DKW_ACCOUNTS_DIR, value: /workspace/accounts}
             - {name: DKW_PORTAL_STATE_DIR, value: /workspace/portal-state}
+            - {name: DKW_COMPUTE_SECRETS_DIR, value: /workspace/portal-state/shared}   # only governance_salt, copied there by the studio
             - {name: DKW_STUDIO_DATA_READONLY, value: "true"}
             - {name: GOVERNANCE_REQUIRE_AUTH, value: "true"}
             - {name: PORTAL, value: "on"}
             - {name: PORTAL_PUBLIC_URL, value: {{ required "portal.publicUrl is required when portal.enabled" .Values.portal.publicUrl | quote }}}
             - {name: WEBAUTHN_RP_ID, value: {{ required "portal.rpId is required when portal.enabled" .Values.portal.rpId | quote }}}
             - {name: WEBAUTHN_ORIGINS, value: {{ .Values.portal.publicUrl | quote }}}
+            {{- if and (hasPrefix "https://" .Values.portal.publicUrl) (not (hasKey .Values.portal.env "COOKIE_SECURE")) }}
+            - {name: COOKIE_SECURE, value: "true"}      # behind the ingress the pod sees http: an https public address means a Secure cookie
+            {{- end }}
             {{- range $k, $v := .Values.portal.env }}
             - {name: {{ $k }}, value: {{ $v | quote }}}
             {{- end }}

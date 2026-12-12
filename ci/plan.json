@@ -455,6 +455,11 @@
    "name": "portal_compose",
    "extras": "",
    "host": true
+  },
+  {
+   "name": "portal_helm",
+   "extras": "",
+   "host": true
   }
  ],
  "ui": [
