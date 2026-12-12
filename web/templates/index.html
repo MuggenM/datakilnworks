@@ -20979,9 +20979,11 @@
 
         // Autofill sign-in ("conditional UI"): while the sign-in dialog is open the browser may offer the account's passkeys in the username field's autofill list.
         // The request is pending until the user picks one; it is cancelled when the dialog closes or another sign-in path is used, and renewed before the
-        // server's challenge (5 minutes) runs out.
+        // server's challenge (5 minutes) runs out. A hidden tab starts and renews nothing: each new request can make a password manager
+        // (Bitwarden) raise the browser window, which pulled the tab to the front every 4 minutes. Coming back to the tab starts a fresh one.
         async startConditionalPasskey() {
           const g = window.__dkwPk = window.__dkwPk || {};
+          if (document.visibilityState === 'hidden') return;
           if (g.ctl || !this.passkeyLoginAvailable || !window.PublicKeyCredential || !PublicKeyCredential.isConditionalMediationAvailable) return;
           try { if (!(await PublicKeyCredential.isConditionalMediationAvailable())) return; } catch (e) { return; }
           if (g.ctl || !this.showLoginModal || this.loginForm.mfaToken || this.isAuthenticated) return;
@@ -20990,7 +20992,7 @@
           try {
             const o = await this.postJson('/api/auth/passkey/options');
             if (!o.ok || ctl.signal.aborted) return;
-            g.timer = setTimeout(() => { ctl.renew = true; ctl.abort(); }, 240000);
+            g.timer = setTimeout(() => { ctl.renew = true; ctl.abort(); }, window.__dkwPkRenewMs || 240000);
             const cred = await this.pkGet(o.data.options, { mediation: 'conditional', signal: ctl.signal });
             clearTimeout(g.timer);
             const r = await this.postJson('/api/auth/passkey/login', { challenge_id: o.data.challenge_id, credential: cred });
@@ -23468,6 +23470,7 @@
           this.$watch('currentView', () => { this.navOpen = false; });
           this.$watch('showLoginModal', (open) => { if (open) this.$nextTick(() => this.startConditionalPasskey()); else this.stopConditionalPasskey(); });
           this.$watch('passkeyLoginAvailable', () => { if (this.showLoginModal) this.$nextTick(() => this.startConditionalPasskey()); });
+          document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && this.showLoginModal && !this.isAuthenticated) this.startConditionalPasskey(); });
           const enrollToken = new URLSearchParams(window.location.search).get('enroll');
           if (enrollToken) {
             history.replaceState({}, '', window.location.pathname);          // the token must not stay in the address bar, history or a Referer
