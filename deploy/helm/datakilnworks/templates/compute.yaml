@@ -23,7 +23,7 @@ spec:
       {{- with $.Values.imagePullSecrets }}
       imagePullSecrets: {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- if eq $.Values.persistence.warehouse.accessMode "ReadWriteOnce" }}
+      {{- if or (eq $.Values.persistence.warehouse.accessMode "ReadWriteOnce") (eq $.Values.persistence.keys.accessMode "ReadWriteOnce") }}
       affinity:                    # a ReadWriteOnce volume can be shared by pods on the same node: stay next to the studio
         podAffinity:
           requiredDuringSchedulingIgnoredDuringExecution:
@@ -43,6 +43,7 @@ spec:
             - {name: WORKER_NODE_NAME, value: {{ .nodeName | default .name | quote }}}
             - {name: ASSIGNED_WAREHOUSE_ID, value: {{ .warehouseId | quote }}}
             - {name: WAREHOUSE_DIR, value: /workspace/warehouse}
+            - {name: DKW_COMPUTE_SECRETS_DIR, value: /workspace/compute-secrets}   # governance_salt + mounts.key, from the keys volume's compute folder only
             - {name: MAX_MEMORY, value: {{ .maxMemory | quote }}}
             - {name: MODEL_RUNNER, value: "off"}          # no model runner in this chart
             - {name: THREADS, value: {{ .threads | quote }}}
@@ -55,9 +56,12 @@ spec:
           resources: {{- toYaml .resources | nindent 12 }}
           volumeMounts:
             - {name: warehouse, mountPath: /workspace/warehouse}
+            - {name: secrets, mountPath: /workspace/compute-secrets, subPath: compute}
       volumes:
         - name: warehouse
           persistentVolumeClaim: {claimName: {{ include "dkw.claim" (dict "root" $ "key" "warehouse") }}}
+        - name: secrets
+          persistentVolumeClaim: {claimName: {{ include "dkw.claim" (dict "root" $ "key" "keys") }}}
 ---
 apiVersion: v1
 kind: Service
