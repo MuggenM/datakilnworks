@@ -177,7 +177,19 @@ try:
         check("using the password form cancels the autofill request, and a wrong password renews it", ev("() => window.__condCalls[window.__condCalls.length - 2].aborted") is True and calls() >= n + 1 and ev("() => !window.__condCalls[window.__condCalls.length - 1].aborted"))
         page.locator("[data-testid=passkey-login]").click(); page.wait_for_function("() => Alpine.$data(document.body).isAuthenticated", timeout=10000)
         check("the explicit passkey button still works (it cancels the pending autofill request first)", who() == "alice" and ev("() => window.__condCalls.filter(c => !c.aborted).length") <= 1)
-        logout()
+        # Each new request can make a password manager (Bitwarden) raise the browser window, so a hidden tab never starts one (hand test: the tab
+        # took focus every 4 minutes). The renewal interval is shortened for the test.
+        ev("() => { window.__dkwPkRenewMs = 1500; }")
+        logout(); page.wait_for_timeout(500)
+        n = calls(); page.wait_for_timeout(2500)
+        check("a visible sign-in dialog renews its autofill request before the challenge runs out", calls() > n and ev("() => !window.__condCalls[window.__condCalls.length - 1].aborted"), (n, calls()))
+        set_hidden = lambda hidden: page.evaluate("""(h) => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => h ? 'hidden' : 'visible' });
+            Object.defineProperty(document, 'hidden', { configurable: true, get: () => h }); document.dispatchEvent(new Event('visibilitychange')); }""", hidden)
+        set_hidden(True); page.wait_for_timeout(2000); n = calls(); page.wait_for_timeout(4000)
+        check("in a hidden tab no new autofill request is started (the pending one runs out unrenewed)", calls() == n, (n, calls()))
+        set_hidden(False); page.wait_for_timeout(1500)
+        check("coming back to the tab starts a fresh autofill request", calls() > n and ev("() => !window.__condCalls[window.__condCalls.length - 1].aborted"), (n, calls()))
+        ev("() => { window.__dkwPkRenewMs = 240000; }")
 
         print("second factor")
         page.reload(wait_until="networkidle"); time.sleep(1)
