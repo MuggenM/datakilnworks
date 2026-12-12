@@ -185,10 +185,16 @@ try:
         check("a visible sign-in dialog renews its autofill request before the challenge runs out", calls() > n and ev("() => !window.__condCalls[window.__condCalls.length - 1].aborted"), (n, calls()))
         set_hidden = lambda hidden: page.evaluate("""(h) => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => h ? 'hidden' : 'visible' });
             Object.defineProperty(document, 'hidden', { configurable: true, get: () => h }); document.dispatchEvent(new Event('visibilitychange')); }""", hidden)
+        # a window behind other windows stays 'visible' for Chrome (hand test N22: the reloaded page still renewed every 4 minutes): only focus tells
+        set_unfocused = lambda off: page.evaluate("""(off) => { document.hasFocus = () => !off; window.dispatchEvent(new Event(off ? 'blur' : 'focus')); }""", off)
         set_hidden(True); page.wait_for_timeout(2000); n = calls(); page.wait_for_timeout(4000)
         check("in a hidden tab no new autofill request is started (the pending one runs out unrenewed)", calls() == n, (n, calls()))
         set_hidden(False); page.wait_for_timeout(1500)
         check("coming back to the tab starts a fresh autofill request", calls() > n and ev("() => !window.__condCalls[window.__condCalls.length - 1].aborted"), (n, calls()))
+        set_unfocused(True); page.wait_for_timeout(2000); n = calls(); page.wait_for_timeout(4000)
+        check("in a visible window without focus (behind other windows) no new autofill request is started", calls() == n, (n, calls()))
+        set_unfocused(False); page.wait_for_timeout(1500)
+        check("focusing the window again starts a fresh autofill request", calls() > n and ev("() => !window.__condCalls[window.__condCalls.length - 1].aborted"), (n, calls()))
         ev("() => { window.__dkwPkRenewMs = 240000; }")
 
         print("second factor")
