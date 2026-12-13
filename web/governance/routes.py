@@ -538,6 +538,7 @@ async def preview_as(body: PreviewAsIn, user: Dict[str, Any] = Depends(principal
     try:
         result = enforce.rewrite_for_principal(body.sql, policies.Principal.from_user(subject), cur,
                                                default_catalog=body.catalog or "warehouse", default_schema="main")
+        result.discard_outputs()                  # nothing runs here
     finally:
         cur.close()
     return {"as_user": subject["username"], "role": subject.get("role"), "blocked": result.blocked, "changed": result.changed,

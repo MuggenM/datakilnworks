@@ -32,6 +32,7 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.optimizer.scope import Scope, traverse_scope
 
+from web import scan_pins
 from web.governance import catalog_meta, policies, row_filters, store, tags
 from web.governance.policies import MaskSpec, Principal
 from web.governance.row_filters import RowFilterSpec
@@ -93,6 +94,18 @@ class RewriteResult:
     exempt_reads: List[MaskedColumn] = field(default_factory=list)  # columns the principal is exempt from (audited)
     row_filtered: List[RowFilterApplied] = field(default_factory=list)
     row_filter_exempt_reads: List[RowFilterApplied] = field(default_factory=list)  # unfiltered reads (audited)
+    outputs: List[Any] = field(default_factory=list)   # COPY ... TO targets (scan_pins.Output): finish_outputs() after a success
+
+    def finish_outputs(self) -> None:
+        """Moves what COPY ... TO wrote to its place. Call once, after the statement succeeded."""
+        todo, self.outputs = self.outputs, []
+        for out in todo:
+            out.finish()
+
+    def discard_outputs(self) -> None:
+        todo, self.outputs = self.outputs, []
+        for out in todo:
+            out.discard()
 
     @property
     def masked_tables(self) -> List[str]:
@@ -326,6 +339,9 @@ class _Ctx:
         self.row_filter_exempt_reads: List[RowFilterApplied] = []
         self.tables: Set[str] = set()
         self.changed = False
+        self.pins: Dict[str, str] = {}          # path as written -> the pinned path that is read or written instead (web/scan_pins.py)
+        self.out_pins: Dict[str, str] = {}      # the same for COPY ... TO targets (one path can be read AND written)
+        self.outputs: List[Any] = []
         self.uses_file_scan = False
         self.use_texts: Dict[int, str] = {}     # USE statements are re-emitted verbatim (sqlglot mangles `USE catalog.schema`)
 
@@ -534,6 +550,8 @@ def _rewrite_table_ref(tbl: exp.Table, ctx: _Ctx, depth: int, stack: Tuple[Tuple
 
     # -- views: mask/filter through their definition -----------------------------------------------------------------
     body_sql = ctx.view_sql(*ident)
+    if not ctx.trusted:
+        _guard_named_table(body_sql, ctx)
     if body_sql is not None and (ctx.subject or ctx.row_subject):
         if ident in stack or depth >= MAX_VIEW_DEPTH:
             raise _Block(f"View '{_label(ident)}' is too deeply nested or recursive to verify.")
@@ -686,6 +704,76 @@ def _local_prefix(path: str) -> str:
     return prefix if os.path.isabs(prefix) else os.path.join(os.getcwd(), prefix)
 
 
+def _pins_apply(ctx: "_Ctx") -> bool:
+    return (ctx.sandbox or ctx.fence or ctx.subject or ctx.row_subject) and not ctx.trusted
+
+
+def _pin_path(path: str, ctx: "_Ctx", delta: bool = False) -> str:
+    """The pinned path to read instead of a local one that passed the checks above."""
+    if _is_remote(path):
+        return path
+    if path not in ctx.pins:
+        try:
+            ctx.pins[path] = scan_pins.pin(path, ["/tmp/uploads"] + _extra_allowed_paths(), delta=delta)
+        except scan_pins.PinError as exc:
+            raise _Block(str(exc))
+    return ctx.pins[path]
+
+
+def _set_literal(node: exp.Expression, pins: Dict[str, str]) -> None:
+    node.set("this", pins.get(node.this, node.this))
+
+
+def _pin_scan(tbl: exp.Table, fn_name: str, paths: List[str], ctx: "_Ctx") -> None:
+    """Replaces the local paths of a file scan by their pins: what DuckDB opens is what was checked."""
+    local = [p for p in paths if not _is_remote(p)]
+    if not local or not _pins_apply(ctx):
+        return
+    if fn_name == "iceberg_scan":
+        if ctx.fence:
+            return                                            # its metadata names absolute paths: admins only, read in place
+        raise _Block("Iceberg tables in local folders cannot be read: their metadata names files anywhere on the server.")
+    for p in local:
+        _pin_path(p, ctx, delta=fn_name == "delta_scan")
+    if isinstance(tbl.this, exp.Identifier):
+        tbl.set("this", exp.to_identifier(ctx.pins[paths[0]], quoted=True))
+        return
+    fn = tbl.this
+    arg = _first_arg(fn)
+    for lit in arg.expressions if isinstance(arg, exp.Array) else [arg]:
+        _set_literal(lit, ctx.pins)
+
+
+def _show_own_filenames(tbl: exp.Table, fn_name: str, ctx: "_Ctx") -> None:
+    """filename = true shows each file's path: the user's own, not the pin's. (Only for scans nothing is masked in.)"""
+    fn = tbl.this
+    if isinstance(fn, exp.Identifier) or not ctx.pins or not _pins_apply(ctx):
+        return
+    if re.search(r"\bfilename\s*(=|:=|=>)\s*(true|1)\b", fn.sql(dialect="duckdb"), re.IGNORECASE):
+        alias = tbl.args.get("alias")
+        inner = tbl.copy()
+        inner.set("alias", None)
+        col = "regexp_replace(filename, '/[.]metadata/scan_pins/[0-9a-f]{32}/', '/')"
+        sub = sqlglot.parse_one(f"SELECT * REPLACE ({col} AS filename) FROM x", dialect="duckdb")
+        sub.find(exp.Table).replace(inner)
+        ctx.changed = True
+        tbl.replace(exp.Subquery(this=sub, alias=alias.copy() if alias else exp.TableAlias(this=exp.to_identifier(fn_name))))
+
+
+def _guard_named_table(body_sql: Optional[str], ctx: "_Ctx") -> None:
+    """A table read by name is the engine's view over its folder: refuse a folder with links or a log that names files elsewhere."""
+    m = re.search(r"\bdelta_scan\(\s*'((?:[^']|'')+)'", body_sql or "", re.IGNORECASE)
+    if not m or _is_remote(m.group(1)):
+        return
+    try:
+        scan_pins.check_table(os.path.realpath(_warehouse_dir()) + m.group(1)[len(os.getenv("WAREHOUSE_DIR", "/workspace/warehouse").rstrip("/")):]
+                              if m.group(1).startswith(os.getenv("WAREHOUSE_DIR", "/workspace/warehouse").rstrip("/") + "/") else m.group(1))
+    except scan_pins.PinError as exc:
+        raise _Block(str(exc))
+    except OSError as exc:
+        raise _Block(f"The table's files cannot be checked ({exc.strerror}).")
+
+
 def _rewrite_function_ref(tbl: exp.Table, ctx: _Ctx, depth: int, stack) -> Set[Tuple[str, str, str]]:
     """Table functions and file scans: sandbox the path, then map it back to a table so masks/row filters still apply."""
     literal_name = _looks_like_path(tbl)
@@ -727,7 +815,9 @@ def _rewrite_function_ref(tbl: exp.Table, ctx: _Ctx, depth: int, stack) -> Set[T
             idents.add(info.identity)
     for ident in idents:
         _check_scan_access(ident, ctx)
+    _pin_scan(tbl, fn_name, paths, ctx)
     if not idents:
+        _show_own_filenames(tbl, fn_name, ctx)
         return set()
     if len(idents) > 1 and governed and not ctx.trusted:
         raise _Block("A single scan cannot mix files of several tables while governance policies apply.")
@@ -739,12 +829,14 @@ def _rewrite_function_ref(tbl: exp.Table, ctx: _Ctx, depth: int, stack) -> Set[T
         # Path looks like a table dir but the table is not registered: treat as sensitive only if it carries tags.
         if governed and tags.table_has_any_tags(*ident):
             raise _Block(f"Cannot verify the columns of '{_label(ident)}' for governance.")
+        _show_own_filenames(tbl, fn_name, ctx)
         return set()
     specs = _masks_for(ident, ctx, ctx.principal)
     row_specs = _row_filters_for(ident, ctx, ctx.principal)
     _record_exempt_reads(ident, ctx, specs)
     _record_row_exempt_reads(ident, ctx, row_specs)
     if not specs and not row_specs:
+        _show_own_filenames(tbl, fn_name, ctx)
         return set()
     if fn_name not in COLUMN_SCAN_FUNCS:
         labels = ", ".join(s.column for s in specs) or "row filters"
@@ -880,6 +972,10 @@ def _fence_table_function(fn: exp.Expression, fn_name: str, ctx: "_Ctx") -> None
     for p in paths:
         if not _looks_like_connection_string(p):
             _fence_path(p, ctx)
+            if fn_name != "glob" and not _is_remote(p) and not fn_name.startswith("iceberg"):      # glob only lists names
+                _pin_path(p, ctx)
+    for lit in arg.expressions if isinstance(arg, exp.Array) else [arg]:
+        _set_literal(lit, ctx.pins)
 
 
 def _gate_admin_fence(stmt: exp.Expression, ctx: "_Ctx") -> None:
@@ -963,6 +1059,27 @@ def _gate_statement(stmt: exp.Expression, ctx: _Ctx) -> None:
             raise _Block("Changing engine settings is not available while governance policies apply to you.")
     if isinstance(stmt, exp.Copy) and _copy_writes(stmt):
         raise _Block("COPY ... TO is not available while governance policies apply to you; use the export feature instead.")
+
+
+def _pin_copy(stmt: exp.Copy, ctx: _Ctx) -> None:
+    """COPY's own files, after the gates: FROM reads pins, TO writes into a pin folder that finish_outputs() moves into place."""
+    if not _pins_apply(ctx):
+        return
+    for lit in stmt.args.get("files") or []:
+        if not (isinstance(lit, exp.Literal) and lit.is_string) or _is_remote(lit.this):
+            continue
+        if _copy_writes(stmt):
+            options = tuple(str(p.this.name if hasattr(p.this, "name") else p.this) for p in stmt.args.get("params") or [])
+            try:
+                out = scan_pins.plan_output(lit.this, ["/tmp/uploads"] + _extra_allowed_paths(), options)
+            except scan_pins.PinError as exc:
+                raise _Block(str(exc))
+            ctx.outputs.append(out)
+            ctx.out_pins[lit.this] = out.path
+            _set_literal(lit, ctx.out_pins)
+        else:
+            _pin_path(lit.this, ctx)
+            _set_literal(lit, ctx.pins)
 
 
 def _copy_writes(stmt: exp.Copy) -> bool:
@@ -1051,6 +1168,18 @@ def _rewrite_statement(stmt: exp.Expression, ctx: _Ctx) -> exp.Expression:
             raise _Block("Admins cannot run SQL from a string in SQL (query, query_table): write the query out.")
         raise _Block(bad)
     _gate_statement(stmt, ctx)
+    if isinstance(stmt, exp.Create) and (stmt.args.get("kind") or "").upper() in ("VIEW", "MACRO", "FUNCTION") and _pins_apply(ctx):
+        for t in stmt.find_all(exp.Table):
+            if t is not stmt.this and (_looks_like_path(t) and _resolve_identifier(t, ctx) is None if isinstance(t.this, exp.Identifier)
+                                       else _function_name(t) in FILE_SCAN_FUNCS):
+                raise _Block("A view or macro over files is not allowed: the files would be read unchecked later. Create a table from them instead.")
+    if isinstance(stmt, (exp.Insert, exp.Update, exp.Delete, exp.Merge)) and not ctx.trusted:
+        target = stmt.this if isinstance(stmt.this, exp.Table) else stmt.this.find(exp.Table) if stmt.this is not None else None
+        ident = _resolve_identifier(target, ctx) if target is not None and isinstance(target.this, exp.Identifier) else None
+        if ident:
+            _guard_named_table(ctx.view_sql(*ident), ctx)     # a rewrite would copy the files its log names into the table
+    if isinstance(stmt, exp.Copy):
+        _pin_copy(stmt, ctx)
 
     targets = _query_targets(stmt)
     if targets:
@@ -1088,6 +1217,19 @@ def _rewrite_statement(stmt: exp.Expression, ctx: _Ctx) -> exp.Expression:
 _PARSE_CACHE: "OrderedDict[str, List[exp.Expression]]" = OrderedDict()
 _PARSE_CACHE_MAX = 256
 _TEMPLATE_CACHE: "OrderedDict[str, exp.Expression]" = OrderedDict()
+
+
+def _splice_pins(sql: str, pins: Dict[str, str]) -> Optional[str]:
+    """The user's own text with each pinned path's literal replaced (the rest of the statement stays as written); None when a path
+    is not found as a plain literal."""
+    out, last, found = [], 0, set()
+    for t in sqlglot.tokenize(sql, dialect="duckdb"):
+        if t.text in pins and sql[t.start] in "'\"" and sql[t.end] == sql[t.start]:
+            q = sql[t.start]
+            out.append(sql[last:t.start] + q + pins[t.text].replace(q, q + q) + q)
+            last = t.end + 1
+            found.add(t.text)
+    return "".join(out) + sql[last:] if found == set(pins) else None
 
 
 def _cache_get(cache: "OrderedDict", key: str):
@@ -1168,14 +1310,18 @@ def rewrite_for_principal(sql: str, principal: Principal, con, *, default_catalo
     try:
         rewritten = [_rewrite_statement(s, ctx) for s in statements]
     except _Block as blocked:
+        for out in ctx.outputs:
+            out.discard()
         result.blocked = str(blocked)
         result.tables = sorted(ctx.tables)
         return result
     except Exception as exc:                                   # any bug in the rewriter must fail closed for subjects
         logger.exception("Governance rewrite failed")
+        for out in ctx.outputs:
+            out.discard()
         if subject or row_subject:
             result.blocked = f"The query could not be verified for governance ({type(exc).__name__}); it was not run."
-        elif (sandbox or fence) and not trusted and _UNVERIFIED_RISKY.search(sql):
+        elif (sandbox or fence) and not trusted and (ctx.uses_file_scan or ctx.pins or ctx.out_pins or _UNVERIFIED_RISKY.search(sql)):
             result.blocked = _UNVERIFIED_MESSAGE
         return result
 
@@ -1187,6 +1333,13 @@ def rewrite_for_principal(sql: str, principal: Principal, con, *, default_catalo
     if ctx.changed:
         result.changed = True
         result.sql = explain_prefix + "; ".join(ctx.use_texts.get(id(s)) or s.sql(dialect="duckdb") for s in rewritten)
+    elif ctx.pins or ctx.out_pins:
+        # (a path that is both read and written cannot be told apart in the text: the statement is written out from its tree)
+        spliced = _splice_pins(body, {**ctx.pins, **ctx.out_pins}) if not set(ctx.pins) & set(ctx.out_pins) else None
+        result.changed = True
+        result.sql = explain_prefix + (spliced if spliced is not None else
+                                       "; ".join(ctx.use_texts.get(id(s)) or s.sql(dialect="duckdb") for s in rewritten))
+    result.outputs = ctx.outputs
     return result
 
 
@@ -1267,6 +1420,7 @@ def govern(sql: str, principal: Principal, con, *, default_catalog: Optional[str
                                    trusted=trusted)
     record_outcome(result, principal, client=client)
     if enforcement_mode() == "audit":
+        result.discard_outputs()
         result.sql, result.blocked, result.changed = sql, None, False
     return result
 

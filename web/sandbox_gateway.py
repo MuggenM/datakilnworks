@@ -92,9 +92,11 @@ def _run(sql: str, user: dict, max_rows: int):
         except HTTPException:
             raise
         except Exception as exc:
+            from web import scan_pins
+            reason = scan_pins.public_text(str(exc))
             log_query(query_text=sql, duration_ms=(time.perf_counter() - started) * 1000, rows_produced=0, status="FAILED",
-                      error_message=str(exc), client="NOTEBOOK_SANDBOX", user=username)
-            raise HTTPException(status_code=400, detail=str(exc))
+                      error_message=reason, client="NOTEBOOK_SANDBOX", user=username)
+            raise HTTPException(status_code=400, detail=reason)
     finally:
         cur.close()
     log_query(query_text=sql, duration_ms=(time.perf_counter() - started) * 1000, rows_produced=table.num_rows,

@@ -53,6 +53,7 @@ with sync_playwright() as p:
     panel = page.locator("[data-testid=table-grants-panel]:visible"); panel.wait_for(timeout=10000)
     panel.locator("[data-testid=share-table]").click()
     dlg = page.locator("[data-testid=share-dialog]:visible"); dlg.wait_for(timeout=8000)
+    dlg.locator("[data-testid=share-perm] option").first.wait_for(state="attached", timeout=15000)      # they come from the server after the dialog opens
     check("the dialog offers Select and Modify for a table", set(dlg.locator("[data-testid=share-perm] option").all_inner_texts()) == {"SELECT", "MODIFY"})
     dlg.locator("[data-testid=share-search]").fill("alic"); time.sleep(1)
     dlg.locator("[data-testid=share-result]:has-text('alice')").click(); time.sleep(1)
