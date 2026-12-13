@@ -78,7 +78,7 @@ from web.warehouses import (
     scan_all_catalogs_and_tables
 )
 from web.ray_engine import ray_manager, RAY_INSTALLED
-from web import studio_version
+from web import scan_pins, studio_version
 
 logger = logging.getLogger("localspark.studio")
 logging.basicConfig(level=logging.INFO)
@@ -2842,6 +2842,7 @@ async def execute_distributed_delta_query(wh_id: str, payload: Dict[str, Any], c
     from web.governance.enforce import resolve_path
     if resolve_path(table_path, "warehouse").kind != "table":
         raise HTTPException(status_code=403, detail="Only warehouse tables can be scanned.")
+    _check_table_files(table_path)
 
     res = ray_manager.execute_distributed_delta_scan(
         warehouse_id=wh_id,
@@ -2882,6 +2883,8 @@ def _clone_table_dir(catalog: str, schema: str, table: str, *, must_exist: bool)
     path = os.path.join(schema_dir, table)
     if must_exist and not os.path.isdir(path):
         raise HTTPException(status_code=404, detail=f"Table {catalog}.{schema}.{table} not found")
+    if must_exist:
+        _check_table_files(path)
     return path
 
 
@@ -3132,6 +3135,14 @@ def _plain_local_path(root: str, path: str) -> bool:
     return bool(root) and os.path.exists(path) and os.path.realpath(path) == os.path.join(os.path.realpath(root), os.path.relpath(path, root))
 
 
+def _check_table_files(path: str) -> None:
+    """403 for a local table whose folder holds links or whose Delta log names files outside it (web/scan_pins.py)."""
+    try:
+        scan_pins.check_table(os.path.realpath(path))
+    except scan_pins.PinError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+
+
 def _find_local_table(user: Dict[str, Any], schema_name: str, table_name: str, catalog: Optional[str]) -> tuple[str, str]:
     """(path, catalog) of a table in the local catalogs. Without a catalog the default one is searched first, then the others this user
     may read the table in: access always belongs to the catalog the path is in. (It used to be checked for the default catalog only.)"""
@@ -3147,6 +3158,7 @@ def _find_local_table(user: Dict[str, Any], schema_name: str, table_name: str, c
         flat = [os.path.join(cat["path"], table_name)] if catalog or cat["id"] == "warehouse" else []
         for path in [os.path.join(cat["path"], schema_name, table_name)] + flat:
             if _plain_local_path(cat["path"], path):
+                _check_table_files(path)
                 return path, cat["id"]
     raise HTTPException(status_code=404, detail=f"Table {schema_name}.{table_name} not found in catalog '{catalog or 'warehouse'}'")
 
@@ -3541,7 +3553,7 @@ async def run_sql_as(payload: QueryRequest, current_user: Dict[str, Any], client
     # Column masking / statement gating. `query` stays the user's text (history, lineage); `run_sql` is what executes,
     # and it is what every dispatch path below (worker, Ray, local) receives.
     fallback_note = "Studio (local DuckDB)"        # executed_by label when no worker/Ray pool ran the query
-    gov = await asyncio.to_thread(gov_gateway.govern_sql, query, current_user, catalog=payload.catalog, client=client.lower())
+    gov = await asyncio.to_thread(gov_gateway.govern_sql, query, current_user, catalog=payload.catalog, client=client.lower(), copy_to=True)
     if gov.blocked:
         qid = log_query(query_text=query, duration_ms=0, rows_produced=0, status="FAILED", error_message=gov.blocked,
                         client=client, warehouse_id=wh["id"] if wh else "wh_starter", catalog=payload.catalog or "warehouse",
@@ -3735,6 +3747,10 @@ async def run_sql_as(payload: QueryRequest, current_user: Dict[str, Any], client
                     })
 
         res_kind, res_data = await asyncio.to_thread(_execute_sync)
+        if res_kind != "remote" or res_data.get("success"):
+            await asyncio.to_thread(gov.finish_outputs)        # COPY ... TO: from the pin folder to its place, no link followed
+        elif res_data.get("error"):
+            res_data["error"] = scan_pins.public_text(str(res_data["error"]))
         elapsed_ms = round((time.perf_counter() - start_time) * 1000, 2)
 
         if sql_kind.table_ddl(run_sql) and (res_kind in ("select", "mutation") or res_data.get("success")):
@@ -3877,6 +3893,8 @@ async def run_sql_as(payload: QueryRequest, current_user: Dict[str, Any], client
             }
     except Exception as e:
         elapsed_ms = round((time.perf_counter() - start_time) * 1000, 2)
+        if "scan_pins" in str(e):
+            e = RuntimeError(scan_pins.public_text(str(e)))
         if llm_budget is not None and llm_budget.timed_out and not active_entry.get("cancelled"):
             e = RuntimeError(f"ai_query took longer than {llm_budget.seconds} s")          # the timer's interrupt, not the user's
         is_interrupted = (
@@ -3933,6 +3951,7 @@ async def run_sql_as(payload: QueryRequest, current_user: Dict[str, Any], client
             }
     finally:
         ACTIVE_QUERIES.pop(execution_id, None)
+        gov.discard_outputs()
         if llm_token:
             ai_sql.drop_budget(llm_token)
             logger.info("ai_query: %s made %d LLM call(s) (%s)", current_user.get("username"), llm_budget.calls,
@@ -9084,6 +9103,8 @@ def _versioned_table(user: Dict[str, Any], schema_name: str, table_name: str, ca
         raise not_found
     if not path.startswith("s3://") and not _plain_local_path(root, path):
         raise not_found
+    if not path.startswith("s3://"):
+        _check_table_files(path)
     return path, cat_id
 
 

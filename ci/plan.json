@@ -137,6 +137,10 @@
    "extras": ""
   },
   {
+   "name": "scan_pins",
+   "extras": ""
+  },
+  {
    "name": "history_restore_access",
    "extras": ""
   },

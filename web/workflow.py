@@ -294,10 +294,19 @@ def execute_task(task: Dict[str, Any], conn, principal=None) -> Dict[str, Any]:
             from web.governance import gateway
             _check_sql(query, _task_account(principal))
             gateway.ensure_masks(conn)
-            governed = gateway.govern_sql(query, principal, client="job", con=getattr(conn, "con", conn).cursor())
+            governed = gateway.govern_sql(query, principal, client="job", con=getattr(conn, "con", conn).cursor(), copy_to=True)
             if governed.blocked:
                 raise ValueError(f"Blocked by governance: {governed.blocked}")
-            res = conn.sql(governed.sql)
+            try:
+                res = conn.sql(governed.sql)
+                governed.finish_outputs()
+            except Exception as exc:
+                from web import scan_pins
+                if "scan_pins" in str(exc):
+                    raise ValueError(scan_pins.public_text(str(exc))) from None
+                raise
+            finally:
+                governed.discard_outputs()
             if governed.exempt_reads:
                 try:
                     gateway.propagate_tags(query, principal, governed, con=getattr(conn, "con", conn).cursor())
@@ -1621,6 +1630,8 @@ async def cron_scheduler_loop():
                 except Exception as e:
                     logger.warning(f"Error evaluating the schedule of job {job['id']}: {e}")
             await asyncio.to_thread(check_table_triggers)
+            from web import scan_pins
+            await asyncio.to_thread(scan_pins.prune)
         except Exception as e:
             logger.error(f"Error in scheduler loop: {e}")
 

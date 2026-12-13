@@ -68,14 +68,19 @@ def principal_for_username(username: Optional[str]) -> Principal:
 
 
 def govern_sql(sql: str, user, *, catalog: Optional[str] = None, client: str = "sql", trusted: bool = False,
-               con=None) -> RewriteResult:
-    """Rewrites `sql` for `user` (a user dict or a Principal). `con` overrides the metadata cursor."""
+               con=None, copy_to: bool = False) -> RewriteResult:
+    """Rewrites `sql` for `user` (a user dict or a Principal). `con` overrides the metadata cursor. `copy_to`: the caller runs COPY ...
+    TO and then calls `result.finish_outputs()` (web/scan_pins.py); without it such a statement is refused."""
     principal = user if isinstance(user, Principal) else principal_for(user)
     own = con is None
     cur = con if con is not None else _cursor()
     try:
-        return enforce.govern(sql, principal, cur, default_catalog=catalog or "warehouse", default_schema="main",
-                              client=client, trusted=trusted)
+        result = enforce.govern(sql, principal, cur, default_catalog=catalog or "warehouse", default_schema="main",
+                                client=client, trusted=trusted)
+        if result.outputs and not copy_to:
+            result.discard_outputs()
+            result.blocked = "COPY ... TO is only available in the SQL editor, notebooks and job tasks."
+        return result
     finally:
         if own:
             try:
