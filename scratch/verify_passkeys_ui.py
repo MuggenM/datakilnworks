@@ -109,10 +109,10 @@ try:
           const f = window.fetch; window.fetch = function (u, o) { const s = String(u && u.url || u); if (s.indexOf('/api/auth/login') >= 0 || s.indexOf('/api/auth/logout') >= 0) T.push(at() + ' fetch ' + s);
             return f.apply(this, arguments); }; })();""")
         ctx.add_init_script("""(() => { const orig = navigator.credentials.get.bind(navigator.credentials); window.__condCalls = [];
-          navigator.credentials.get = function (opts) { if (opts && opts.mediation === 'conditional') { const rec = { aborted: false, signal: !!opts.signal };
+          navigator.credentials.get = function (opts) { if (opts && opts.mediation === 'conditional') { const rec = { aborted: false, signal: !!opts.signal, t: Math.round(performance.now()), hidden: document.visibilityState, focus: document.hasFocus() };
             window.__condCalls.push(rec);
             return new Promise((resolve, reject) => { rec.resolve = () => orig({ publicKey: opts.publicKey }).then(resolve, reject);
-              if (opts.signal) opts.signal.addEventListener('abort', () => { rec.aborted = true; reject(new DOMException('aborted', 'AbortError')); }); }); }
+              if (opts.signal) opts.signal.addEventListener('abort', () => { rec.aborted = true; rec.at = Math.round(performance.now()); reject(new DOMException('aborted', 'AbortError')); }); }); }
             return orig(opts); };
           try { PublicKeyCredential.isConditionalMediationAvailable = async () => true; } catch (e) {} })();""")
         ctx.add_init_script("""(() => { const f = window.fetch; window.fetch = function (u, o) { const s = String(u && u.url || u); const h = window.__dkwHoldTree;
@@ -140,6 +140,8 @@ try:
             wait_or_explain(page, None, "signing out", timeout=20000, function="() => window.__dkwLogoutDone === true && !Alpine.$data(document.body).isAuthenticated"); page.wait_for_timeout(300)
 
         print("registration")
+        try: page.locator("[data-testid=passkey-login]").wait_for(state="visible", timeout=10000)   # shown once /api/auth/passkey/status has answered
+        except Exception: pass
         check("the sign-in page offers a passkey button", page.locator("[data-testid=passkey-login]").is_visible())
         ui_login("alice", "alicepassword1"); page.wait_for_function("() => Alpine.$data(document.body).isAuthenticated"); page.wait_for_timeout(600)
         ev("() => { Alpine.$data(document.body).openMfa(); }"); page.wait_for_selector("[data-testid=passkeys-section]", state="visible"); page.wait_for_timeout(500)
@@ -166,8 +168,10 @@ try:
         cdp.send("WebAuthn.setUserVerified", {"authenticatorId": auth, "isUserVerified": True})
 
         print("autofill (conditional) sign-in")
-        page.reload(wait_until="networkidle"); time.sleep(1.5)
+        page.reload(wait_until="networkidle"); page.bring_to_front(); time.sleep(1.5)   # the page asks only while its window has focus
         calls = lambda: ev("() => window.__condCalls.length")
+        try: page.wait_for_function("() => window.__condCalls.length >= 1", timeout=5000)
+        except Exception: pass
         check("the open sign-in dialog starts a conditional passkey request, and the username field asks the browser to offer passkeys", calls() == 1 and "webauthn" in page.get_attribute("[data-testid=login-username]", "autocomplete"), (calls(), page.get_attribute("[data-testid=login-username]", "autocomplete")))
         ev("() => window.__condCalls[window.__condCalls.length - 1].resolve()"); page.wait_for_function("() => Alpine.$data(document.body).isAuthenticated", timeout=10000)
         check("picking the passkey from the autofill list signs in without typing anything", who() == "alice")
@@ -182,22 +186,43 @@ try:
         ev("() => { window.__dkwPkRenewMs = 1500; }")
         logout(); page.wait_for_timeout(500)
         n = calls(); page.wait_for_timeout(2500)
-        check("a visible sign-in dialog renews its autofill request before the challenge runs out", calls() > n and ev("() => !window.__condCalls[window.__condCalls.length - 1].aborted"), (n, calls()))
+        pending = "() => { const c = window.__condCalls; return c.length && !c[c.length - 1].aborted; }"   # not mid-renewal
+        try: page.wait_for_function(pending, timeout=3000)
+        except Exception: pass
+        check("a visible sign-in dialog renews its autofill request before the challenge runs out", calls() > n, (n, calls()))
         set_hidden = lambda hidden: page.evaluate("""(h) => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => h ? 'hidden' : 'visible' });
-            Object.defineProperty(document, 'hidden', { configurable: true, get: () => h }); document.dispatchEvent(new Event('visibilitychange')); }""", hidden)
+            Object.defineProperty(document, 'hidden', { configurable: true, get: () => h }); document.dispatchEvent(new Event('visibilitychange'));
+            return [window.__condCalls.length, window.__condCalls.filter(c => c.aborted).length]; }""", hidden)
         # a window behind other windows stays 'visible' for Chrome (hand test N22: the reloaded page still renewed every 4 minutes): only focus tells
-        set_unfocused = lambda off: page.evaluate("""(off) => { document.hasFocus = () => !off; window.dispatchEvent(new Event(off ? 'blur' : 'focus')); }""", off)
-        page.wait_for_timeout(300); n = calls(); set_hidden(True); page.wait_for_timeout(4000)
-        check("in a hidden tab the pending autofill request is neither cancelled nor replaced (either can make Bitwarden raise the window)",
-              calls() == n and ev("() => !window.__condCalls[window.__condCalls.length - 1].aborted"), (n, calls()))
+        dump = lambda: ev("() => JSON.stringify({now: Math.round(performance.now()), stale: window.__dkwPk.stale, ctl: !!window.__dkwPk.ctl, calls: window.__condCalls.slice(-5).map(c => [c.t, c.at, c.hidden, c.focus])})")
+        set_unfocused = lambda off: page.evaluate("""(off) => { document.hasFocus = () => !off; window.dispatchEvent(new Event(off ? 'blur' : 'focus'));
+            return [window.__condCalls.length, window.__condCalls.filter(c => c.aborted).length]; }""", off)
+        # counted, not "the last one is pending": the window may be left just after a renewal cancelled the old request (CI run on 2026-12-13)
+        aborted = lambda: ev("() => window.__condCalls.filter(c => c.aborted).length")
+        n, a = set_hidden(True); page.wait_for_timeout(4000)
+        check("in a hidden tab no autofill request is cancelled or started (either can make Bitwarden raise the window)",
+              calls() == n and aborted() == a, (n, calls(), a, aborted()))
         set_hidden(False); page.wait_for_timeout(1500)
-        check("coming back to the tab replaces the expired request with a fresh one", calls() > n and ev("() => window.__condCalls[window.__condCalls.length - 2].aborted") and ev("() => !window.__condCalls[window.__condCalls.length - 1].aborted"), (n, calls()))
-        page.wait_for_timeout(300); n = calls(); set_unfocused(True); page.wait_for_timeout(4000)
-        check("in a visible window without focus (behind other windows) the pending autofill request is neither cancelled nor replaced",
-              calls() == n and ev("() => !window.__condCalls[window.__condCalls.length - 1].aborted"), (n, calls()))
+        try: page.wait_for_function(pending, timeout=3000)
+        except Exception: pass
+        check("coming back to the tab replaces the expired request with a fresh one", page.evaluate("(n) => { const c = window.__condCalls; return c.length > n && c[n - 1].aborted; }", n), (n, calls(), dump()))
+        n, a = set_unfocused(True); page.wait_for_timeout(4000)
+        check("in a visible window without focus (behind other windows) no autofill request is cancelled or started",
+              calls() == n and aborted() == a, (n, calls(), a, aborted()))
         set_unfocused(False); page.wait_for_timeout(1500)
-        check("focusing the window again replaces the expired request with a fresh one", calls() > n and ev("() => window.__condCalls[window.__condCalls.length - 2].aborted") and ev("() => !window.__condCalls[window.__condCalls.length - 1].aborted"), (n, calls()))
-        ev("() => { window.__dkwPkRenewMs = 240000; }")
+        try: page.wait_for_function(pending, timeout=3000)
+        except Exception: pass
+        check("focusing the window again replaces the expired request with a fresh one", page.evaluate("(n) => { const c = window.__condCalls; return c.length > n && c[n - 1].aborted; }", n), (n, calls(), dump()))
+        # the window is left while a renewal waits for the server's options: the request must not start once they arrive
+        ev("() => { window.__dkwHolds = { '/api/auth/passkey/options': { sendNow: true } }; }")
+        page.wait_for_function("() => window.__dkwHolds['/api/auth/passkey/options'].deliver", timeout=10000)
+        n, _ = set_unfocused(True); ev("() => window.__dkwHolds['/api/auth/passkey/options'].deliver()"); page.wait_for_timeout(1500)
+        check("leaving the window while a renewal waits for the server starts no autofill request", calls() == n, (n, calls()))
+        set_unfocused(False); page.wait_for_timeout(1500)
+        try: page.wait_for_function(pending, timeout=3000)
+        except Exception: pass
+        check("...and focusing it again starts a fresh one", calls() > n, (n, calls(), dump()))
+        ev("() => { window.__dkwHolds = {}; window.__dkwPkRenewMs = 240000; }")
 
         print("second factor")
         page.reload(wait_until="networkidle"); time.sleep(1)
@@ -222,7 +247,9 @@ try:
         wait_or_explain(page, "[data-testid=passkey-row]", "adding a passkey in the dialog")
         page.click("[data-testid=passkey-remove]"); page.fill("[data-testid=passkey-remove-password]", "wrong"); page.click("[data-testid=passkey-remove-confirm]"); page.wait_for_selector("[data-testid=passkey-error]", state="visible", timeout=15000); page.wait_for_function("() => !Alpine.$data(document.body).pk.busy", timeout=15000)
         check("removing needs the password: a wrong one leaves the passkey in place", page.locator("[data-testid=passkey-row]").count() == 1 and "incorrect" in page.locator("[data-testid=passkey-error]").inner_text())
-        page.fill("[data-testid=passkey-remove-password]", "alicepassword1"); page.click("[data-testid=passkey-remove-confirm]"); page.wait_for_timeout(1000)
+        page.fill("[data-testid=passkey-remove-password]", "alicepassword1"); page.click("[data-testid=passkey-remove-confirm]")
+        try: page.wait_for_function("() => !document.querySelector('[data-testid=passkey-row]')", timeout=15000)
+        except Exception: pass
         check("with the right password it is removed", page.locator("[data-testid=passkey-row]").count() == 0)
         print("passkey policy (administrator)")
         ev("() => Alpine.$data(document.body).mfa.open = false"); logout()

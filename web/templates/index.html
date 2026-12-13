@@ -20994,6 +20994,7 @@
           try {
             const o = await this.postJson('/api/auth/passkey/options');
             if (!o.ok || ctl.signal.aborted) return;
+            if (document.visibilityState === 'hidden' || !document.hasFocus()) return;   // left while waiting: resumeConditionalPasskey starts one on return
             g.stale = false;
             g.timer = setTimeout(() => {
               if (document.visibilityState === 'hidden' || !document.hasFocus()) { g.stale = true; return; }
