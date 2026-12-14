@@ -1,0 +1,12 @@
+[Unit]
+Description=Backup of Data Kiln Works
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/datakilnworks/deploy/backup/backup.sh
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=4h

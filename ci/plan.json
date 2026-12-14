@@ -473,6 +473,11 @@
    "name": "portal_helm",
    "extras": "",
    "host": true
+  },
+  {
+   "name": "backup_restore",
+   "extras": "",
+   "host": true
   }
  ],
  "ui": [

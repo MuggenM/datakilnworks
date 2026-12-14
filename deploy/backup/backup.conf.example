@@ -1,0 +1,22 @@
+# Settings of deploy/backup/backup.sh. Copy to /etc/dkw-backup.conf, owner root, chmod 600. The file is run as shell code by root.
+
+# The folder of the deployment (docker-compose.yml, .env) and its Compose project name (empty = the folder's name).
+PROJECT_DIR=/opt/datakilnworks
+PROJECT=
+
+# Where the finished, encrypted files go. Something else sends them off this server: rsync, rclone, a storage client.
+BACKUP_DIR=/var/backups/datakilnworks
+# Working folder; needs room for two copies of the data.
+WORK_DIR=/var/lib/dkw-backup
+
+# The PUBLIC key (age1...) of a pair made elsewhere with `age-keygen`. Never put the private key on this server.
+RECIPIENT=
+
+# Days that backups stay in BACKUP_DIR (those made with --label stay until somebody removes them).
+KEEP_DAYS=14
+# The services go on after this many seconds, whatever happens; a backup that needs longer fails.
+PAUSE_LIMIT=60
+
+# Told about every run: <url> after a good one, <url>/fail after a failed one (the scheme of Healthchecks). Let it raise an alarm too when
+# nothing arrives. For anything else define a function instead:  dkw_backup_report() { ... "$1" is ok or fail, "$2" one line of text ... }
+PING_URL=

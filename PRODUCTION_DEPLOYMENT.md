@@ -78,7 +78,8 @@ the studio's node. Spreading them needs `ReadWriteMany` storage; check its file 
 
 ## Backups
 
-Back up **all** of these, from the same moment:
+For Compose, `deploy/backup/` makes a checked, encrypted backup every night and restores it: see `deploy/backup/README.md`. By hand or on
+Kubernetes, back up **all** of these, from the same moment:
 
 | What | Compose | Helm |
 | --- | --- | --- |

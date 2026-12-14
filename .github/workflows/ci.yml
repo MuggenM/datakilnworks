@@ -37,7 +37,7 @@ jobs:
       - name: Every place that runs SQL is governed (or allow-listed with a reason)
         run: python scratch/test_governance_coverage.py
       - name: Shell scripts
-        run: shellcheck -S error ci/*.sh ci/services/*.sh ci/services/seed/*.sh
+        run: shellcheck -S error ci/*.sh ci/services/*.sh ci/services/seed/*.sh deploy/backup/*.sh
       - name: Docker Compose files are valid (default and proxy profile)
         run: |
           docker compose config -q
