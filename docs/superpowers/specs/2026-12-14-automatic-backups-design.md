@@ -1,6 +1,6 @@
 # Automatic backups for a Compose deployment (design, 2026-12-14)
 
-Status: proposed, not approved, nothing built.
+Status: approved 2026-12-14, built; not installed anywhere yet.
 
 ## Why
 `PRODUCTION_DEPLOYMENT.md` says what to back up, but nothing does it: a backup exists only when somebody makes one by hand, with the
@@ -60,7 +60,8 @@ storage client) takes it from there. The script therefore needs no address or lo
 6. Remove local backups older than `KEEP_DAYS` (14), but never the newest good one. Remove the staging folder.
 7. Report success to a monitoring address; report a failure at once. No report by the expected time is also an alarm.
 
-A failed check keeps no file under the final name and does not remove older backups.
+A failed check keeps the file only as `...-FAILED-CHECK` (one damaged table must not mean that there is no backup at all), reports a failure
+and does not remove older backups.
 
 ### Before an update
 The same script with `--label before-<commit>` replaces the hand-made backup before an update. An update keeps the services stopped anyway,
