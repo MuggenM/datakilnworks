@@ -192,8 +192,60 @@ with TestClient(app_module.app) as cl:
         check("a /Volumes path with '..' names is refused", True)
     res = volumes.upload_file_to_volume("warehouse", "raw", "iot_stream", "seeded.csv", b"a\n1\n")
     check("upload with content_bytes still works (the demo seed)", res.get("success") and os.path.isfile(os.path.join(iot, "seeded.csv")), res)
-    r = cl.request("DELETE", "/api/volumes/sales/landing/drops", headers=H["admin"])
-    check("deleting a volume removes its folder", r.status_code == 200 and not os.path.exists(drops), r.text)
+
+    print("7. deleting a volume")
+    from web import autoloader
+    D = "/api/volumes/sales/landing/drops"
+    os.makedirs(os.path.join(drops, "_quarantine"), exist_ok=True)
+    open(os.path.join(drops, "_quarantine", "bad.csv"), "w").write("x")
+    on_disk = sum(len(f) for _, _, f in os.walk(drops))
+    info = lambda who: cl.get(D + "/deletion", headers=H[who])
+    r = info("power") if permissions.can_user_access_catalog(U["power"], "sales", "WRITE") else info("admin")
+    check("what a deletion removes: every file, set-aside ones too", r.status_code == 200 and r.json().get("files") == on_disk
+          and r.json().get("files_removed") is True and r.json().get("pipelines") == [], r.text)
+    check("... only for who may delete", info("writer").status_code == 403 and info("plain").status_code in (403, 404), info("writer").text)
+    check("a plain user with WRITE cannot delete a volume", cl.delete(D, headers=H["writer"]).status_code == 403 and os.path.isdir(drops))
+
+    def pipe(source, name):
+        return autoloader.create_pipeline({"name": name, "source_volume_path": source, "target_table": "t_del", "enabled": False})["id"]
+    for label, source in (("the volume", "/Volumes/sales/landing/drops"), ("a folder in it", "/Volumes/sales/landing/drops/2026/11/"),
+                          ("its folder on disk", drops), ("a folder above it", os.path.join(WH, "volumes", "sales"))):
+        pid = pipe(source, f"Reads {label}")
+        r = cl.delete(D, headers=H["admin"])
+        check(f"refused while a paused pipeline reads {label}, which is named", r.status_code == 409 and f"Reads {label}" in r.text and os.path.isdir(drops), r.text)
+        check("... known before asking", [x["name"] for x in info("admin").json().get("pipelines", [])] == [f"Reads {label}"], info("admin").text)
+        autoloader.delete_pipeline(pid)
+    others = [pipe("/Volumes/sales/landing/drops2", "Neighbour"), pipe("/Volumes/warehouse/raw/iot_stream", "Other volume")]
+
+    real = volumes.shutil.rmtree
+    def broken(*a, **k):
+        raise PermissionError("no")
+    volumes.shutil.rmtree = broken
+    r = cl.delete(D, headers=H["admin"])
+    volumes.shutil.rmtree = real
+    check("files that cannot be removed: an error, and the volume stays listed", r.status_code == 500 and ("sales", "drops") in names("admin"), r.text)
+    r = cl.delete(D, headers=H["admin"])
+    check("deleting a volume removes its folder (pipelines on other volumes do not matter)", r.status_code == 200 and not os.path.exists(drops), r.text)
+    check("... and it is gone from the list", ("sales", "drops") not in names("admin") and cl.delete(D, headers=H["admin"]).status_code == 404)
+    for pid in others:
+        autoloader.delete_pipeline(pid)
+    for p in autoloader.list_pipelines():                        # the demo pipeline of a new warehouse reads the default volume
+        autoloader.delete_pipeline(p["id"])
+    left = [cl.delete(f"/api/volumes/{v['catalog']}/{v['schema']}/{v['name']}", headers=H["admin"]) for v in volumes.load_volumes_metadata()]
+    check("the last volume can be deleted", left and all(r.status_code == 200 for r in left) and volumes.load_volumes_metadata() == [], [r.text for r in left])
+    def restart():
+        volumes.ensure_default_volumes(); autoloader.init_autoloader_db(); autoloader.seed_demo_pipeline()
+    restart()
+    check("... and neither the default volume nor the demo pipeline comes back at the next start",
+          volumes.load_volumes_metadata() == [] and autoloader.list_pipelines() == [], (volumes.load_volumes_metadata(), autoloader.list_pipelines()))
+
+    print("8. a warehouse from before this rule")
+    c = autoloader.get_db(); c.execute("PRAGMA user_version = 0"); c.commit(); c.close()
+    pid = pipe("/Volumes/sales/landing/own", "Own pipeline")
+    restart()
+    check("with pipelines of its own it gets no demo volume", volumes.load_volumes_metadata() == [], volumes.load_volumes_metadata())
+    autoloader.delete_pipeline(pid); restart()
+    check("... nor the demo once those are deleted", autoloader.list_pipelines() == [] and volumes.load_volumes_metadata() == [])
 
 print("ALL PASS" if not FAILS else f"{len(FAILS)} FAILED: {FAILS}", flush=True)
 sys.stdout.flush()

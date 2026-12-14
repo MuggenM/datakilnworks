@@ -377,47 +377,42 @@ def create_volume(
     return vol_record
 
 
+def count_volume_files(catalog: str, schema: str, name: str) -> int:
+    """Every file a deletion of the volume's folder removes: hidden and quarantined ones too."""
+    return sum(len(files) for _, _, files in os.walk(get_volume_physical_path(catalog, schema, name)))
+
+
 def delete_volume(catalog: str, schema: str, name: str) -> bool:
-    """Deletes a volume record and optionally purges managed files."""
+    """Deletes a volume: a managed one's folder first, then its record. When the folder cannot be removed the error is raised and the
+    volume stays listed (files nobody sees any more would come back with the next volume of that name)."""
     cat_clean = clean_ident(catalog, "catalog")
     sch_clean = clean_ident(schema, "schema")
     vol_clean = clean_ident(name)
+    is_it = lambda v: v.get("catalog") == cat_clean and v.get("schema") == sch_clean and v.get("name") == vol_clean
 
-    all_vols = load_volumes_metadata()
-    target = None
-    remaining = []
-    for v in all_vols:
-        if v.get("catalog") == cat_clean and v.get("schema") == sch_clean and v.get("name") == vol_clean:
-            target = v
-        else:
-            remaining.append(v)
-
+    target = next((v for v in load_volumes_metadata() if is_it(v)), None)
     if not target:
         return False
 
-    save_volumes_metadata(remaining)
-    # If managed volume, purge physical directory
     if target.get("volume_type") == "MANAGED":
+        # fd-based all the way down: a link planted for volumes/<catalog>/<schema> cannot redirect the removal
+        fd = os.open(WAREHOUSE_DIR, os.O_RDONLY | os.O_DIRECTORY)
         try:
-            # fd-based all the way down: a link planted for volumes/<catalog>/<schema> cannot redirect the removal
-            fd = os.open(WAREHOUSE_DIR, os.O_RDONLY | os.O_DIRECTORY)
-            try:
-                for part in ("volumes", cat_clean, sch_clean):
-                    nxt = os.open(part, _DIR_FLAGS, dir_fd=fd)
-                    os.close(fd)
-                    fd = nxt
-                st = os.stat(vol_clean, dir_fd=fd, follow_symlinks=False)
-                if stat_mod.S_ISDIR(st.st_mode):
-                    shutil.rmtree(vol_clean, dir_fd=fd)
-                else:
-                    os.unlink(vol_clean, dir_fd=fd)
-            finally:
+            for part in ("volumes", cat_clean, sch_clean):
+                nxt = os.open(part, _DIR_FLAGS, dir_fd=fd)
                 os.close(fd)
+                fd = nxt
+            st = os.stat(vol_clean, dir_fd=fd, follow_symlinks=False)
+            if stat_mod.S_ISDIR(st.st_mode):
+                shutil.rmtree(vol_clean, dir_fd=fd)
+            else:
+                os.unlink(vol_clean, dir_fd=fd)
         except FileNotFoundError:
             pass
-        except Exception as e:
-            logger.warning(f"Could not purge physical volume directory of {cat_clean}.{sch_clean}.{vol_clean}: {e}")
+        finally:
+            os.close(fd)
 
+    save_volumes_metadata([v for v in load_volumes_metadata() if not is_it(v)])
     logger.info(f"Deleted volume {cat_clean}.{sch_clean}.{vol_clean}")
     return True
 
@@ -623,9 +618,8 @@ def preview_volume_file(catalog: str, schema: str, volume_name: str, rel_path: s
 
 
 def ensure_default_volumes():
-    """Initializes default volumes if none exist."""
-    existing = load_volumes_metadata()
-    if not existing:
+    """Creates the default volume in a new warehouse (no volume list yet). Once there is a list, a deleted volume stays deleted."""
+    if not os.path.exists(VOLUMES_METADATA_FILE):
         create_volume(
             catalog="warehouse",
             schema="raw",
