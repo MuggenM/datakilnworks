@@ -86,6 +86,7 @@ open(A + "a b \\u00e9\\n.txt", "w").write("odd name"); os.symlink("/etc/passwd",
 open("/w/volumes/v/one.bin", "wb").write(b"x" * 1000); os.link("/w/volumes/v/one.bin", "/w/volumes/v/two.bin")
 os.mkdir("/w/bulk")
 for i in range(40000): open(f"/w/bulk/{i}", "w").write("x")
+os.chown("/s", 29998, 29998); os.chmod("/s", 0o700)    # like root's folder for a normal user who restores: the host cannot look into it
 os.makedirs("/w/.metadata/scan_pins/k"); open("/w/.metadata/scan_pins/k/f", "w").write("x")
 '''
 
@@ -222,7 +223,7 @@ def main(t):
     compose = ["docker", "compose", "-p", PROJECT, "-f", p + "/compose.yml"]
     r = run(*compose, "up", "-d")
     check("the throwaway deployment starts", r.returncode == 0, r.stderr)
-    r = in_container(SAMPLES, f"{p}/notebooks:/n", f"{p}/warehouse:/w")
+    r = in_container(SAMPLES, f"{p}/notebooks:/n", f"{p}/warehouse:/w", f"{PROJECT}_secrets:/s")
     check("sample files", r.returncode == 0, r.stderr)
     for _ in range(60):
         if run(*compose, "exec", "-T", "datakilnworks-studio", "test", "-f", "/tmp/ready").returncode == 0:

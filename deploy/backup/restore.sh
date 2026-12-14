@@ -47,19 +47,26 @@ done_trying() { docker rm -f "$NAME" > /dev/null 2>&1 || true; remove "$COPY" ||
 trap done_trying EXIT
 trap 'exit 130' INT TERM HUP
 docker run --rm "${RIGHTS[@]}" -v "$TARGET/data:/from:ro" -v "$COPY:/to" --entrypoint cp "$IMAGE" -a /from/. /to/ || die "no room for a trial copy?"
-WANT=$(docker run --rm "${RIGHTS[@]}" -v "$TARGET:/backup:ro" --entrypoint python "$IMAGE" -I -c \
-  'import json; m = json.load(open("/backup/manifest.json")); print(m["accounts"])')
+# Asked from a container: the folders belong to root, a normal user cannot look into them from here.
+FACTS=$(docker run --rm "${RIGHTS[@]}" -v "$TARGET:/backup:ro" --entrypoint python "$IMAGE" -I -c '
+import json, os
+print(json.load(open("/backup/manifest.json"))["accounts"])
+for name in ("warehouse", "notebooks", "dbt_project", "secrets", "secrets/accounts", "compute-secrets", "portal-state"):
+    if os.path.isdir("/backup/data/" + name):
+        print(name)') || die "the manifest cannot be read"
+WANT=$(head -1 <<< "$FACTS")
+has() { grep -qx "$1" <<< "$FACTS"; }
 
 # No network at all: no mail, stream, job or Git sync of the restored studio can reach anything.
 MOUNTS=()
 for name in warehouse notebooks dbt_project secrets compute-secrets portal-state; do
-  [ ! -d "$COPY/$name" ] || MOUNTS+=(-v "$COPY/$name:/workspace/$name")
+  if has "$name"; then MOUNTS+=(-v "$COPY/$name:/workspace/$name"); fi
 done
 ENVS=(-e WAREHOUSE_DIR=/workspace/warehouse)
-[ ! -d "$COPY/secrets" ] || ENVS+=(-e DKW_SECRETS_DIR=/workspace/secrets)
-[ ! -d "$COPY/secrets/accounts" ] || ENVS+=(-e DKW_ACCOUNTS_DIR=/workspace/secrets/accounts)
-[ ! -d "$COPY/compute-secrets" ] || ENVS+=(-e DKW_COMPUTE_SECRETS_DIR=/workspace/compute-secrets)
-[ ! -d "$COPY/portal-state" ] || ENVS+=(-e DKW_PORTAL_STATE_DIR=/workspace/portal-state)
+if has secrets; then ENVS+=(-e DKW_SECRETS_DIR=/workspace/secrets); fi
+if has secrets/accounts; then ENVS+=(-e DKW_ACCOUNTS_DIR=/workspace/secrets/accounts); fi
+if has compute-secrets; then ENVS+=(-e DKW_COMPUTE_SECRETS_DIR=/workspace/compute-secrets); fi
+if has portal-state; then ENVS+=(-e DKW_PORTAL_STATE_DIR=/workspace/portal-state); fi
 REPO=$(cd "$HERE/../.." && pwd)
 docker run -d --name "$NAME" --label dkw.restore-try=1 --network none "${MOUNTS[@]}" "${ENVS[@]}" -v "$REPO/web:/workspace/web:ro" -v "$REPO/docs:/workspace/docs:ro" \
   "$IMAGE" sh -c 'umask 002; python -m web.init && exec python -m uvicorn web.app:app --host 127.0.0.1 --port 8000 --no-proxy-headers' > /dev/null
