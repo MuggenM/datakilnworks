@@ -9822,15 +9822,41 @@ async def create_volume_endpoint(payload: Dict[str, Any], request: Request):
         _volume_errors(e, "creating the volume")
 
 
+def _volume_to_delete(user: Dict[str, Any], catalog: str, schema: str, volume_name: str) -> Dict[str, Any]:
+    if user.get("role") not in ("admin", "power_user"):
+        raise HTTPException(status_code=403, detail="Only admins and power users can delete volumes.")
+    return _volume_for(user, catalog, schema, volume_name, "WRITE")
+
+
+def _pipelines_on_volume(rec: Dict[str, Any]) -> List[Dict[str, Any]]:
+    from web.autoloader import pipelines_reading
+    from web.volumes import get_volume_physical_path
+    return [{"id": p["id"], "name": p["name"]} for p in pipelines_reading(get_volume_physical_path(rec["catalog"], rec["schema"], rec["name"]))]
+
+
+@app.get("/api/volumes/{catalog}/{schema}/{volume_name}/deletion")
+async def volume_deletion_info(catalog: str, schema: str, volume_name: str, request: Request):
+    """What deleting the volume would do: the files that go with it and the pipelines that prevent it."""
+    from web.volumes import count_volume_files
+    rec = _volume_to_delete(await resolve_principal(request), catalog, schema, volume_name)
+    return {"files": await asyncio.to_thread(count_volume_files, rec["catalog"], rec["schema"], rec["name"]),
+            "files_removed": rec.get("volume_type") == "MANAGED",
+            "pipelines": await asyncio.to_thread(_pipelines_on_volume, rec)}
+
+
 @app.delete("/api/volumes/{catalog}/{schema}/{volume_name}")
 async def delete_volume_endpoint(catalog: str, schema: str, volume_name: str, request: Request):
     from web.volumes import delete_volume
-    current_user = await resolve_principal(request)
-
-    if current_user.get("role") not in ("admin", "power_user"):
-        raise HTTPException(status_code=403, detail="Only admins and power users can delete volumes.")
-    rec = _volume_for(current_user, catalog, schema, volume_name, "WRITE")
-    ok = await asyncio.to_thread(delete_volume, rec["catalog"], rec["schema"], rec["name"])
+    rec = _volume_to_delete(await resolve_principal(request), catalog, schema, volume_name)
+    used = await asyncio.to_thread(_pipelines_on_volume, rec)
+    if used:
+        raise HTTPException(status_code=409, detail="This volume is the source of " + ", ".join(f"'{p['name']}'" for p in used)
+                            + ". Delete the pipeline or give it another source first.")
+    try:
+        ok = await asyncio.to_thread(delete_volume, rec["catalog"], rec["schema"], rec["name"])
+    except OSError as e:
+        logger.error(f"Could not delete volume {rec['catalog']}.{rec['schema']}.{rec['name']}: {e}")
+        raise HTTPException(status_code=500, detail="The volume's files could not all be removed; the volume was kept.")
     if not ok:
         raise HTTPException(status_code=404, detail="Volume not found.")
     return {"success": True, "message": f"Volume '{rec['catalog']}.{rec['schema']}.{rec['name']}' deleted."}

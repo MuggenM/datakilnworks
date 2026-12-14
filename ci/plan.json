@@ -561,6 +561,9 @@
   },
   {
    "name": "groups_ui"
+  },
+  {
+   "name": "volume_delete_ui"
   }
  ]
 }

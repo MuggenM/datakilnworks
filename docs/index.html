@@ -587,7 +587,7 @@ CREATE TABLE sandbox.scratch.emp SHALLOW CLONE warehouse.dbo.silver_employees;</
           <li><strong>Managed Volumes:</strong> Storage is hosted and governed directly inside the studio storage layer (<code>./warehouse/volumes/{catalog}/{schema}/{volume}/</code>).</li>
           <li><strong>External Volumes:</strong> Mapped to external storage mounts, NFS, or S3-compatible endpoints.</li>
           <li><strong>File Ingestion:</strong> a volume can be watched by an <a href="#autoloader-pipelines">ingestion pipeline</a> that ingests new files into a Delta table.</li>
-          <li><strong>Interactive Volume Explorer:</strong> Browse folders, upload, preview and delete files in the studio. Volumes have no download or presigned links.</li>
+          <li><strong>Interactive Volume Explorer:</strong> Browse folders, upload, preview and delete files in the studio. Admins and power users can delete a whole volume with its files (<em>Delete volume</em>), unless an ingestion pipeline still reads it. Volumes have no download or presigned links.</li>
         </ul>
 
         <h3 id="external-mounts">External Mounts (PostgreSQL, S3, OneLake, ...)</h3>

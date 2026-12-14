@@ -162,6 +162,23 @@ def list_pipelines() -> List[Dict[str, Any]]:
     return [_with_watch_status(dict(r)) for r in rows]
 
 
+def pipelines_reading(folder: str) -> List[Dict[str, Any]]:
+    """The pipelines, paused ones too, whose local source is `folder`, a folder in it or one above it."""
+    folder = os.path.abspath(folder)
+    found = []
+    for p in list_pipelines():
+        source = p.get("source_volume_path") or ""
+        if autoloader_conn.is_conn_path(source) or _remote_provider(source)[1] is not None:
+            continue
+        try:
+            path = os.path.abspath(resolve_volume_posix_path(source))
+        except ValueError:                                  # not a path of this warehouse: it reads nothing here
+            continue
+        if os.path.commonpath([folder, path]) in (folder, path):
+            found.append(p)
+    return found
+
+
 def get_pipeline(pipeline_id: str) -> Optional[Dict[str, Any]]:
     """Retrieves a single ingestion pipeline by ID."""
     init_autoloader_db()
@@ -1311,14 +1328,26 @@ async def autoloader_daemon_loop():
         await asyncio.sleep(5)
 
 
+DEMO_SEEDED = 1          # PRAGMA user_version of autoloader.db once the demo was offered
+
+
 def seed_demo_pipeline():
-    """Seeds a demonstration volume and ingestion pipeline if none exist."""
+    """Gives a new warehouse a demo volume and ingestion pipeline, once: what a user deleted does not come back at the next start."""
     from web.volumes import create_volume, upload_file_to_volume, list_volumes
 
-    # Ensure volume exists
-    vols = list_volumes(catalog="warehouse", schema="raw")
-    has_iot = any(v.get("name") == "iot_stream" for v in vols)
-    if not has_iot:
+    existing_pipes = list_pipelines()
+    conn = get_db()
+    try:
+        if conn.execute("PRAGMA user_version").fetchone()[0] >= DEMO_SEEDED:
+            return
+        conn.execute(f"PRAGMA user_version = {DEMO_SEEDED}")
+        conn.commit()
+    finally:
+        conn.close()
+    if existing_pipes:                                      # a warehouse in use from before this mark
+        return
+
+    if not any(v.get("name") == "iot_stream" for v in list_volumes(catalog="warehouse", schema="raw")):
         create_volume(
             catalog="warehouse",
             schema="raw",
@@ -1327,38 +1356,35 @@ def seed_demo_pipeline():
             owner="admin"
         )
 
-    # Ensure pipeline exists
-    existing_pipes = list_pipelines()
-    if not existing_pipes:
-        pipe = create_pipeline({
-            "name": "IoT Sensor Telemetry Ingestion",
-            "description": "Continuously streams incoming sensor CSV files into the bronze Delta table with automatic schema evolution.",
-            "source_volume_path": "/Volumes/warehouse/raw/iot_stream",
-            "file_pattern": "*.csv",
-            "target_catalog": "warehouse",
-            "target_schema": "dbo",
-            "target_table": "bronze_iot_telemetry",
-            "ingest_mode": "append",
-            "schema_evolution": "addNewColumns",
-            "poll_interval_seconds": 10,
-            "enabled": True
-        })
+    create_pipeline({
+        "name": "IoT Sensor Telemetry Ingestion",
+        "description": "Continuously streams incoming sensor CSV files into the bronze Delta table with automatic schema evolution.",
+        "source_volume_path": "/Volumes/warehouse/raw/iot_stream",
+        "file_pattern": "*.csv",
+        "target_catalog": "warehouse",
+        "target_schema": "dbo",
+        "target_table": "bronze_iot_telemetry",
+        "ingest_mode": "append",
+        "schema_evolution": "addNewColumns",
+        "poll_interval_seconds": 10,
+        "enabled": True
+    })
 
-        # Add initial sample batch CSV file into the volume
-        sample_csv = (
-            "device_id,sensor_type,temperature,humidity,recorded_at\n"
-            "dev_101,thermal,23.5,45.2,2026-09-20 00:01:00\n"
-            "dev_102,pressure,24.1,44.8,2026-09-20 00:01:05\n"
-            "dev_103,vibration,22.8,46.1,2026-09-20 00:01:10\n"
-            "dev_104,thermal,25.2,43.9,2026-09-20 00:01:15\n"
-            "dev_105,acoustic,23.9,45.0,2026-09-20 00:01:20\n"
-        )
-        upload_file_to_volume(
-            catalog="warehouse",
-            schema="raw",
-            volume_name="iot_stream",
-            filename="iot_batch_001.csv",
-            content_bytes=sample_csv.encode("utf-8")
-        )
+    # Add initial sample batch CSV file into the volume
+    sample_csv = (
+        "device_id,sensor_type,temperature,humidity,recorded_at\n"
+        "dev_101,thermal,23.5,45.2,2026-09-20 00:01:00\n"
+        "dev_102,pressure,24.1,44.8,2026-09-20 00:01:05\n"
+        "dev_103,vibration,22.8,46.1,2026-09-20 00:01:10\n"
+        "dev_104,thermal,25.2,43.9,2026-09-20 00:01:15\n"
+        "dev_105,acoustic,23.9,45.0,2026-09-20 00:01:20\n"
+    )
+    upload_file_to_volume(
+        catalog="warehouse",
+        schema="raw",
+        volume_name="iot_stream",
+        filename="iot_batch_001.csv",
+        content_bytes=sample_csv.encode("utf-8")
+    )
 
-        logger.info("Successfully seeded demo ingestion pipeline and sample volume files.")
+    logger.info("Successfully seeded demo ingestion pipeline and sample volume files.")
