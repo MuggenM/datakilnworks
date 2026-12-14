@@ -75,7 +75,8 @@ print(json.dumps({"first": top(R + "/warehouse/.metadata/first.db"), "second": t
   "link": os.readlink(R + "/notebooks/Users/alice/link"), "odd": open(R + "/notebooks/Users/alice/a b \\u00e9\\n.txt").read(),
   "pins": os.path.exists(R + "/warehouse/.metadata/scan_pins"), "target": os.path.exists(R + "/dbt_project/target"),
   "env": open("/r/settings/.env").read(), "sandbox": os.path.exists(R + "/sandbox-state/home/20001/own.txt"),
-  "manifest": json.load(open("/r/manifest.json"))}))
+  "manifest": json.load(open("/r/manifest.json"))}), flush=True)
+os._exit(0)    # everything is read: Arrow's reader threads now and then abort Python while it shuts down ("terminate called ...")
 '''
 
 SAMPLES = '''
