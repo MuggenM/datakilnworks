@@ -43,6 +43,7 @@ LAUNCHER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "kernel_laun
 HISTORY_HOOK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "kernel_history_hook.py")
 SHIM = os.getenv("NOTEBOOK_KERNEL_SHIM", "/root/.ipython/profile_default/startup/00_dkw_shim.py")
 DATA_GID = int(os.getenv("NOTEBOOK_KERNEL_DATA_GID", "20000"))
+PORTAL_UID = 29998                  # user and group of the supplier portal's container (docker-compose.yml, Helm chart): never a notebook user's
 KERNEL_UID_BASE = int(os.getenv("NOTEBOOK_KERNEL_UID_BASE", "20001"))
 EXT_SHARED = os.path.join(HOME_ROOT, "duckdb-extensions")
 EXTENSIONS = [e.strip() for e in os.getenv("NOTEBOOK_KERNEL_DUCKDB_EXTENSIONS", "delta,httpfs,postgres_scanner,sqlite_scanner,azure,iceberg").split(",") if e.strip()]
@@ -80,7 +81,7 @@ def uid_for(owner: str) -> int:
         if owner in data:
             return int(data[owner])
         uid = max([int(v) for v in data.values()] + [KERNEL_UID_BASE - 1]) + 1
-        if uid == int(os.getenv("DBT_UID", "29999")):        # dbt's own account (web/dbt_launch.py)
+        while uid in (PORTAL_UID, int(os.getenv("DBT_UID", "29999"))):      # the supplier portal's and dbt's own accounts (web/dbt_launch.py)
             uid += 1
         data[owner] = uid
         os.makedirs(META_DIR, exist_ok=True)
@@ -89,6 +90,23 @@ def uid_for(owner: str) -> int:
             json.dump(data, f, indent=1, sort_keys=True)
         os.replace(tmp, UID_MAP)
         return uid
+
+
+def share_with_portal(path: str, mode: int) -> None:
+    """Hands a file or folder of root's to the supplier portal's group (PORTAL_UID) with exactly `mode`. The last part of the path is never
+    a followed link (OSError instead). A studio that is not root cannot give it away: then it is closed to everybody else."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if os.geteuid() == 0:
+            st = os.fstat(fd)
+            if (st.st_uid, st.st_gid) != (0, PORTAL_UID):
+                os.fchown(fd, 0, PORTAL_UID)
+        else:
+            mode &= 0o2700
+        if stat.S_IMODE(os.fstat(fd).st_mode) != mode:
+            os.fchmod(fd, mode)
+    finally:
+        os.close(fd)
 
 
 def home_for(uid: int) -> str:
@@ -187,9 +205,9 @@ def harden_permissions(warehouse_dir: Optional[str] = None) -> Dict[str, int]:
     os.makedirs(meta, exist_ok=True)
     os.chmod(meta, 0o700)
     locked = {os.path.realpath(meta)} | _lock_secrets_dirs()      # never opened to the data group, even when configured inside the warehouse
-    portal_dir = os.path.join(wd, ".portal")                       # the supplier portal's released copies (web/portal_store.py): root-only
+    portal_dir = os.path.join(wd, ".portal")                       # the supplier portal's released copies (web/portal_store.py): root and the portal's group only
     if os.path.isdir(portal_dir) and not os.path.islink(portal_dir):
-        os.chmod(portal_dir, 0o700)
+        share_with_portal(portal_dir, 0o750)
         locked.add(os.path.realpath(portal_dir))
     changed = 0
     seen = 0

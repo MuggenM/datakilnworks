@@ -85,9 +85,10 @@
     error('');
     const r = await getJson('/portal/api/apps');
     if (r.status === 401) { signedOut(); return; }
+    if (!r.ok) error(detail(r, 'The list could not be loaded. Try again in a few minutes.'));
     const list = $('app-list'); clear(list);
     const apps = (r.data && r.data.apps) || [];
-    $('home-text').textContent = apps.length ? 'Choose what you want to look at.' : 'No data has been released to you yet.';
+    $('home-text').textContent = !r.ok ? '' : apps.length ? 'Choose what you want to look at.' : 'No data has been released to you yet.';
     for (const a of apps) {
       const li = el('li'); const b = el('button', { type: 'button', 'data-app': a.id });
       b.appendChild(el('span', { class: 'name' }, a.name)); b.appendChild(el('span', { class: 'muted' }, a.description || ''));
@@ -287,7 +288,9 @@
       return;
     }
     const res = await fetch('/portal/api/me', { credentials: 'same-origin' });
-    if (res.ok) { const d = await res.json(); signedIn(d.user, d.organisation); } else signedOut();
+    if (res.ok) { const d = await res.json(); signedIn(d.user, d.organisation); return; }
+    signedOut();
+    if (res.status === 503) { const d = await res.json().catch(() => ({})); error(detail({ data: d }, 'The portal is being updated. Try again in a few minutes.')); }
   }
 
   document.addEventListener('DOMContentLoaded', init);

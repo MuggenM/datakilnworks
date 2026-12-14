@@ -1416,6 +1416,9 @@ def record_outcome(result: RewriteResult, principal: Principal, *, client: str =
     """Writes one aggregated audit row per query that was masked, filtered, blocked, or read raw by an exempt principal."""
     if not (result.masked or result.blocked or result.exempt_reads or result.row_filtered or result.row_filter_exempt_reads):
         return
+    from web.secrets_store import studio_data_readonly
+    if studio_data_readonly():              # the supplier portal has no governance_audit to write; what suppliers do is in portal_audit (outbox)
+        return
     digest = hashlib.sha1(result.original_sql.encode("utf-8", "ignore")).hexdigest()[:12]
     try:
         conn = store.get_db()

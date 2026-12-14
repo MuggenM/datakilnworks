@@ -305,6 +305,22 @@ def _build(key: str, base: str, files: List[Tuple[str, os.stat_result]], logs: L
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def _released_copy(text: str, path: str, delta: bool) -> str:
+    """The supplier portal's process (web/portal.py) reads released copies only, and has nowhere to put a pin: its data is mounted
+    read-only. Nobody but the studio can write a copy's folder, so a copy is checked like a table read by name, and read where it is."""
+    base, rel = _split(text, [])
+    if not delta or len(_parts(rel)) < 2 or _parts(rel)[0] != ".portal":
+        raise PinError(f"'{path}' is not released data.")
+    try:
+        os.close(_open_dir(base, os.path.join(rel, "_delta_log")))
+        check_table(os.path.join(base, rel))
+    except FileNotFoundError:
+        raise PinError(f"No files found that match '{path}'.") from None
+    except OSError as exc:
+        raise PinError(f"'{path}' cannot be opened: {exc.strerror}.") from exc
+    return os.path.join(base, rel)
+
+
 def pin(path: str, allowed: List[str] = (), delta: bool = False) -> str:
     """The path to read instead of the local `path` (a file, a pattern, or with `delta` a table's folder). Raises PinError."""
     text = path.strip()
@@ -312,6 +328,9 @@ def pin(path: str, allowed: List[str] = (), delta: bool = False) -> str:
         text = "/" + text[7:].lstrip("/")
     if not os.path.isabs(text):
         text = os.path.join(os.getcwd(), text)
+    from web.secrets_store import studio_data_readonly
+    if studio_data_readonly():
+        return _released_copy(text, path, delta)
     allowed = [os.path.realpath(a) for a in allowed]
     missing = PinError(f"No files found that match '{path}'.")
     logs: List[Tuple[str, os.stat_result]] = []

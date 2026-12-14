@@ -60,13 +60,13 @@ def set_session_cookie(response, token: str, request: Optional[Request], *, cook
                         secure=cookie_secure(request, hint))
 
 
-def gate_session_user(request: Request, token: str) -> Optional[Dict[str, Any]]:
-    """auth.session_user for the gate middlewares, computed once per request (several gates ask)."""
+def gate_session_user(request: Request, token: str, surface: str = "studio") -> Optional[Dict[str, Any]]:
+    """auth.session_user for the gate middlewares of this surface, computed once per request (several gates ask)."""
     cached = getattr(request.state, "_dkw_gate_user", None)
     if cached is not None and cached[0] == token:
         return cached[1]
-    user = auth.session_user(token)
-    if user is None and (request.headers.get("Authorization") or "") == f"Bearer {token}":
+    user = auth.session_user(token, surface=surface)
+    if user is None and surface == "studio" and (request.headers.get("Authorization") or "") == f"Bearer {token}":
         from web import kernel_api_token          # a notebook kernel's token: MLflow routes only (web/kernel_api_token.py)
         user = kernel_api_token.user_for(token, request.url.path)
     request.state._dkw_gate_user = (token, user)
@@ -158,7 +158,7 @@ def install(app, surface: str, *, cookie_name: str) -> None:
             return await call_next(request)
         token = request.cookies.get(cookie_name)
         if token:
-            user = gate_session_user(request, token)
+            user = gate_session_user(request, token, surface)
             if user:
                 from web import ip_allowlist
                 try:

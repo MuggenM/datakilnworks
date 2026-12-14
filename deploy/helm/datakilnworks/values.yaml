@@ -83,7 +83,7 @@ computeNodes:
 
 # The supplier portal (web/portal.py): outside suppliers see the datasets released to them there, signing in with a passkey bound to the
 # portal's own host name. Off by default. With ingress.enabled the ingress gets a second rule for portal.host.
-portal:
+portal:                         # needs a studio that runs as root (the default): it hands what it publishes to the portal's user, 29998
   enabled: false
   port: 8000
   publicUrl: ""                 # the address suppliers use, e.g. https://portal.example.org (also the passkey origin)

@@ -60,6 +60,40 @@ This is the part worth stating plainly rather than glossing over: a raw TCP list
 
 The honest center of gravity is step 2 (evaluating/adopting a wire-protocol library) and step 5 (TLS + the duplicated middleware surface) -- both need to be right before anything else matters, and both are the kind of thing that's only provable by testing against real clients, not by code review. Personal access tokens are small and independently useful regardless of how the rest lands. Overall this is comparable in size to the embedded-apps feature, maybe a bit larger given the protocol-correctness risk is external (a library we don't control) rather than internal.
 
-## 10. Suggested next step
+## 10. Trial of the protocol libraries (2026-12-14)
 
-Start with step 2: stand up buenavista (or pg-gateway) against a throwaway DuckDB and a real `psql`/Metabase to confirm it's a viable foundation, before writing any DKW-specific code.
+Throwaway servers over an in-memory DuckDB 2.0.1 in the studio's image, real clients: `psql` 13, psycopg 3, Metabase v0.65.9.4. No
+application code was changed. This replaces the assumptions in section 2.
+
+| | buenavista 0.5.0 (October 2024) | riffq 0.4.1 (November 2026, Rust core, Python callbacks) |
+|---|---|---|
+| Runs with our DuckDB | no (uses a removed method); yes after a patch | yes |
+| TLS | none, always declined | yes, but a client that declines TLS is still let in with its password |
+| Login | MD5 only, needs every password in clear text in memory | callback with user, password, address, database: fits tokens |
+| Plain queries in `psql` | yes (patched) | yes |
+| `psql` listings (`\dt`, `\dn`, `\l`, `\d table`) | all fail | work with its own catalogue, except `\d table` |
+| psycopg parameters | text, date and NULL fail | text, number and NULL work; a date parameter and decimals in binary format fail |
+| Cancel a query | not tested | the client's cancel never reaches our code: a query ran on for 189 s |
+| Metabase: connect, hand-written SQL | crashes on the driver's first (empty) query; works after a patch | works after answering one `SHOW` statement ourselves |
+| Metabase: finds tables and columns | no | not with its own catalogue; with that switched off and about ten rewrites of our own: tables yes, columns no (cause not found) |
+| Installing | plain Python | 286 MB unpacked, no ready build for Linux on Python 3.11: about ten minutes of Rust compilation in the image build |
+
+**What follows**
+- buenavista is not a base for this.
+- riffq works as the protocol layer only. Its catalogue callbacks do not say which user asks, so table names could not be limited per
+  user, and Metabase's queries fail on it. Its catalogue has to stay off; then every query reaches our code with its user.
+- **"DuckDB gives us the catalogue for free" (section 2) is wrong.** Metabase's own listing queries need rewrites and extra functions, one
+  set per tool and to be checked again with each release of that tool. This is the largest part of the work, not the protocol.
+- We need a small listener of our own in front of riffq: it requires TLS, checks the IP allowlist and network policies on the raw address
+  before anything else, and limits login attempts and message sizes.
+- Our own time limit per query, because a cancel does not arrive.
+- **The studio's shared DuckDB connection cannot be used** (section 4 says it can): these queries run on worker threads, and a DuckDB
+  connection is not safe across threads. Each session needs its own read-only connection with the user's catalogs attached, and each
+  query must run `result.sql` of the gateway, so the file and Delta log checks made since this proposal apply.
+
+**Recommendation:** do not build the gateway for Metabase now. If it is wanted later, in this order, each step useful on its own:
+1. personal access tokens (section 3), also useful for scripts;
+2. the listener, riffq and governed read-only queries for `psql` and Python;
+3. the listings Metabase needs, with a real Metabase in CI. Decide on this one after step 2.
+
+Not tested: Superset, DBeaver, load, and riffq's behaviour against hostile clients.

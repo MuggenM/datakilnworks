@@ -7,9 +7,9 @@ unset = `$WAREHOUSE_DIR/.metadata`, the old place, for tests and plain runs) hol
   portal_jwt_secret   the key supplier session tokens are signed with (web/auth.py); the studio's jwt_secret never reaches the portal
   portal_auth.db      sessions of supplier accounts (same table as web/sessions.py), sign-in challenges of the portal surface and
                       the suppliers' passkeys (same tables as web/webauthn_auth.py), `enrollment_claims` (an enrolment link a supplier
-                      used: the link itself stays in the studio's auth.db, which the portal reads only) and `outbox`
+                      used: the link itself stays in the studio's auth.db) and `outbox`
 
-The portal reads the studio's auth.db and .metadata read-only. What it has to tell the studio goes to the outbox: its audit events
+The portal reads what the studio publishes (web/portal_publish.py), never its databases. What it has to tell the studio goes to the outbox: its audit events
 (`portal_store.audit` with an `external` actor), PASSKEY_ENROLL_USED and the supplier's sign-in time. `ingest()` (the studio's
 portal_watch_tick every 15 s, and the portal reports before they read) moves them into portal_audit / governance_audit /
 users.last_login_at, keeping each event's own time. `migrate()` (init step and studio start) moves supplier passkeys and session rows
@@ -40,24 +40,45 @@ _ready_lock = threading.Lock()
 _ingest_lock = threading.Lock()
 
 
+# The portal runs as its own user (kernel_isolation.PORTAL_UID), the studio and the init container as root. The store stays ROOT's and is
+# shared with the portal's group, so a portal of the previous version (root without capabilities) can still read it after a rollback. The
+# folder is sticky: the portal makes and removes SQLite's journals there, but cannot replace root's files with links the studio would follow.
+DIR_MODE, DB_MODE, KEY_MODE, SHARED_DIR_MODE = 0o3770, 0o660, 0o640, 0o750
+
+
+def _share(path: str, mode: int) -> None:
+    """Gives a file or folder of a separate store to the portal's group (root only; OSError for a link)."""
+    if (os.getenv("DKW_PORTAL_STATE_DIR") or "").strip() and os.geteuid() == 0:
+        from web.kernel_isolation import share_with_portal
+        share_with_portal(path, mode)
+
+
+def _refuse_link(path: str) -> str:
+    if os.path.islink(path):
+        raise RuntimeError(f"{path} is a link: refused")
+    return path
+
+
 def state_dir() -> str:
     d = (os.getenv("DKW_PORTAL_STATE_DIR") or "").strip() or os.path.join(os.getenv("WAREHOUSE_DIR", "/workspace/warehouse"), ".metadata")
     if not os.path.isdir(d):
         os.makedirs(d, mode=0o700, exist_ok=True)
+        _share(d, DIR_MODE)
     return d
 
 
 def db_path() -> str:
-    return os.path.join(state_dir(), DB_FILE)
+    return _refuse_link(os.path.join(state_dir(), DB_FILE))
 
 
 def signing_key() -> str:
-    """The portal's session signing key, created once (O_EXCL, 0600, racing processes agree)."""
-    path = os.path.join(state_dir(), KEY_FILE)
+    """The portal's session signing key, created once (O_EXCL, racing processes agree), readable by root and the portal's group only."""
+    path = _refuse_link(os.path.join(state_dir(), KEY_FILE))
     try:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w") as f:
             f.write(secrets.token_hex(32))
+        _share(path, KEY_MODE)
     except FileExistsError:
         pass
     for _ in range(50):
@@ -95,9 +116,10 @@ def conn() -> sqlite3.Connection:
             if path not in _ready:
                 _init(c)
                 try:
-                    os.chmod(path, 0o600)
+                    os.chmod(path, 0o600)                  # not the portal's to change in its own container: already 0660, see _share
                 except OSError:
                     pass
+                _share(path, DB_MODE)
                 _ready.add(path)
     return c
 
@@ -220,28 +242,30 @@ SHARED_SECRETS = ("governance_salt",)
 
 
 def share_secrets() -> list:
-    """STUDIO side: copies the few compute-shared values the portal needs (governance_salt) into `<state dir>/shared/` (0600, atomic
-    replace, only when different). Only when the studio has both DKW_COMPUTE_SECRETS_DIR and DKW_PORTAL_STATE_DIR: otherwise the portal
+    """STUDIO side: copies the few compute-shared values the portal needs (governance_salt) into `<state dir>/shared/` (for the
+    portal's group only, atomic replace, only when different). Only when the studio has both DKW_COMPUTE_SECRETS_DIR and DKW_PORTAL_STATE_DIR: otherwise the portal
     reads them where they are (.metadata, read-only). Returns the names copied."""
     if not (os.getenv("DKW_COMPUTE_SECRETS_DIR") or "").strip() or not (os.getenv("DKW_PORTAL_STATE_DIR") or "").strip():
         return []
     from web.secrets_store import load_or_create_secret
     target = os.path.join(state_dir(), SHARED_DIR)
-    os.makedirs(target, mode=0o700, exist_ok=True)
+    os.makedirs(_refuse_link(target), mode=0o700, exist_ok=True)
+    _share(target, SHARED_DIR_MODE)
     copied = []
     for name in SHARED_SECRETS:
         value = load_or_create_secret(name)
         dst = os.path.join(target, name)
-        try:
+        if os.path.isfile(dst) and not os.path.islink(dst):
             with open(dst) as f:
-                if f.read().strip() == value:
-                    continue
-        except FileNotFoundError:
-            pass
-        tmp = dst + ".tmp"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                same = f.read().strip() == value
+            if same:
+                _share(dst, KEY_MODE)
+                continue
+        tmp = f"{dst}.{secrets.token_hex(4)}.tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, "w") as f:
             f.write(value)
+        _share(tmp, KEY_MODE)
         os.replace(tmp, dst)
         copied.append(name)
     return copied
@@ -256,6 +280,10 @@ def migrate() -> Dict[str, int]:
     if studio_data_readonly():
         return {"passkeys": 0, "sessions": 0}
     share_secrets()
+    signing_key()
+    conn().close()
+    for path, mode in ((state_dir(), DIR_MODE), (db_path(), DB_MODE), (os.path.join(state_dir(), KEY_FILE), KEY_MODE)):
+        _share(path, mode)                                 # a store made by an older version was root's alone
     a = auth.get_db_connection()
     p = conn()
     try:

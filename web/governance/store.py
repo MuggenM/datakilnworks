@@ -207,12 +207,20 @@ _tls = threading.local()
 
 def _reader() -> sqlite3.Connection:
     """A per-thread, per-path read connection: opening SQLite (plus PRAGMAs) on every version check cost ~0.4 ms."""
+    from web.secrets_store import connect_sqlite, studio_data_readonly
     conn = getattr(_tls, "conn", None)
-    if conn is None or getattr(_tls, "path", None) != GOV_DB_PATH:
-        os.makedirs(METADATA_DIR, exist_ok=True)
-        conn = sqlite3.connect(GOV_DB_PATH, timeout=15.0)
+    ino = None
+    if studio_data_readonly():                  # the supplier portal: each publication replaces the file (web/portal_publish.py)
+        st = os.stat(GOV_DB_PATH)
+        ino = (st.st_dev, st.st_ino, st.st_mtime_ns)
+    if conn is None or getattr(_tls, "path", None) != GOV_DB_PATH or getattr(_tls, "ino", None) != ino:
+        if ino is None:
+            os.makedirs(METADATA_DIR, exist_ok=True)
+        if conn is not None and ino is not None:
+            conn.close()
+        conn = connect_sqlite(GOV_DB_PATH, timeout=15.0)
         conn.row_factory = sqlite3.Row
-        _tls.conn, _tls.path = conn, GOV_DB_PATH
+        _tls.conn, _tls.path, _tls.ino = conn, GOV_DB_PATH, ino
     return conn
 
 
