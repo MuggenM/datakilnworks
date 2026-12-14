@@ -374,16 +374,20 @@ class OneLakeCatalog:
             # Replace table references with delta_scan
             modified_sql = sql
             for table_name in self.list_tables():
+                if table_name not in sql:
+                    continue
                 # OneLake tables are directly under Tables/ (verified directly, see test_connection)
                 table_url = f"abfss://{self.workspace}@onelake.dfs.fabric.microsoft.com/{self.lakehouse}/Tables/{table_name}"
-                # Replace table name with delta_scan
+                # Replace table name with a scan of its checked log (the lakehouse's writers decide what the log names)
+                from web import remote_logs
+                scan = f"delta_scan({remote_logs.literal(remote_logs.mirror(table_url, conn))})"
                 modified_sql = modified_sql.replace(
                     f"{self.catalog_id}.{table_name}",
-                    f"delta_scan('{table_url}')"
+                    scan
                 )
                 modified_sql = modified_sql.replace(
                     f"{table_name}",
-                    f"delta_scan('{table_url}')"
+                    scan
                 )
 
             result = conn.execute(modified_sql).df()

@@ -61,6 +61,9 @@ def max_age_seconds() -> float:
 
 def public_text(text: str) -> str:
     """A message with pin folders replaced by the place the user named."""
+    if "remote_logs" in text:
+        from web import remote_logs
+        text = remote_logs.public_text(text)
     return _PIN_TEXT.sub("/", text) if "scan_pins" in text else text
 
 

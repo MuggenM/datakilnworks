@@ -1630,8 +1630,9 @@ async def cron_scheduler_loop():
                 except Exception as e:
                     logger.warning(f"Error evaluating the schedule of job {job['id']}: {e}")
             await asyncio.to_thread(check_table_triggers)
-            from web import scan_pins
+            from web import remote_logs, scan_pins
             await asyncio.to_thread(scan_pins.prune)
+            await asyncio.to_thread(remote_logs.prune)
         except Exception as e:
             logger.error(f"Error in scheduler loop: {e}")
 

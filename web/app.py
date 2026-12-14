@@ -3204,7 +3204,8 @@ async def get_table_details(schema_name: str, table_name: str, catalog: Optional
                     pass
 
                 if is_delta and target_s3_path:
-                    query_target = f"delta_scan('{target_s3_path}')"
+                    from web import remote_logs
+                    query_target = f"delta_scan({remote_logs.literal(remote_logs.mirror(target_s3_path, raw_conn))})"
                     location = target_s3_path
                     try:
                         from web.mounts import get_s3_storage_options
@@ -3309,6 +3310,10 @@ async def get_table_details(schema_name: str, table_name: str, catalog: Optional
                     "Attached Catalog": catalog
                 }
             }
+        except HTTPException:
+            raise
+        except scan_pins.PinError as e:
+            raise HTTPException(status_code=403, detail=str(e))
         except Exception as e:
             logger.error(f"Error inspecting federated table: {e}")
             raise HTTPException(status_code=500, detail=f"Failed to inspect federated table: {str(e)}")
@@ -3443,6 +3448,10 @@ async def preview_table(schema_name: str, table_name: str, limit: int = 50, vers
                 "is_federated": True,
                 "mount_type": m["type"]
             }
+        except HTTPException:
+            raise
+        except scan_pins.PinError as e:
+            raise HTTPException(status_code=403, detail=str(e))
         except Exception as e:
             logger.error(f"Error previewing federated table: {e}")
             raise HTTPException(status_code=500, detail=f"Failed to preview federated table: {str(e)}")
@@ -4863,7 +4872,8 @@ async def ingest_create(payload: IngestCommitRequest, request: Request):
                 attach_mount_to_duckdb(conn, cat)
                 clean_view = f"{target_catalog}_{schema_clean}_{table_clean}".replace("-", "_").replace(".", "_")
                 try:
-                    conn.sql(f"CREATE OR REPLACE VIEW {clean_view} AS SELECT * FROM delta_scan('{s3_table_uri}')")
+                    from web import remote_logs
+                    conn.sql(f"CREATE OR REPLACE VIEW {clean_view} AS {remote_logs.view_body(s3_table_uri, conn.con)}")
                 except Exception as e:
                     logger.debug(f"Notice registering S3 delta view: {e}")
 

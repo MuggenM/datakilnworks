@@ -8,6 +8,8 @@ from typing import Dict, Any, List, Optional
 import duckdb
 from fastapi import HTTPException
 
+from web import remote_logs
+
 logger = logging.getLogger("localspark.mounts")
 
 WAREHOUSE_DIR = os.getenv("WAREHOUSE_DIR", "/workspace/warehouse")
@@ -548,6 +550,10 @@ def test_mount_connection(mount_data: Dict[str, Any]) -> Dict[str, Any]:
             pass
 
 
+def _ident(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
 def attach_mount_to_duckdb(conn, mount: Dict[str, Any], force_reconnect: bool = False) -> bool:
     """Attaches a single storage mount to a live DuckDB connection or duckrun DuckSession."""
     if not mount.get("enabled", True):
@@ -632,7 +638,8 @@ def attach_mount_to_duckdb(conn, mount: Dict[str, Any], force_reconnect: bool = 
 
             so = get_s3_storage_options(config)
 
-            # 1. Attach S3 Lakehouse catalog in DuckSession if available
+            # 1. Attach S3 Lakehouse catalog in DuckSession if available (its views read checked logs: web/remote_logs.py)
+            remote_logs.install()
             if hasattr(conn, "_catalogs"):
                 if catalog_name not in conn._catalogs:
                     try:
@@ -678,12 +685,13 @@ def attach_mount_to_duckdb(conn, mount: Dict[str, Any], force_reconnect: bool = 
                         tbl = parts[0]
 
                     try:
-                        raw_conn.execute(f"CREATE SCHEMA IF NOT EXISTS \"{catalog_name}\".\"{sch}\";")
-                        raw_conn.execute(f"CREATE OR REPLACE VIEW \"{catalog_name}\".\"{sch}\".\"{tbl}\" AS SELECT * FROM delta_scan('{table_path}');")
+                        body = remote_logs.view_body(table_path, raw_conn)
+                        raw_conn.execute(f"CREATE SCHEMA IF NOT EXISTS \"{catalog_name}\".{_ident(sch)};")
+                        raw_conn.execute(f"CREATE OR REPLACE VIEW \"{catalog_name}\".{_ident(sch)}.{_ident(tbl)} AS {body};")
                         if sch != "dbo":
-                            raw_conn.execute(f"CREATE OR REPLACE VIEW \"{catalog_name}\".dbo.\"{tbl}\" AS SELECT * FROM delta_scan('{table_path}');")
-                        raw_conn.execute(f"CREATE OR REPLACE VIEW \"{catalog_name}_{sch}_{tbl}\" AS SELECT * FROM delta_scan('{table_path}');")
-                        raw_conn.execute(f"CREATE OR REPLACE VIEW \"{catalog_name}_{tbl}\" AS SELECT * FROM delta_scan('{table_path}');")
+                            raw_conn.execute(f"CREATE OR REPLACE VIEW \"{catalog_name}\".dbo.{_ident(tbl)} AS {body};")
+                        raw_conn.execute(f"CREATE OR REPLACE VIEW {_ident(f'{catalog_name}_{sch}_{tbl}')} AS {body};")
+                        raw_conn.execute(f"CREATE OR REPLACE VIEW {_ident(f'{catalog_name}_{tbl}')} AS {body};")
                     except Exception as e_v:
                         logger.debug(f"View creation notice for Delta table {table_path}: {e_v}")
             except Exception as e_dt:
@@ -699,12 +707,13 @@ def attach_mount_to_duckdb(conn, mount: Dict[str, Any], force_reconnect: bool = 
                     base_name = os.path.basename(file_path).replace(".parquet", "").replace("-", "_").replace(".", "_")
                     exact_name = os.path.basename(file_path)
                     try:
-                        raw_conn.execute(f"CREATE OR REPLACE VIEW \"{catalog_name}\".dbo.\"{base_name}\" AS SELECT * FROM read_parquet('{file_path}');")
-                        raw_conn.execute(f"CREATE OR REPLACE VIEW \"{catalog_name}\".dbo.\"{exact_name}\" AS SELECT * FROM read_parquet('{file_path}');")
+                        body = f"SELECT * FROM read_parquet({remote_logs.literal(file_path)})"     # object names are somebody's text
+                        raw_conn.execute(f"CREATE OR REPLACE VIEW \"{catalog_name}\".dbo.{_ident(base_name)} AS {body};")
+                        raw_conn.execute(f"CREATE OR REPLACE VIEW \"{catalog_name}\".dbo.{_ident(exact_name)} AS {body};")
                         if bucket:
-                            raw_conn.execute(f"CREATE OR REPLACE VIEW \"{catalog_name}\".\"{bucket}\".\"{base_name}\" AS SELECT * FROM read_parquet('{file_path}');")
-                            raw_conn.execute(f"CREATE OR REPLACE VIEW \"{catalog_name}\".\"{bucket}\".\"{exact_name}\" AS SELECT * FROM read_parquet('{file_path}');")
-                        raw_conn.execute(f"CREATE OR REPLACE VIEW \"{catalog_name}_{base_name}\" AS SELECT * FROM read_parquet('{file_path}');")
+                            raw_conn.execute(f"CREATE OR REPLACE VIEW \"{catalog_name}\".\"{bucket}\".{_ident(base_name)} AS {body};")
+                            raw_conn.execute(f"CREATE OR REPLACE VIEW \"{catalog_name}\".\"{bucket}\".{_ident(exact_name)} AS {body};")
+                        raw_conn.execute(f"CREATE OR REPLACE VIEW {_ident(f'{catalog_name}_{base_name}')} AS {body};")
                     except Exception:
                         pass
             except Exception as e_pq:
@@ -905,7 +914,7 @@ def get_mount_catalogs_metadata(conn) -> List[Dict[str, Any]]:
 
                     row_count = None
                     try:
-                        row_count = raw_conn.execute(f"SELECT COUNT(*) FROM delta_scan('{dt_path}')").fetchone()[0]
+                        row_count = raw_conn.execute(f"SELECT COUNT(*) FROM delta_scan({remote_logs.literal(remote_logs.mirror(dt_path, raw_conn))})").fetchone()[0]
                     except Exception:
                         pass
 
