@@ -3,8 +3,9 @@ The supplier portal: a second ASGI app (`uvicorn web.portal:portal`, compose ser
 suppliers and mounts ONLY the portal routes (`PORTAL_ROUTES`, checked exactly by scratch/test_portal_surface.py). Design:
 proposals/supplier-portal.md.
 
-It reads the studio's accounts (auth.db) and .metadata READ-ONLY (DKW_STUDIO_DATA_READONLY, read-only mounts) and never imports
-web.app: nothing of the studio's 600+ routes can be reached through it. What it writes (its sessions, signed with its own key; sign-in
+It reads only what the studio PUBLISHES for it (web/portal_publish.py: the suppliers, their audiences, the released apps and the rules on
+them; its WAREHOUSE_DIR is that folder, read-only, with the released copies mounted at .portal), never the studio's own databases, tables
+or .metadata, and runs as its own user (uid 29998). When the publication is out of date it closes (_portal_data_age). It never imports web.app: nothing of the studio's 600+ routes can be reached through it. What it writes (its sessions, signed with its own key; sign-in
 challenges; the suppliers' passkeys; claimed enrolment links; its audit events) is in its own store, web/portal_state.py. Only `external` accounts are served (`auth.session_user(..., surface="portal")`), and the studio
 refuses those, so each process only ever serves its own kind of account. Sessions travel in the portal's own cookie
 (`dkw_portal_session`; cookies ignore ports, so on one host the studio's cookie would otherwise reach the portal), never as a
@@ -12,7 +13,7 @@ bearer token. There is no password sign-in: a supplier enrols through a single-u
 portal's own hostname (`WEBAUTHN_RP_ID` / `WEBAUTHN_ORIGINS` of the portal service).
 
 The shared security middlewares (web/http_security.py: security headers with the portal CSP, IP allowlist, CSRF, network policy)
-wrap the portal's own gates: PORTAL=off (503 everywhere), a 64 KB body cap, and default deny for /portal/api/*.
+wrap the portal's own gates: PORTAL=off (503 everywhere), the age of the published data, a 64 KB body cap, and default deny for /portal/api/*.
 """
 
 import asyncio
@@ -131,6 +132,18 @@ async def _portal_body_cap(request: Request, call_next):
                 n = BODY_CAP + 1
             if n > BODY_CAP:
                 return JSONResponse(status_code=413, content={"detail": "The request is too large."})
+    return await call_next(request)
+
+
+@portal.middleware("http")
+async def _portal_data_age(request: Request, call_next):
+    """The portal answers from what the studio published (web/portal_publish.py). When that is older than PORTAL_DATA_MAX_AGE, missing or
+    unreadable, nothing is answered from it: rules and accounts may have changed since. Only signing out still works."""
+    path = request.url.path
+    if path.startswith("/portal/api/") and path != "/portal/api/auth/logout":
+        from web import portal_publish
+        if not await asyncio.to_thread(portal_publish.is_current):
+            return JSONResponse(status_code=503, content={"detail": "The portal is being updated. Try again in a few minutes."}, headers={"Retry-After": "30"})
     return await call_next(request)
 
 

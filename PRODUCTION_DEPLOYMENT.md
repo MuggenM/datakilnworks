@@ -61,7 +61,7 @@ the studio's node. Spreading them needs `ReadWriteMany` storage; check its file 
 - [ ] Change the bootstrap password, then remove the hash from the environment. Use MFA or passkeys, and require MFA for local and LDAP
       accounts with the two-factor policy. Single sign-on accounts use their provider's.
 - [ ] Keys are apart from the data (`DKW_SECRETS_DIR` and `DKW_COMPUTE_SECRETS_DIR` in Compose, the `keys` volume in Helm).
-- [ ] The supplier portal gets no studio key: in Compose it mounts only the `accounts` folder of `dkw-secrets` (read-only) and its own `dkw-portal-state`; keep it that way in an override (no `dkw-secrets` or `dkw-compute-secrets` mount on the portal).
+- [ ] The supplier portal sees only what the studio publishes for it: in Compose it mounts `dkw-portal-data` and `warehouse/.portal` (both read-only) and its own `dkw-portal-state`, and runs as user 29998; keep it that way in an override (no `warehouse`, `dkw-secrets` or `dkw-compute-secrets` mount and no other user on the portal). `dkw-portal-data` needs no backup.
 - [ ] Compute nodes have no published ports. Only administrators can set the address of a SQL warehouse's compute node.
 - [ ] Restricted data is in its own catalog, and masks and row filters are tested with *Preview as user*. Every user and power user can read and
       change the default `warehouse` catalog.
@@ -70,8 +70,8 @@ the studio's node. Spreading them needs `ReadWriteMany` storage; check its file 
 - [ ] Nothing but `container-controller` has the Docker socket. Leave that service out if you do not need it.
 - [ ] Supplier portal: its own host name, `PORTAL_PUBLIC_URL` and `PORTAL_RP_ID` set before the first invitation (passkeys belong to that
       host name). Set `PORTAL=off` when you do not use it.
-- [ ] Supplier portal on the internet: keep the Compose lockdown of `datakilnworks-portal` (no capabilities, read-only root and code,
-      warehouse read-only except `.metadata`, rotated logs; `scratch/test_portal_compose.py` checks it) and add a rate limit at your
+- [ ] Supplier portal on the internet: keep the Compose lockdown of `datakilnworks-portal` (no capabilities, its own user, read-only root and code,
+      only the published folder and the released copies, rotated logs; `scratch/test_portal_compose.py` checks it) and add a rate limit at your
       proxy too (the portal limits sign-in steps per address itself, `PORTAL_SIGNIN_PER_MINUTE`). Keep the studio's own host on an
       internal network: the global IP allowlist applies to both, so lock the studio down at the proxy, not with that list.
 - [ ] On Kubernetes, `networkPolicy.enabled` with a network plugin that enforces it.

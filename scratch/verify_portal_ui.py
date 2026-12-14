@@ -31,7 +31,7 @@ NET = os.getenv("DOCKER_NETWORK") or "pui_net"
 def cleanup():
     for c in ("puistudio", "puiportal"):
         sh("docker", "rm", "-f", c)
-    sh("docker", "volume", "rm", "-f", "pui_wh", "pui_sec", "pui_cmp", "pui_pst")
+    sh("docker", "volume", "rm", "-f", "pui_wh", "pui_sec", "pui_cmp", "pui_pst", "pui_pub")
     if not os.getenv("DOCKER_NETWORK"):
         sh("docker", "network", "rm", "pui_net")
 
@@ -50,28 +50,32 @@ common = ["--network", NET, "-v", "pui_wh:/workspace/warehouse", "-v", f"{ROOT}/
           "-v", "pui_pst:/workspace/portal-state", "-e", "DKW_PORTAL_STATE_DIR=/workspace/portal-state",
           "-e", f"PORTAL_PUBLIC_URL={PORTAL}", "-e", f"STUDIO_PUBLIC_URL={STUDIO}", "-e", "WH_STARTER_ENDPOINT=http://127.0.0.1:9", "-e", "WH_ANALYTICS_ENDPOINT=http://127.0.0.1:9",
           "-e", "WH_ETL_ENDPOINT=http://127.0.0.1:9", "-e", "CONTROLLER_URL=http://127.0.0.1:9"]
-# the compose layout: keys in pui_sec with auth.db in its accounts/ subfolder, compute keys in pui_cmp, the portal's store in pui_pst
+# the compose layout: keys in pui_sec with auth.db in its accounts/ subfolder, compute keys in pui_cmp, the portal's store in pui_pst, what the
+# studio publishes for the portal in pui_pub
 studio_only = ["-v", "pui_sec:/workspace/secrets", "-e", "DKW_SECRETS_DIR=/workspace/secrets", "-e", "DKW_ACCOUNTS_DIR=/workspace/secrets/accounts",
-               "-v", "pui_cmp:/workspace/compute-secrets", "-e", "DKW_COMPUTE_SECRETS_DIR=/workspace/compute-secrets"]
+               "-v", "pui_cmp:/workspace/compute-secrets", "-e", "DKW_COMPUTE_SECRETS_DIR=/workspace/compute-secrets",
+               "-v", "pui_pub:/workspace/portal-data", "-e", "DKW_PORTAL_DATA_DIR=/workspace/portal-data"]
+r = sh("docker", "run", "--rm", "--name", "puistudio", *common, *studio_only, "-e", "INIT_ADMIN_USERNAME=admin", "-e", f"INIT_ADMIN_PASSWORD_HASH={HASH}", IMAGE, "python", "-m", "web.init")
+check("the init container succeeds, as in compose", r.returncode == 0, (r.stdout + r.stderr)[-1500:])
 r = sh("docker", "run", "-d", "--name", "puistudio", "-p", "127.0.0.1:8123:8891", *common, *studio_only, "-e", "INIT_ADMIN_USERNAME=admin", "-e", f"INIT_ADMIN_PASSWORD_HASH={HASH}",
        IMAGE, "python", "-m", "uvicorn", "web.app:app", "--host", "0.0.0.0", "--port", "8891", "--no-proxy-headers")
 check("the studio container starts", r.returncode == 0, r.stderr[-300:])
 try:
     for _ in range(120):
         if sh("curl", "-s", "-o", "/dev/null", "-f", f"{STUDIO}/healthz").returncode == 0 and \
-                sh("docker", "exec", "puistudio", "python", "-c", "import sqlite3;sqlite3.connect('/workspace/secrets/accounts/auth.db').execute('select 1 from users')").returncode == 0:
+                sh("docker", "exec", "puistudio", "python", "-c", "import sqlite3;sqlite3.connect('/workspace/secrets/accounts/auth.db').execute('select 1 from users')").returncode == 0 and \
+                sh("docker", "exec", "puistudio", "test", "-f", "/workspace/portal-data/published.json").returncode == 0:
             break
         time.sleep(1)
     time.sleep(2)
     # The portal runs locked down like the compose service (security check P2 + its own store, 2026-12-07): no capabilities, no new
-    # privileges, a read-only root (temp files and DuckDB's downloaded extensions in tmpfs), its code and the WHOLE warehouse read-only,
-    # the accounts read-only (the accounts/ subfolder of the keys volume, no key), its own store writable, governance_salt from its shared/.
-    portal_common = [a.replace("pui_wh:/workspace/warehouse", "pui_wh:/workspace/warehouse:ro").replace(f"{ROOT}/web:/workspace/web", f"{ROOT}/web:/workspace/web:ro")
+    # privileges, a read-only root (temp files and DuckDB's downloaded extensions in tmpfs), its own user, its code read-only, as warehouse only
+    # the folder the studio publishes and the released copies (both read-only), its own store writable, governance_salt from its shared/.
+    portal_common = [a.replace("pui_wh:/workspace/warehouse", "pui_pub:/workspace/warehouse:ro").replace(f"{ROOT}/web:/workspace/web", f"{ROOT}/web:/workspace/web:ro")
                      for a in common]
     r = sh("docker", "run", "-d", "--name", "puiportal", "-p", "127.0.0.1:8124:8000", *portal_common,
-           "--mount", "type=volume,src=pui_sec,dst=/workspace/accounts,volume-subpath=accounts,readonly",
-           "-e", "DKW_ACCOUNTS_DIR=/workspace/accounts", "-e", "DKW_COMPUTE_SECRETS_DIR=/workspace/portal-state/shared", "-e", "DKW_STUDIO_DATA_READONLY=true",
-           "--read-only", "--tmpfs", "/tmp:size=256m", "--tmpfs", "/root/.duckdb:size=512m,exec", "--cap-drop", "ALL",
+           "--mount", "type=volume,src=pui_wh,dst=/workspace/warehouse/.portal,volume-subpath=.portal,readonly", "--user", "29998:29998", "-e", "HOME=/home/portal", "-e", "DKW_COMPUTE_SECRETS_DIR=/workspace/portal-state/shared", "-e", "DKW_STUDIO_DATA_READONLY=true",
+           "--read-only", "--tmpfs", "/tmp:size=256m", "--tmpfs", "/home/portal:size=512m,exec,uid=29998,gid=29998,mode=0700", "--cap-drop", "ALL",
            "--security-opt", "no-new-privileges:true", "--pids-limit", "1024",
            "-e", "WEBAUTHN_RP_ID=localhost", "-e", f"WEBAUTHN_ORIGINS={PORTAL}",
            IMAGE, "python", "-m", "uvicorn", "web.portal:portal", "--host", "0.0.0.0", "--port", "8000", "--no-proxy-headers", "--no-server-header")
@@ -85,10 +89,9 @@ try:
     check("...nor the warehouse's tables", not w("/workspace/warehouse/.probe"))
     check("...nor its own root file system", not w("/usr/local/.probe"))
     check("...nor .metadata (jobs, dashboards, masks)", not w("/workspace/warehouse/.metadata/.probe"))
-    check("...nor the accounts (auth.db)", not w("/workspace/accounts/.probe"))
-    keys = sh("docker", "exec", "puiportal", "sh", "-c", "ls /workspace/secrets /workspace/compute-secrets /workspace/accounts /workspace/portal-state/shared 2>&1").stdout
-    check("...it sees no studio or compute key (only auth.db and governance_salt)", "jwt_secret" not in keys and "compute_token" not in keys and "mounts.key" not in keys
-          and "auth.db" in keys and "governance_salt" in keys, keys)
+    inside = sh("docker", "exec", "puiportal", "sh", "-c", "id -u; ls -A /workspace /workspace/warehouse /workspace/warehouse/.metadata /workspace/portal-state/shared 2>&1").stdout
+    check("...it runs as its own user and sees no table, key or database of the studio's", inside.startswith("29998") and "secrets" not in inside and "accounts" not in inside
+          and "dbo" not in inside and "history.db" not in inside and "published.json" in inside and "governance_salt" in inside, inside)
     check("...and writes only its own store", w("/workspace/portal-state/.probe"))
     hdr = sh("curl", "-s", "-D", "-", "-o", "/dev/null", f"{PORTAL}/").stdout.lower()
     check("no Server header names the software", "\nserver:" not in hdr, hdr[:300])
@@ -100,6 +103,8 @@ c = auth.get_db_connection(); c.execute('UPDATE users SET must_change_password =
 auth.create_user('appr', 'approverpw1', 'Approver', role='release_approver')
 t = groups.create_group('release approvers', '', 'admin'); portal_admin.set_approver_team(t['id'], 'admin')
 groups.add_members(t['id'], [auth.get_user_by_username('appr')['id']], 'admin')
+from web.governance import policies
+policies.create_policy({{'name': 'some other column', 'tag_key': 'pii', 'mask_type': 'null'}}, 'admin')    # any policy makes every supplier's query a governed one
 os.makedirs('/workspace/warehouse/dbo', exist_ok=True)
 write_deltalake('/workspace/warehouse/dbo/orders', pa.table({{'id': [1, 2, 3, 4], 'amount': [10.0, 20.0, 30.0, 40.0], 'note': ['=1+1', {XSS!r}, 'plain', 'other']}}))
 """)
@@ -342,11 +347,34 @@ print(d['id'])
         ap.click("[data-dataset=orders] [data-testid=portal-ds-withdraw]")
         ap.wait_for_function("() => { const e = document.querySelector('[data-dataset=orders] [data-testid=portal-ds-state]'); return e && e.textContent.trim() === 'withdrawn'; }", timeout=15000)
         check("the admin sees the release withdrawn", ap.inner_text("[data-dataset=orders] [data-testid=portal-ds-state]").strip() == "withdrawn")
-        sp.goto(PORTAL, wait_until="networkidle")
-        sp.wait_for_selector("#home", state="visible")
-        check("after a reload the app is gone", sp.locator("[data-testid=app-list] [data-app]").count() == 0)
+        data = sp.evaluate(f"async () => {{ const a = (await (await fetch('/portal/api/apps/{app_id}')).json()).app; if (!a) return 'gone'; const w = a.widgets.find(x => x.type === 'table'); "
+                           f"return (await fetch('/portal/api/apps/{app_id}/widgets/' + w.id + '/query', {{method: 'POST', headers: {{'Content-Type': 'application/json'}}, body: '{{}}'}})).status; }}")
+        check("from that moment no data is answered", data in ("gone", 404, 503), data)
+        t0 = time.time()
+        while time.time() - t0 < 10:                            # the studio publishes the change within a second or so
+            sp.goto(PORTAL, wait_until="networkidle")
+            sp.wait_for_selector("#home", state="visible")
+            if sp.locator("[data-testid=app-list] [data-app]").count() == 0:
+                break
+            time.sleep(0.5)
+        check("within seconds the app is gone after a reload", sp.locator("[data-testid=app-list] [data-app]").count() == 0, round(time.time() - t0, 1))
         st = sp.evaluate(f"async () => (await fetch('/portal/api/apps/{app_id}/widgets/x/query', {{method: 'POST', headers: {{'Content-Type': 'application/json'}}, body: '{{}}'}})).status")
         check("...and its queries are refused", st in (404, 503), st)
+
+        # ---------------- the studio stops publishing
+        print("the portal without a current publication")
+        sh("docker", "pause", "puistudio")
+        sh("docker", "run", "--rm", "-v", "pui_pub:/d", IMAGE, "python", "-c", "import json; p = '/d/published.json'; d = json.load(open(p)); d['at'] -= 3600; json.dump(d, open(p, 'w'))")
+        sp.goto(PORTAL, wait_until="networkidle")
+        sp.wait_for_function("() => { const e = document.querySelector('#error'); return e && !e.hidden && e.textContent.includes('being updated'); }", timeout=10000)
+        check("with old data the page says it is being updated", "being updated" in sp.inner_text("#error"))
+        sp.screenshot(path=f"{ART}/portal_being_updated.png")
+        sh("docker", "unpause", "puistudio")
+        for _ in range(20):
+            if sp.evaluate("async () => (await fetch('/portal/api/me')).status") == 200:
+                break
+            time.sleep(0.5)
+        check("...and works again by itself, still signed in", sp.evaluate("async () => (await fetch('/portal/api/me')).status") == 200)
 
         # ---------------- the supplier on the studio
         print("the supplier's session on the studio")

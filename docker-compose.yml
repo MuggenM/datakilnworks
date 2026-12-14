@@ -24,10 +24,12 @@ services:
       # on the first start; removing these variables afterwards is refused (a `.moved` marker), never answered with fresh keys.
       - DKW_SECRETS_DIR=/workspace/secrets
       - DKW_COMPUTE_SECRETS_DIR=/workspace/compute-secrets
-      # auth.db in its own subfolder of dkw-secrets (moved there automatically), so the supplier portal can be given it read-only
-      # without any key; the portal's own store (its session key, supplier sessions and passkeys, its outbox) on dkw-portal-state.
+      # auth.db in its own subfolder of dkw-secrets (moved there automatically); the supplier portal's own store (its session key,
+      # supplier sessions and passkeys, its outbox) on dkw-portal-state; what the portal may read of the studio's data is published
+      # into dkw-portal-data every few seconds (web/portal_publish.py).
       - DKW_ACCOUNTS_DIR=/workspace/secrets/accounts
       - DKW_PORTAL_STATE_DIR=/workspace/portal-state
+      - DKW_PORTAL_DATA_DIR=/workspace/portal-data
       # Server-side sessions (web/sessions.py): minutes of inactivity after which a session ends (0 = only the 24 h lifetime).
       - SESSION_IDLE_MINUTES=${SESSION_IDLE_MINUTES:-0}
       # Users' own models (model.pkl / model.joblib) are opened only in the model-runner service (no network, no data, no keys), reached
@@ -96,6 +98,7 @@ services:
       - dkw-secrets:/workspace/secrets
       - dkw-compute-secrets:/workspace/compute-secrets
       - dkw-portal-state:/workspace/portal-state
+      - dkw-portal-data:/workspace/portal-data
       - sandbox-secret:/run/sandbox:ro
       - controller-secret:/run/controller:ro
       - model-runner-sock:/run/model-runner
@@ -114,8 +117,8 @@ services:
     restart: unless-stopped
 
   # The supplier portal (web/portal.py, proposals/supplier-portal.md): a second process from the same image that mounts ONLY the portal
-  # routes (passkey sign-in for outside suppliers, their released data). It shares the accounts, sessions and warehouse with the studio,
-  # refuses every internal account, and has no Docker socket, sandbox or controller network. PORTAL=off answers 503 everywhere.
+  # routes (passkey sign-in for outside suppliers, their released data). It reads only what the studio publishes for it, refuses every
+  # internal account, and has no Docker socket, sandbox or controller network. PORTAL=off answers 503 everywhere.
   # A supplier's passkey belongs to the portal's own hostname: set PORTAL_PUBLIC_URL and PORTAL_RP_ID to the address suppliers use.
   datakilnworks-portal:
     image: localspark-lakehouse-notebook
@@ -133,14 +136,16 @@ services:
     ports:
       - "${PORTAL_PORT:-8892}:8000"
     # The portal faces outside suppliers: a code bug in it (or one of its libraries) must not become the studio's (security check
-    # 2026-12-06, scratch/test_portal_compose.py). No capabilities, no new privileges, a read-only root (temp files and DuckDB's
-    # downloaded extensions in tmpfs), its code read-only, the whole warehouse read-only (.metadata too), the accounts (auth.db) read-only
-    # and none of the studio's keys: it signs its sessions with its own key and writes only its own store, dkw-portal-state (web/portal_state.py;
-    # governance_salt is copied into its shared/ folder by the studio, the compute keys never reach it). scratch/verify_portal_ui.py runs it this way.
+    # 2026-12-06, scratch/test_portal_compose.py). Its own user (29998, PORTAL_UID in web/kernel_isolation.py), no capabilities, no new
+    # privileges, a read-only root (temp files and DuckDB's downloaded extensions in tmpfs), its code read-only. Its warehouse is the folder
+    # the studio publishes for it (dkw-portal-data, web/portal_publish.py) with the released copies at .portal, both read-only: no table, no
+    # .metadata, no auth.db and no key of the studio's is in this container. It signs its sessions with its own key and writes only its own
+    # store, dkw-portal-state (web/portal_state.py). scratch/verify_portal_ui.py runs it this way.
+    user: "29998:29998"
     read_only: true
     tmpfs:
       - /tmp:size=256m
-      - /root/.duckdb:size=512m,exec
+      - /home/portal:size=512m,exec,uid=29998,gid=29998,mode=0700
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     logging:
@@ -149,8 +154,8 @@ services:
         max-size: "10m"
         max-file: "3"
     environment:
+      - HOME=/home/portal
       - WAREHOUSE_DIR=/workspace/warehouse
-      - DKW_ACCOUNTS_DIR=/workspace/accounts
       - DKW_PORTAL_STATE_DIR=/workspace/portal-state
       - DKW_COMPUTE_SECRETS_DIR=/workspace/portal-state/shared
       - DKW_STUDIO_DATA_READONLY=true
@@ -163,14 +168,9 @@ services:
       - IP_ALLOWLIST_OVERRIDE=${IP_ALLOWLIST_OVERRIDE:-}
       - COOKIE_SECURE=${PORTAL_COOKIE_SECURE:-auto}
     volumes:
-      - ./warehouse:/workspace/warehouse:ro
+      - dkw-portal-data:/workspace/warehouse:ro
+      - ./warehouse/.portal:/workspace/warehouse/.portal:ro
       - ./web:/workspace/web:ro
-      - type: volume
-        source: dkw-secrets
-        target: /workspace/accounts
-        read_only: true
-        volume:
-          subpath: accounts
       - dkw-portal-state:/workspace/portal-state
     networks:
       - default
@@ -242,6 +242,7 @@ services:
       - dkw-secrets:/workspace/secrets
       - dkw-compute-secrets:/workspace/compute-secrets
       - dkw-portal-state:/workspace/portal-state
+      - dkw-portal-data:/workspace/portal-data
     restart: "no"
 
   # Runs the notebook kernels of users a masking policy applies to. It has no warehouse mount, is alone with the studio on an
@@ -471,6 +472,7 @@ volumes:
   dkw-secrets:
   dkw-compute-secrets:
   dkw-portal-state:          # the supplier portal's own store: its session key, supplier sessions and passkeys, outbox (back it up too)
+  dkw-portal-data:           # what the studio publishes for the portal: written again every few seconds, needs no backup
   traefik-acme:
   controller-secret:
   sandbox-secret:

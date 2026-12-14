@@ -359,6 +359,10 @@ def _current_key(dataset: Dict[str, Any]) -> tuple:
 def copy_state(dataset: Dict[str, Any]) -> str:
     """"ok" (the copy was built under the rules in force now), "stale" (a policy, a grant, a group attribute or the source changed
     since: never served, a rebuild is queued) or "missing" (never built, or dropped)."""
+    from web.secrets_store import studio_data_readonly
+    if studio_data_readonly():                                  # the portal's process: the studio decided this when it published
+        from web import portal_publish
+        return portal_publish.published_copy_state(dataset)
     if dataset.get("state") == "withdrawn":                     # its name, and so its folder, may be another dataset's now
         return "missing"
     last = _builds(dataset["id"], ok_only=True)

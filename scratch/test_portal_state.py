@@ -86,7 +86,7 @@ try:
     check("a supplier enrols on the portal", r.status_code == 200 and anon.get("/portal/api/me").status_code == 200, (r.status_code, r.text[:300]))
     tok = anon.cookies.get(portal_module.PORTAL_COOKIE) or ""
     pkey_file = os.path.join(PST, "portal_jwt_secret")
-    check("the portal key is its own file in the portal state dir, mode 0600", os.path.exists(pkey_file) and (os.stat(pkey_file).st_mode & 0o777) == 0o600)
+    check("the portal key is its own file in the portal state dir, for root and the portal's group only", os.path.exists(pkey_file) and (os.stat(pkey_file).st_mode & 0o777) == (0o640 if os.geteuid() == 0 else 0o600))
     studio_key = open(os.path.join(SEC, "jwt_secret")).read().strip()
     portal_key = open(pkey_file).read().strip()
     check("...different from the studio's", portal_key and portal_key != studio_key)
@@ -200,6 +200,10 @@ try:
             self.lines.append(rec.getMessage() + ("\n" + logging.Formatter().formatException(rec.exc_info) if rec.exc_info else ""))
     grab = Grab(); logging.getLogger().addHandler(grab); logging.getLogger().setLevel(logging.DEBUG)
     os.environ["DKW_STUDIO_DATA_READONLY"] = "true"
+    def stamp():                                            # here the whole warehouse stands in for the published folder (test_portal_publish.py has the real one)
+        with open(os.path.join(WH, "published.json"), "w") as f:
+            json.dump({"at": time.time()}, f)
+    stamp()
     try:
         snap = digest([ACC, os.path.join(WH, ".metadata"), SEC])
         rc = TestClient(portal); op = rc.post("/portal/api/auth/passkey/options", headers=H).json()
@@ -229,8 +233,8 @@ try:
     get_compute_token()                                     # the compute dir has its token, as in compose
     portal_state.migrate()
     shared = os.path.join(PST, "shared")
-    check("governance_salt is copied into the portal store's shared/ (0600)", open(os.path.join(shared, "governance_salt")).read().strip()
-          == open(os.path.join(CMP, "governance_salt")).read().strip() and (os.stat(os.path.join(shared, "governance_salt")).st_mode & 0o777) == 0o600)
+    check("governance_salt is copied into the portal store's shared/ (for root and the portal's group only)", open(os.path.join(shared, "governance_salt")).read().strip()
+          == open(os.path.join(CMP, "governance_salt")).read().strip() and (os.stat(os.path.join(shared, "governance_salt")).st_mode & 0o777) == (0o640 if os.geteuid() == 0 else 0o600))
     check("...and nothing else (no compute_token, no mounts.key)", sorted(os.listdir(shared)) == ["governance_salt"], os.listdir(shared))
 
     print("a portal process never touches a studio key")
@@ -240,6 +244,7 @@ try:
     code = ("import sys; sys.path.insert(0, sys.argv[1]); from fastapi.testclient import TestClient; import web.portal as p; "
             "c = TestClient(p.portal); print(c.get('/portal/api/me').status_code, c.post('/portal/api/auth/passkey/options', headers={'Origin': 'http://testserver'}).status_code); "
             "print('web.app' in sys.modules); from web.governance import macros; print(macros._hash_key().hex())")
+    stamp()
     pr = subprocess.run([sys.executable, "-c", code, ROOT], capture_output=True, text=True, env=env)
     out = pr.stdout.strip().splitlines()
     check("...without errors on its way (nothing tried to write the studio's data)", "Traceback" not in pr.stderr and "readonly" not in pr.stderr, pr.stderr[-1500:])

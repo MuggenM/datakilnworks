@@ -193,11 +193,12 @@ def audit_rows(dataset: Optional[str] = None, audience: Optional[str] = None, ev
 # ---------------------------------------------------------------- the catalog and the audiences' schemas
 
 def ensure_portal_catalog() -> Dict[str, Any]:
-    """The read-only `portal` catalog at $WAREHOUSE_DIR/.portal (created 0700 when missing). Idempotent."""
+    """The read-only `portal` catalog at $WAREHOUSE_DIR/.portal (readable by root and the portal's group only). Idempotent."""
     from web import warehouses
     path = catalog_path()
     os.makedirs(path, exist_ok=True)
-    os.chmod(path, 0o700)
+    from web.kernel_isolation import share_with_portal
+    share_with_portal(path, 0o750)
     cats = warehouses.load_catalogs()
     cur = next((c for c in cats if c["id"] == CATALOG_ID), None)
     if cur is None:

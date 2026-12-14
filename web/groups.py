@@ -26,6 +26,7 @@ import uuid
 from typing import Any, Dict, List, Optional, Set
 
 from web.auth import get_db_connection
+from web.secrets_store import studio_data_readonly
 
 logger = logging.getLogger("localspark.groups")
 
@@ -74,6 +75,8 @@ def _now() -> str:
 
 def _conn() -> sqlite3.Connection:
     conn = get_db_connection()
+    if studio_data_readonly():                      # the supplier portal: the studio published the tables (web/portal_publish.py)
+        return conn
     conn.execute("""CREATE TABLE IF NOT EXISTS user_groups (
         id TEXT PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE, description TEXT DEFAULT '', created_by TEXT, created_at TEXT)""")
     conn.execute("""CREATE TABLE IF NOT EXISTS user_group_members (

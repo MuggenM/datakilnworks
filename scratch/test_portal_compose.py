@@ -26,24 +26,27 @@ check("no-new-privileges", any(str(o).replace(" ", "") in ("no-new-privileges:tr
 check("read-only root", svc.get("read_only") is True)
 tmpfs = svc.get("tmpfs") or []
 tmpfs = tmpfs if isinstance(tmpfs, list) else [tmpfs]
-check("/tmp and DuckDB's extension folder are tmpfs", any(str(t).startswith("/tmp") for t in tmpfs) and any(str(t).startswith("/root/.duckdb") for t in tmpfs), tmpfs)
+check("/tmp is a tmpfs", any(str(t).startswith("/tmp") for t in tmpfs), tmpfs)
 limits = ((svc.get("deploy") or {}).get("resources") or {}).get("limits") or {}
 check("a process limit", int(limits.get("pids") or svc.get("pids_limit") or 0) > 0, (limits, svc.get("pids_limit")))
 check("a memory limit", bool(limits.get("memory")), limits)
 vols = {v.get("target"): v for v in svc.get("volumes") or []}
-check("its code is mounted read-only", (vols.get("/workspace/web") or {}).get("read_only") is True, vols.get("/workspace/web"))
-check("the warehouse is mounted read-only", (vols.get("/workspace/warehouse") or {}).get("read_only") is True, vols.get("/workspace/warehouse"))
-below = [t for t in vols if t and t.startswith("/workspace/warehouse/")]
-check("...with nothing writable below it (.metadata too: jobs, dashboards, masks)", not below, below)
-env = {}
 env = svc.get("environment") or {}
 env = env if isinstance(env, dict) else dict(x.split("=", 1) for x in env)
-acc = vols.get(env.get("DKW_ACCOUNTS_DIR") or "/nonexistent") or {}
-check("the accounts (auth.db) are the `accounts` subfolder of dkw-secrets, read-only", acc.get("source") == "dkw-secrets" and acc.get("read_only") is True
-      and ((acc.get("volume") or {}).get("subpath") == "accounts"), acc)
-check("no other mount of the studio's secrets volume (jwt_secret and the other keys)", [v for v in vols.values() if v.get("source") == "dkw-secrets"] == [acc]
-      and not env.get("DKW_SECRETS_DIR"), [v for v in vols.values() if v.get("source") == "dkw-secrets"])
-check("no compute-node keys (compute_token runs SQL on a compute node)", not [v for v in vols.values() if v.get("source") == "dkw-compute-secrets"])
+check("it runs as its own user, not root", str(svc.get("user")) == "29998:29998", svc.get("user"))
+home = env.get("HOME") or "-"
+mine = next((str(t) for t in tmpfs if str(t).startswith(home + ":")), "")
+check("...with a home of its own for DuckDB's extensions", "uid=29998" in mine and "exec" in mine, (home, tmpfs))
+check("its code is mounted read-only", (vols.get("/workspace/web") or {}).get("read_only") is True, vols.get("/workspace/web"))
+wh = vols.get("/workspace/warehouse") or {}
+check("its warehouse is the folder the studio publishes for it, read-only", wh.get("source") == "dkw-portal-data" and wh.get("read_only") is True, wh)
+cp = vols.get("/workspace/warehouse/.portal") or {}
+check("the released copies are the only part of the real warehouse it sees, read-only",
+      cp.get("read_only") is True and str(cp.get("source", "")).endswith("/warehouse/.portal"), cp)
+check("it has exactly these mounts", sorted(vols) == ["/workspace/portal-state", "/workspace/warehouse", "/workspace/warehouse/.portal", "/workspace/web"], sorted(vols))
+check("nothing of the studio's accounts or keys", not env.get("DKW_ACCOUNTS_DIR") and not env.get("DKW_SECRETS_DIR")
+      and not [v for v in vols.values() if v.get("source") in ("dkw-secrets", "dkw-compute-secrets")], vols)
+check("...and no way to publish for itself", not env.get("DKW_PORTAL_DATA_DIR"))
 pst = vols.get(env.get("DKW_PORTAL_STATE_DIR") or "/nonexistent") or {}
 check("its own store dkw-portal-state is mounted writable", pst.get("source") == "dkw-portal-state" and not pst.get("read_only"), pst)
 check("governance_salt comes from that store's shared/ folder", (env.get("DKW_COMPUTE_SECRETS_DIR") or "").rstrip("/") == (env.get("DKW_PORTAL_STATE_DIR") or "-").rstrip("/") + "/shared", env)
@@ -56,6 +59,8 @@ for name in ("datakilnworks-studio", "datakilnworks-init"):
     sec = (oenv.get("DKW_SECRETS_DIR") or "").rstrip("/")
     check(f"{name}: auth.db in the accounts subfolder of its secrets dir", sec and (oenv.get("DKW_ACCOUNTS_DIR") or "").rstrip("/") == sec + "/accounts"
           and (ovols.get(sec) or {}).get("source") == "dkw-secrets", (oenv.get("DKW_ACCOUNTS_DIR"), sec))
+    pub = ovols.get(oenv.get("DKW_PORTAL_DATA_DIR") or "/nonexistent") or {}
+    check(f"{name}: publishes into dkw-portal-data", pub.get("source") == "dkw-portal-data" and not pub.get("read_only"), pub)
     check(f"{name}: the portal store mounted writable", (ovols.get(oenv.get("DKW_PORTAL_STATE_DIR") or "/nonexistent") or {}).get("source") == "dkw-portal-state")
 bad = [v for v in vols.values() if any(w in str(v.get("source", "")) for w in ("docker.sock", "notebooks", "dbt_project", "model-runner", "sandbox", "controller"))]
 check("no Docker socket, notebooks, dbt project or model runner", not bad, bad)

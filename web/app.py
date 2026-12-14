@@ -155,6 +155,8 @@ async def startup_event():
     from web import portal_admin as _portal_admin
     asyncio.create_task(_portal_admin.portal_lifecycle_loop())   # supplier accounts past their expiry: sessions revoked, audited once
     from web import portal_build as _portal_build
+    from web import portal_publish as _portal_publish
+    _portal_publish.start()                                      # what the supplier portal may read, published every few seconds (own thread)
     asyncio.create_task(_portal_build.portal_watch_loop())       # supplier-portal copies made stale by a rule change: rebuilt at once
     asyncio.create_task(cron_scheduler_loop())
     from web import warehouse_lifecycle

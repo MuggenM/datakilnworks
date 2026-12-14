@@ -184,8 +184,8 @@ try:
     from web import warehouses
     cat = warehouses.get_catalog("portal")
     check("catalog portal exists and is read-only", cat and cat.get("read_only") is True, cat)
-    check("its directory is the root-only .portal folder, out of the kernels' reach",
-          cat and cat["path"] == os.path.join(WH, ".portal") and (os.stat(cat["path"]).st_mode & 0o077) == 0, cat and oct(os.stat(cat["path"]).st_mode))
+    check("its directory is the .portal folder, closed to everybody but root and the portal's group (kernels too)",
+          cat and cat["path"] == os.path.join(WH, ".portal") and (os.stat(cat["path"]).st_mode & 0o027) == 0, cat and oct(os.stat(cat["path"]).st_mode))
     check("ensure_portal_catalog is idempotent", (portal_store.ensure_portal_catalog() or True) and sum(1 for c in warehouses.load_catalogs() if c["id"] == "portal") == 1)
     check("the audience schema folder exists", os.path.isdir(os.path.join(WH, ".portal", "supplier_acme")))
     for sql in ("INSERT INTO portal.supplier_acme.x VALUES (1)", "CREATE TABLE portal.supplier_acme.x AS SELECT 1 AS a",
@@ -197,7 +197,7 @@ try:
     from web import kernel_isolation
     os.makedirs(os.path.join(WH, "dbo"), exist_ok=True)
     kernel_isolation.harden_permissions(WH) if os.geteuid() == 0 else None
-    check("harden_permissions leaves .portal root-only", (os.stat(os.path.join(WH, ".portal")).st_mode & 0o077) == 0, oct(os.stat(os.path.join(WH, ".portal")).st_mode))
+    check("harden_permissions keeps .portal so", (os.stat(os.path.join(WH, ".portal")).st_mode & 0o027) == 0 and os.stat(os.path.join(WH, ".portal")).st_gid in (29998, os.getegid()), oct(os.stat(os.path.join(WH, ".portal")).st_mode))
 
     print("part 2: building a copy as the audience")
     import json as _json
