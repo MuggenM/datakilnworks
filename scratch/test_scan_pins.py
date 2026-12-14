@@ -195,5 +195,28 @@ from web import scan_pins
 scan_pins.prune(max_age=0)
 check("old pins are removed", os.listdir(PINS) == [], os.listdir(PINS))
 check("and the files stay", os.path.isfile(f"{VOL}/o.csv") and "PUBLIC" in str(sql(ALICE, f"SELECT v FROM delta_scan('{OPEN}')")))
+print("the supplier portal's process (it writes nothing: its data is mounted read-only)")
+COPY = f"{WH}/.portal/acme/orders"
+write_deltalake(COPY, pa.table({"v": ["RELEASED"]}))
+shutil.copytree(COPY, f"{WH}/.portal/acme/linked"); os.symlink(PRIV, f"{WH}/.portal/acme/linked/extra.parquet")
+craft(f"{WH}/.portal/acme/foreign", PRIV)
+scan_pins.prune(max_age=0); os.rmdir(PINS)
+def refused(*a, **k):
+    try:
+        return f"not refused: {scan_pins.pin(*a, **k)}"
+    except scan_pins.PinError as exc:
+        return str(exc)
+os.environ["DKW_STUDIO_DATA_READONLY"] = "true"
+try:
+    try: got = scan_pins.pin(COPY, delta=True)
+    except scan_pins.PinError as exc: got = exc
+    check("a released copy is checked and read where it is", got == COPY, got)
+    check("a copy with a link in it is refused", "link" in refused(f"{WH}/.portal/acme/linked", delta=True), refused(f"{WH}/.portal/acme/linked", delta=True))
+    check("a copy whose log names a file elsewhere is refused", "not refused" not in refused(f"{WH}/.portal/acme/foreign", delta=True))
+    check("a missing copy is refused", "not refused" not in refused(f"{WH}/.portal/acme/none", delta=True))
+    check("anything but a released copy is refused", all("not refused" not in refused(p, delta=d) for p, d in ((OPEN, True), (f"{VOL}/o.csv", False), (COPY, False), (f"{WH}/.portal/../dbo/people", True))))
+    check("nothing was written", not os.path.exists(PINS))
+finally:
+    del os.environ["DKW_STUDIO_DATA_READONLY"]
 print("\nALL PASS" if not FAIL else f"\n{len(FAIL)} FAILED: {FAIL}", flush=True)
 os._exit(1 if FAIL else 0)
