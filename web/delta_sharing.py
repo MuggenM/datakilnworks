@@ -58,6 +58,8 @@ import uuid
 import ipaddress
 from typing import Any, Dict, List, Optional, Tuple
 
+from web.scan_pins import _unsafe_path
+
 logger = logging.getLogger("localspark.sharing")
 
 URL_TTL = int(os.getenv("DELTA_SHARING_URL_TTL", "900"))
@@ -1021,6 +1023,8 @@ def _file_line(rec, t, f: Dict[str, Any], base_url: str, fmt: str, version: int,
     pre-signed URL straight to the mount's endpoint instead of our own signed file proxy (see the module docstring)."""
     if s3cfg is not None:
         bucket, prefix = _split_s3(root)
+        if _unsafe_path(f["path"]):
+            raise SharingError("The table's Delta log names a file outside the table.")
         url = presigned_url(s3cfg, bucket, prefix + f["path"])
     else:
         url = f"{base_url}/files/{sign_file(rec['id'], t['id'], f['path'])}"

@@ -32,7 +32,7 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.optimizer.scope import Scope, traverse_scope
 
-from web import scan_pins
+from web import remote_logs, scan_pins
 from web.governance import catalog_meta, policies, row_filters, store, tags
 from web.governance.policies import MaskSpec, Principal
 from web.governance.row_filters import RowFilterSpec
@@ -551,12 +551,12 @@ def _rewrite_table_ref(tbl: exp.Table, ctx: _Ctx, depth: int, stack: Tuple[Tuple
     # -- views: mask/filter through their definition -----------------------------------------------------------------
     body_sql = ctx.view_sql(*ident)
     if not ctx.trusted:
-        _guard_named_table(body_sql, ctx)
+        _guard_named_table(body_sql, ctx, ident)
     if body_sql is not None and (ctx.subject or ctx.row_subject):
         if ident in stack or depth >= MAX_VIEW_DEPTH:
             raise _Block(f"View '{_label(ident)}' is too deeply nested or recursive to verify.")
         try:
-            created = sqlglot.parse_one(body_sql, dialect="duckdb")
+            created = sqlglot.parse_one(remote_logs.public_text(body_sql), dialect="duckdb")     # (a bucket's table by its address)
             body = created.args.get("expression") if isinstance(created, exp.Create) else None
             if not isinstance(body, exp.Query) or (isinstance(created, exp.Create) and created.this is not None
                                                    and getattr(created.this, "expressions", None)):
@@ -727,6 +727,16 @@ def _set_literal(node: exp.Expression, pins: Dict[str, str]) -> None:
 def _pin_scan(tbl: exp.Table, fn_name: str, paths: List[str], ctx: "_Ctx") -> None:
     """Replaces the local paths of a file scan by their pins: what DuckDB opens is what was checked."""
     local = [p for p in paths if not _is_remote(p)]
+    if fn_name == "delta_scan":
+        for p in paths:
+            if _is_remote(p) and p not in ctx.pins:           # never read in place, whoever asks: the bucket's writers wrote its log
+                try:
+                    ctx.pins[p] = remote_logs.mirror(p, ctx.con)
+                except scan_pins.PinError as exc:
+                    raise _Block(str(exc))
+                _set_literal(_first_arg(tbl.this), ctx.pins)
+    if fn_name == "iceberg_scan" and len(local) < len(paths) and _pins_apply(ctx) and not ctx.fence:
+        raise _Block("Iceberg tables in a bucket can only be read by administrators: their metadata names files anywhere.")
     if not local or not _pins_apply(ctx):
         return
     if fn_name == "iceberg_scan":
@@ -760,10 +770,37 @@ def _show_own_filenames(tbl: exp.Table, fn_name: str, ctx: "_Ctx") -> None:
         tbl.replace(exp.Subquery(this=sub, alias=alias.copy() if alias else exp.TableAlias(this=exp.to_identifier(fn_name))))
 
 
-def _guard_named_table(body_sql: Optional[str], ctx: "_Ctx") -> None:
-    """A table read by name is the engine's view over its folder: refuse a folder with links or a log that names files elsewhere."""
-    m = re.search(r"\bdelta_scan\(\s*'((?:[^']|'')+)'", body_sql or "", re.IGNORECASE)
-    if not m or _is_remote(m.group(1)):
+def _guard_named_table(body_sql: Optional[str], ctx: "_Ctx", ident: Optional[Tuple[str, str, str]] = None, depth: int = 0) -> None:
+    """A table read by name is the engine's view over its folder: refuse a folder with links or a log that names files elsewhere. A
+    view somebody made is followed to the tables it reads (`ident`: its own name, where its names resolve). A table in a bucket is a
+    view over its checked log (web/remote_logs.py)."""
+    if not body_sql or remote_logs.direct_scan(body_sql):
+        if body_sql:
+            raise _Block("This table's Delta log is in a bucket and was not checked; reload the catalog and try again.")
+        return
+    refused = remote_logs.refusal(body_sql)
+    if refused:
+        raise _Block(refused)
+    m = re.search(r"\bdelta_scan\(\s*'((?:[^']|'')+)'", body_sql, re.IGNORECASE)
+    if not m:
+        if ident is None:
+            return
+        if depth >= MAX_VIEW_DEPTH:
+            raise _Block(f"View '{_label(ident)}' is too deeply nested to verify.")
+        try:
+            found = list(sqlglot.parse_one(body_sql, dialect="duckdb").find_all(exp.Table))
+        except Exception:
+            raise _Block(f"View '{_label(ident)}' has a definition that cannot be verified.")
+        saved = (ctx.catalog, ctx.schema)
+        ctx.catalog, ctx.schema = ident[0], ident[1]
+        try:
+            inner = {_resolve_identifier(t, ctx) for t in found if isinstance(t.this, exp.Identifier)} - {None, ident}
+            for i in inner:
+                _guard_named_table(ctx.view_sql(*i), ctx, i, depth + 1)
+        finally:
+            ctx.catalog, ctx.schema = saved
+        return
+    if "/.metadata/remote_logs/" in m.group(1):
         return
     try:
         scan_pins.check_table(os.path.realpath(_warehouse_dir()) + m.group(1)[len(os.getenv("WAREHOUSE_DIR", "/workspace/warehouse").rstrip("/")):]
@@ -1004,6 +1041,8 @@ def _gate_admin_fence(stmt: exp.Expression, ctx: "_Ctx") -> None:
         target = stmt.this.this if isinstance(stmt.this, exp.Alias) else stmt.this
         if not (isinstance(target, exp.Literal) and target.is_string):
             raise _Block("Admins cannot ATTACH a computed database: write it out.")
+        if re.search(r"\bTYPE\s+'?DELTA\b", text, re.IGNORECASE) or target.this.strip().lower().startswith("delta:"):
+            raise _Block("ATTACH of a Delta table is not available (its log would be read unchecked): use delta_scan('...') or a storage mount.")
         if target.this != ":memory:" and not _looks_like_connection_string(target.this):
             _fence_path(target.this, ctx)
         return
@@ -1177,7 +1216,7 @@ def _rewrite_statement(stmt: exp.Expression, ctx: _Ctx) -> exp.Expression:
         target = stmt.this if isinstance(stmt.this, exp.Table) else stmt.this.find(exp.Table) if stmt.this is not None else None
         ident = _resolve_identifier(target, ctx) if target is not None and isinstance(target.this, exp.Identifier) else None
         if ident:
-            _guard_named_table(ctx.view_sql(*ident), ctx)     # a rewrite would copy the files its log names into the table
+            _guard_named_table(ctx.view_sql(*ident), ctx, ident)     # a rewrite would copy the files its log names into the table
     if isinstance(stmt, exp.Copy):
         _pin_copy(stmt, ctx)
 

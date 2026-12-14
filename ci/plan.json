@@ -355,6 +355,11 @@
    "services": "s3"
   },
   {
+   "name": "remote_logs",
+   "extras": "",
+   "services": "s3"
+  },
+  {
    "name": "autoloader_preview",
    "extras": "",
    "services": "s3"
