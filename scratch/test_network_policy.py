@@ -107,6 +107,21 @@ check("the list shows both the role and the user policy, with a readable label",
 check("deleting alice's own policy falls back to her role policy again", delete(admin, "user", alice_id).status_code == 200 and from_(OFFICE, cookies=alice.cookies).get(API).status_code == 200 and from_(HOME, cookies=alice.cookies).get(API).status_code == 403)
 check("deleting the role policy too removes every restriction", delete(admin, "role", "user").status_code == 200 and from_(HOME, cookies=alice.cookies).get(API).status_code == 200)
 
+print("enforcement on the supplier portal (its sessions are its own)")
+from web.portal import portal, PORTAL_COOKIE
+sup = auth.create_user("jan.acme", "supplierpassword1", "Jan", role="external")
+tok = auth.create_access_token(sup)
+def portal_from(ip):
+    c = TestClient(portal, client=(ip, 50000)); c.cookies.set(PORTAL_COOKIE, tok); return c
+PAPI = "/portal/api/apps"
+check("without a policy a supplier is served from anywhere", portal_from(HOME).get(PAPI).status_code == 200, portal_from(HOME).get(PAPI).text)
+r = put(admin, "user", sup["id"], [OFFICE]); check("a policy for a supplier's account can be set", r.status_code == 200, r.text)
+r = portal_from(HOME).get(PAPI)
+check("...and refuses them from another address", r.status_code == 403 and r.json().get("ip_blocked") is True, (r.status_code, r.text))
+check("...not from theirs", portal_from(OFFICE).get(PAPI).status_code == 200)
+check("...and a blocked supplier still sees who they are and can sign out", portal_from(HOME).get("/portal/api/me").status_code == 200 and portal_from(HOME).post("/portal/api/auth/logout").status_code == 200)
+delete(admin, "user", sup["id"])
+
 print("changes are audited")
 check("policy updates and deletions are audited", all(a_ in str(__import__("sqlite3").connect(TMP + "/warehouse/.metadata/governance.db").execute("SELECT action FROM governance_audit").fetchall()) for a_ in ("NETWORK_POLICY_UPDATE", "NETWORK_POLICY_DELETE")))
 
