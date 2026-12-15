@@ -10,7 +10,7 @@ and its own store) answers suppliers from it.
   * a failed publication keeps the old files, and an old, missing or unreadable publication closes the portal (sign-out still works);
   * the portal's store: shared with the portal's group on upgrade, a planted link is never followed.
 Root in a throwaway container:    ci/run_test.sh portal_publish"""
-import hashlib, json, os, shutil, sqlite3, stat, subprocess, sys, tempfile, time
+import hashlib, json, os, re, shutil, sqlite3, stat, subprocess, sys, tempfile, time
 TMP = tempfile.mkdtemp(prefix="ppub_"); os.chmod(TMP, 0o755)
 WH = os.path.join(TMP, "warehouse"); os.makedirs(WH)
 SEC, CMP, PST, PUB = (os.path.join(TMP, d) for d in ("secrets", "compute-secrets", "portal-state", "portal-data"))
@@ -410,7 +410,11 @@ try:
     print(f"  (one publication without a change: {took * 1000:.0f} ms)")
     check("still no marker in any byte", not leaks(), leaks())
     log = open(LOG.name).read()
-    check("the portal's log has no error", "Traceback" not in log and "readonly" not in log.lower() and "ERROR" not in log, log[-2500:])
+    # A module's logger.error without a handler is printed bare ("Failed to ..."), not with "ERROR": on the server it was
+    # "Failed to save storage_mounts.json" and "Failed to initialize history database" (read-only folder).
+    bare = [ln for ln in log.splitlines() if re.match(r"(?i)(failed|could not|cannot|unable)\b", ln.strip())]
+    check("the portal's log has no error", "Traceback" not in log and "readonly" not in log.lower() and "read-only" not in log.lower()
+          and "ERROR" not in log and not bare, bare or log[-2500:])
 except SystemExit:
     pass
 except Exception:

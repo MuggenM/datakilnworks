@@ -145,6 +145,16 @@ def public_id_of(secret: str, store: str = "studio") -> Optional[str]:
     return row["id"] if row is not None else None
 
 
+def info(public_id: str, store: str = "studio") -> Optional[Dict[str, Any]]:
+    """created_at, method and revoked_at of one session (by its public id), or None."""
+    conn = _conn(store)
+    try:
+        r = conn.execute("SELECT user_id, created_at, method, revoked_at FROM sessions WHERE id = ?", (public_id,)).fetchone()
+    finally:
+        conn.close()
+    return dict(r) if r else None
+
+
 def _touch(public_id: str, now: int, store: str = "studio") -> None:
     with _touch_lock:
         if now - _last_touch.get(public_id, 0) < TOUCH_INTERVAL_SECONDS:

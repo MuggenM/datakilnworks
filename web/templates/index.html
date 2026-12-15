@@ -1074,6 +1074,12 @@
                 <span>Signed-in sessions</span>
               </button>
 
+              <button x-show="['admin', 'power_user', 'user'].includes(currentUser.role)" @click="userMenuOpen = false; openAccessTokens()" data-testid="menu-tokens"
+                      class="w-full flex items-center space-x-2 px-3 py-2 rounded text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-dbx-hover transition text-left">
+                <i class="ph ph-plugs-connected text-sm text-teal-500"></i>
+                <span>Access tokens</span>
+              </button>
+
               <!-- Admin only: IAM Management -->
               <button x-show="currentUser.role === 'admin'" 
                       @click="userMenuOpen = false; openIamModal();" 
@@ -16445,6 +16451,7 @@
                       </button>
                       <button x-show="u.passwordless" @click="issueEnrollmentLink(u)" data-testid="user-enroll-link" class="px-2 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/60 dark:text-indigo-300 dark:border-indigo-800 rounded transition" title="Issue a new enrolment link (first sign-in, or recovery after every passkey was lost)"><i class="ph ph-link"></i></button>
                       <button x-show="!u.passwordless && ['local','ldap'].includes(u.auth_source || 'local') && u.passkey_count >= 2 && u.id !== currentUser?.id" @click="removeUserPassword(u)" data-testid="user-remove-password" class="px-2 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/60 dark:text-indigo-300 dark:border-indigo-800 rounded transition" title="Remove the password: the account signs in with passkeys only"><i class="ph ph-password"></i></button>
+                      <button x-show="['admin', 'power_user', 'user'].includes(u.role)" @click="openUserTokens(u)" data-testid="user-tokens" class="px-2 py-1 bg-teal-50 hover:bg-teal-100 text-teal-700 border border-teal-200 dark:bg-teal-950/60 dark:text-teal-300 dark:border-teal-800 rounded transition text-[11px] font-medium" title="Access tokens (Postgres gateway)"><i class="ph ph-plugs-connected"></i></button>
                       <button x-show="u.id !== currentUser?.id" @click="endUserSessions(u)" data-testid="user-end-sessions" class="px-2 py-1 bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 dark:bg-slate-900 dark:hover:bg-dbx-hover dark:text-slate-300 dark:border-dbx-border rounded transition text-[11px] font-medium" title="End every session of this account (they must sign in again)">
                         <i class="ph ph-sign-out"></i>
                       </button>
@@ -16611,6 +16618,10 @@
         <button @click="settingsTab = 'integrations'" class="shrink-0 whitespace-nowrap px-3.5 py-2.5 text-xs font-semibold border-b-2 transition" :class="settingsTab === 'integrations' ? 'text-indigo-600 dark:text-indigo-400 border-indigo-600 dark:border-indigo-400' : 'text-slate-500 dark:text-slate-400 border-transparent hover:text-slate-700 dark:hover:text-slate-300'">
           <i class="ph ph-share-network mr-1.5"></i>
           Integrations
+        </button>
+        <button type="button" @click="settingsTab = 'pg'; loadPgAdmin()" data-testid="settings-tab-pg" class="shrink-0 whitespace-nowrap px-3.5 py-2.5 text-xs font-semibold border-b-2 transition" :class="settingsTab === 'pg' ? 'text-indigo-600 dark:text-indigo-400 border-indigo-600 dark:border-indigo-400' : 'text-slate-500 dark:text-slate-400 border-transparent hover:text-slate-700 dark:hover:text-slate-300'">
+          <i class="ph ph-plugs-connected mr-1.5 text-teal-500"></i>
+          Postgres access
         </button>
         <button @click="settingsTab = 'branding'" class="shrink-0 whitespace-nowrap px-3.5 py-2.5 text-xs font-semibold border-b-2 transition" :class="settingsTab === 'branding' ? 'text-indigo-600 dark:text-indigo-400 border-indigo-600 dark:border-indigo-400' : 'text-slate-500 dark:text-slate-400 border-transparent hover:text-slate-700 dark:hover:text-slate-300'">
           <i class="ph ph-palette mr-1.5"></i>
@@ -17498,6 +17509,35 @@
         </div>
 
         <!-- Branding Tab -->
+        <!-- Postgres access (pg_gateway/, web/pg_wire.py): state, certificate and the open sessions -->
+        <div x-show="settingsTab === 'pg'" class="space-y-4" data-testid="settings-pg">
+          <p class="text-slate-500 dark:text-slate-400">psql, Python scripts and DBeaver connect to the Postgres gateway with an access token (user menu &gt; Access tokens). Every statement runs read-only with the user's own rights, like the SQL editor. The gateway is a separate service: PG_WIRE=on and <span class="font-mono">docker compose --profile pg up -d pg-gateway</span>.</p>
+          <div x-show="pgAdm.error" class="text-rose-600 dark:text-rose-400" x-text="pgAdm.error"></div>
+          <div class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
+            <span class="text-slate-500">State</span><span data-testid="pg-state" x-text="!pgAdm.data ? '…' : (pgAdm.data.enabled ? (pgAdm.data.gateway_seen ? 'on, the gateway is reporting' : 'on, but the gateway has not reported since the studio started') : 'off (PG_WIRE)')"></span>
+            <span class="text-slate-500">Certificate</span><span class="font-mono break-all" data-testid="pg-fingerprint" x-text="pgAdm.data && pgAdm.data.fingerprint ? 'SHA-256 ' + pgAdm.data.fingerprint : '-'"></span>
+            <span class="text-slate-500">Names in it</span><span class="font-mono break-all" x-text="pgAdm.data && pgAdm.data.tls_names.length ? pgAdm.data.tls_names.join(', ') : '-'"></span>
+          </div>
+          <div class="flex items-center justify-between"><span class="font-semibold text-slate-800 dark:text-slate-100">Open sessions</span>
+            <button type="button" @click="loadPgAdmin()" :disabled="!!pgAdm.busy" class="px-2 py-1 border border-slate-300 dark:border-dbx-border rounded text-slate-600 dark:text-slate-300"><i class="ph ph-arrow-clockwise"></i> Refresh</button></div>
+          <div class="overflow-x-auto border border-slate-200 dark:border-dbx-border rounded-lg">
+            <table class="w-full text-left">
+              <thead class="text-slate-500"><tr><th class="px-2 py-1">User</th><th class="px-2 py-1">Catalog</th><th class="px-2 py-1">Address</th><th class="px-2 py-1">Client</th><th class="px-2 py-1">Since</th><th class="px-2 py-1">Last query</th><th></th></tr></thead>
+              <tbody>
+                <template x-for="r in (pgAdm.data ? pgAdm.data.sessions : [])" :key="r.id">
+                  <tr class="border-t border-slate-200 dark:border-dbx-border" data-testid="pg-session-row">
+                    <td class="px-2 py-1" x-text="r.user"></td><td class="px-2 py-1" x-text="r.catalog"></td><td class="px-2 py-1 font-mono" x-text="r.address"></td>
+                    <td class="px-2 py-1" x-text="r.client || '-'"></td><td class="px-2 py-1" x-text="fmtEpoch(r.since)"></td>
+                    <td class="px-2 py-1" x-text="r.last_query ? fmtEpoch(r.last_query) : '-'"></td>
+                    <td class="px-2 py-1 text-right"><button type="button" @click="endPgSession(r)" :disabled="!!pgAdm.busy" data-testid="pg-session-end" class="px-2 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 dark:bg-rose-950/60 dark:hover:bg-rose-900 dark:text-rose-300 dark:border-rose-800 rounded">End</button></td>
+                  </tr>
+                </template>
+                <tr x-show="pgAdm.data && !pgAdm.data.sessions.length"><td colspan="7" class="px-2 py-2 text-slate-500">No open sessions.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
         <div x-show="settingsTab === 'branding'" class="space-y-4">
           <!-- Company Information -->
           <div>
@@ -18298,6 +18338,91 @@
           </div>
         </div>
       </template>
+    </div>
+  </div>
+
+  <!-- Modal: the account holder's personal access tokens (web/access_tokens.py), the password of the Postgres gateway (pg_gateway/) -->
+  <div x-show="atok.open" x-cloak class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4" @keydown.escape.window="closeAccessTokens()" data-testid="tokens-modal">
+    <div class="bg-white dark:bg-dbx-panel border border-slate-200 dark:border-dbx-border rounded-2xl w-full max-w-2xl shadow-2xl p-5 space-y-4 text-xs max-h-[90vh] overflow-y-auto" @click.outside="closeAccessTokens()">
+      <div class="flex items-center justify-between">
+        <h4 class="font-bold text-slate-900 dark:text-white text-sm flex items-center space-x-1.5"><i class="ph ph-plugs-connected text-teal-500"></i><span>Access tokens</span></h4>
+        <button type="button" @click="closeAccessTokens()" class="text-slate-400 hover:text-slate-900 dark:hover:text-white text-sm"><i class="ph ph-x"></i></button>
+      </div>
+      <p class="text-slate-500 dark:text-slate-400">An access token is the password for psql, Python scripts and DBeaver on the Postgres gateway. They read the lakehouse with your own rights, read-only, like the SQL editor. A token is shown once, when it is made.</p>
+      <div x-show="atok.error" class="text-rose-600 dark:text-rose-400" x-text="atok.error" data-testid="tokens-error"></div>
+      <div x-show="atok.info.enabled" class="border border-slate-200 dark:border-dbx-border rounded-lg p-3 space-y-2" data-testid="tokens-connection">
+        <div class="font-semibold text-slate-800 dark:text-slate-100">How to connect</div>
+        <div class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
+          <span class="text-slate-500">Host</span><span class="font-mono break-all" x-text="atok.info.host"></span>
+          <span class="text-slate-500">Port</span><span class="font-mono" x-text="atok.info.port"></span>
+          <span class="text-slate-500">Database</span><span><span class="font-mono" x-text="atok.info.database"></span> <span class="text-slate-500">(or another catalog you may read)</span></span>
+          <span class="text-slate-500">User</span><span class="font-mono break-all" x-text="atok.info.user"></span>
+          <span class="text-slate-500">Password</span><span>an access token</span>
+          <span class="text-slate-500">SSL</span><span><span class="font-mono">require</span>; to check the server, trust its certificate (<span class="font-mono">verify-ca</span>)</span>
+          <span class="text-slate-500">Certificate</span><span class="font-mono break-all" data-testid="tokens-fingerprint" x-text="atok.info.fingerprint ? 'SHA-256 ' + atok.info.fingerprint : 'not known yet (the gateway has not reported since the studio started)'"></span>
+        </div>
+        <div class="playground-code-block relative rounded-lg overflow-hidden border border-slate-200 dark:border-dbx-border">
+          <div class="flex items-center justify-between px-3 py-1 bg-slate-100 dark:bg-slate-800/60"><span class="text-[10px] text-slate-500">psql</span>
+            <button type="button" data-copy-code class="px-2 py-0.5 rounded text-[10px] text-slate-600 dark:text-slate-400 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700"><span>Copy</span></button></div>
+          <pre class="p-2 overflow-x-auto"><code x-text="'psql &quot;host=' + atok.info.host + ' port=' + atok.info.port + ' dbname=' + atok.info.database + ' user=' + atok.info.user + ' sslmode=require&quot;'"></code></pre>
+        </div>
+      </div>
+      <div x-show="atok.loaded && !atok.info.enabled" class="text-amber-700 dark:text-amber-300" data-testid="tokens-gateway-off">The Postgres gateway is off on this server: tokens can be made, but nothing accepts them until an administrator turns it on.</div>
+      <div x-show="atok.created" class="playground-code-block relative rounded-lg overflow-hidden border border-emerald-300 dark:border-emerald-800" data-testid="token-created">
+        <div class="flex items-center justify-between px-3 py-1 bg-emerald-50 dark:bg-emerald-950/60"><span class="text-emerald-800 dark:text-emerald-300 font-semibold">Your new token: copy it now, it is not shown again</span>
+          <button type="button" data-copy-code data-testid="token-copy" class="px-2 py-0.5 rounded text-[10px] text-slate-600 dark:text-slate-400 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700"><span>Copy</span></button></div>
+        <pre class="p-2 overflow-x-auto"><code x-text="atok.created" data-testid="token-value"></code></pre>
+      </div>
+      <div class="border border-slate-200 dark:border-dbx-border rounded-lg divide-y divide-slate-200 dark:divide-dbx-border">
+        <template x-for="t in atok.rows" :key="t.id">
+          <div class="flex items-center justify-between px-3 py-2 gap-3" data-testid="token-row">
+            <div class="min-w-0">
+              <div class="font-medium text-slate-800 dark:text-slate-100 truncate"><span x-text="t.name"></span> <span class="font-mono text-slate-500" x-text="'dkw_pat_' + t.hint + '…'"></span></div>
+              <div class="text-slate-500 dark:text-slate-400" x-text="'made ' + fmtEpoch(t.created_at) + ' · ' + (t.state === 'active' ? 'expires ' : t.state + ' · expired ') + fmtEpoch(t.expires_at) + (t.last_used_at ? ' · last used ' + fmtEpoch(t.last_used_at) : ' · never used')"></div>
+            </div>
+            <div class="shrink-0">
+              <span x-show="t.state !== 'active'" class="px-2 py-0.5 rounded bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300" x-text="t.state"></span>
+              <button x-show="t.state === 'active'" type="button" @click="revokeAccessToken(t)" :disabled="!!atok.busy" data-testid="token-revoke" class="px-2 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 dark:bg-rose-950/60 dark:hover:bg-rose-900 dark:text-rose-300 dark:border-rose-800 rounded">Revoke</button>
+            </div>
+          </div>
+        </template>
+        <div x-show="!atok.rows.length && atok.loaded" class="px-3 py-2 text-slate-500">No tokens yet.</div>
+      </div>
+      <form @submit.prevent="createAccessToken()" class="border border-slate-200 dark:border-dbx-border rounded-lg p-3 space-y-2">
+        <div class="font-semibold text-slate-800 dark:text-slate-100">New token</div>
+        <div class="grid grid-cols-1 md:grid-cols-[1fr_8rem] gap-2">
+          <label class="space-y-1"><span class="text-slate-500">Name (where you use it)</span><input type="text" x-model="atok.name" maxlength="100" placeholder="DBeaver on my laptop" data-testid="token-name" class="w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded-lg px-2.5 py-1.5 text-slate-900 dark:text-slate-100"></label>
+          <label class="space-y-1"><span class="text-slate-500">Valid for (days)</span><input type="number" min="1" x-model="atok.days" data-testid="token-days" class="w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded-lg px-2.5 py-1.5 text-slate-900 dark:text-slate-100"></label>
+        </div>
+        <label x-show="atok.needsPassword()" class="block space-y-1"><span class="text-slate-500">Your password, to confirm</span><input type="password" x-model="atok.password" autocomplete="current-password" data-testid="token-password" class="w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded-lg px-2.5 py-1.5 text-slate-900 dark:text-slate-100"></label>
+        <p x-show="currentUser && currentUser.passwordless" class="text-slate-500">You confirm with one of your passkeys.</p>
+        <p x-show="['oidc', 'saml'].includes(currentUser?.auth_source)" class="text-slate-500">Accounts that sign in through an identity provider make a token within 10 minutes of signing in.</p>
+        <div class="flex justify-end"><button type="submit" :disabled="!!atok.busy || !atok.name.trim()" data-testid="token-create" class="px-3 py-1.5 bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white rounded-lg font-semibold">Make token</button></div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal (admins): one account's access tokens, IAM > user row -->
+  <div x-show="utok.open" x-cloak class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4" @keydown.escape.window="utok.open = false" data-testid="user-tokens-modal">
+    <div class="bg-white dark:bg-dbx-panel border border-slate-200 dark:border-dbx-border rounded-2xl w-full max-w-2xl shadow-2xl p-5 space-y-4 text-xs max-h-[90vh] overflow-y-auto" @click.outside="utok.open = false">
+      <div class="flex items-center justify-between">
+        <h4 class="font-bold text-slate-900 dark:text-white text-sm flex items-center space-x-1.5"><i class="ph ph-plugs-connected text-teal-500"></i><span x-text="'Access tokens of ' + (utok.user ? utok.user.username : '')"></span></h4>
+        <button type="button" @click="utok.open = false" class="text-slate-400 hover:text-slate-900 dark:hover:text-white text-sm"><i class="ph ph-x"></i></button>
+      </div>
+      <div x-show="utok.error" class="text-rose-600 dark:text-rose-400" x-text="utok.error"></div>
+      <div class="border border-slate-200 dark:border-dbx-border rounded-lg divide-y divide-slate-200 dark:divide-dbx-border">
+        <template x-for="t in utok.rows" :key="t.id">
+          <div class="px-3 py-2" data-testid="user-token-row">
+            <div class="font-medium text-slate-800 dark:text-slate-100"><span x-text="t.name"></span> <span class="font-mono text-slate-500" x-text="'dkw_pat_' + t.hint + '…'"></span> <span class="text-slate-500" x-text="'· ' + t.state"></span></div>
+            <div class="text-slate-500 dark:text-slate-400" x-text="'made ' + fmtEpoch(t.created_at) + ' · expires ' + fmtEpoch(t.expires_at) + (t.last_used_at ? ' · last used ' + fmtEpoch(t.last_used_at) + ' from ' + (t.last_used_address || 'unknown') : ' · never used') + (t.revoked_reason ? ' · ' + t.revoked_reason : '')"></div>
+          </div>
+        </template>
+        <div x-show="!utok.rows.length && !utok.busy" class="px-3 py-2 text-slate-500">No tokens.</div>
+      </div>
+      <div class="flex justify-end">
+        <button type="button" @click="revokeUserTokens()" :disabled="!!utok.busy || !utok.rows.some(t => t.state === 'active')" data-testid="user-tokens-revoke"
+                class="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white rounded-lg font-semibold">Revoke every token</button>
+      </div>
     </div>
   </div>
 
@@ -19208,6 +19333,10 @@
         dbtCfg: { open: false, tab: 'profiles.yml', files: { 'profiles.yml': { content: '', orig: '', versions: [] }, 'dbt_project.yml': { content: '', orig: '', versions: [] } }, s3Mounts: [], s3Mount: '', git: { configured: false, connected: false, ahead: 0, behind: 0, unpushed: 0, dirty: false, changes: [], head: null, mode: 'direct', on_base: true, remote_has_base: false, pull_request: null }, gitMsg: '', gitBranchName: '', prTitle: '', prBody: '', gitBusy: false, gitNote: '', gitError: '', settings: null, form: { storage: 'local', schema: '', threads: 2, folders: [] }, applied: [], busy: false, errors: [], warnings: [], ok: null, message: '' },
         cloneModal: { open: false, source: '', schema: '', name: '', catalog: 'warehouse', srcSchema: '', srcTable: '', version: '', replace: false, busy: false, error: '' },
         sess: { open: false, rows: [], busy: false, error: '', idleMinutes: 0 },
+        atok: { open: false, loaded: false, rows: [], info: {}, busy: false, error: '', name: '', days: '90', password: '', created: '',
+                needsPassword() { return false; } },
+        utok: { open: false, user: null, rows: [], busy: false, error: '' },
+        pgAdm: { busy: false, error: '', data: null },
         changePasswordOpen: false,
         changePasswordForced: false,
         changePasswordForm: { current: '', next: '', repeat: '', error: '', busy: false },
@@ -21238,6 +21367,94 @@
           this.mfa.status.backup_codes_remaining = data.backup_codes.length;
         },
 
+        // Access tokens (web/access_tokens.py): the token is in Alpine data only while the dialog is open (closeAccessTokens forgets it).
+        async openAccessTokens() {
+          const src = (this.currentUser && this.currentUser.auth_source) || 'local';
+          const pwless = !!(this.currentUser && this.currentUser.passwordless);
+          Object.assign(this.atok, { open: true, error: '', created: '', password: '', name: '', days: '90',
+                                     needsPassword() { return ['local', 'ldap'].includes(src) && !pwless; } });
+          await this.loadAccessTokens();
+        },
+        closeAccessTokens() { this.atok.open = false; this.atok.created = ''; this.atok.password = ''; },
+        async loadAccessTokens() {
+          const epoch = this.authEpoch;
+          this.atok.busy = true;
+          try {
+            const [t, i] = await Promise.all([fetch('/api/auth/tokens'), fetch('/api/pgwire/info')]);
+            const rows = await t.json().catch(() => ({})); const info = await i.json().catch(() => ({}));
+            if (epoch !== this.authEpoch) return;
+            if (!t.ok) { this.atok.error = rows.detail || 'Could not load your tokens.'; return; }
+            this.atok.rows = Array.isArray(rows) ? rows : []; this.atok.info = i.ok ? info : {}; this.atok.loaded = true;
+          } finally { this.atok.busy = false; }
+        },
+        async createAccessToken() {
+          if (this.atok.busy || !this.atok.name.trim()) return;
+          this.atok.busy = true; this.atok.error = ''; this.atok.created = '';
+          let made = false;
+          try {
+            const src = (this.currentUser && this.currentUser.auth_source) || 'local';
+            const proof = ['oidc', 'saml'].includes(src) ? {} : await this.pkConfirmation(this.atok.password);
+            const days = parseInt(this.atok.days, 10);
+            const r = await this.postJson('/api/auth/tokens', { ...proof, name: this.atok.name.trim(), days: Number.isFinite(days) ? days : null });
+            if (!r.ok) { this.atok.error = r.data.detail || 'The token could not be made.'; return; }
+            this.atok.created = r.data.token; this.atok.name = ''; this.atok.password = ''; made = true;
+          } catch (e) { this.atok.error = (e && e.message) || 'The token could not be made.'; }
+          finally { this.atok.busy = false; }
+          if (made) await this.loadAccessTokens();
+        },
+        async revokeAccessToken(t) {
+          if (!confirm(`Revoke the token "${t.name}"? Programs using it can no longer connect, and its open connections end.`)) return;
+          this.atok.busy = true;
+          try {
+            const res = await fetch(`/api/auth/tokens/${encodeURIComponent(t.id)}`, { method: 'DELETE' });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) { this.atok.error = data.detail || 'Could not revoke the token.'; return; }
+            this.showToast('Token revoked.', 'success');
+          } finally { this.atok.busy = false; }
+          await this.loadAccessTokens();
+        },
+        async openUserTokens(u) { this.utok = { open: true, user: u, rows: [], busy: false, error: '' }; await this.loadUserTokens(); },
+        async loadUserTokens() {
+          const u = this.utok.user; if (!u) return;
+          this.utok.busy = true;
+          try {
+            const res = await fetch(`/api/users/${encodeURIComponent(u.id)}/tokens`);
+            const data = await res.json().catch(() => ({}));
+            if (this.utok.user !== u) return;
+            if (!res.ok) { this.utok.error = data.detail || 'Could not load the tokens.'; return; }
+            this.utok.rows = Array.isArray(data) ? data : [];
+          } finally { this.utok.busy = false; }
+        },
+        async revokeUserTokens() {
+          const u = this.utok.user; if (!u) return;
+          if (!confirm(`Revoke every access token of ${u.username}? Their programs can no longer connect, and open connections end.`)) return;
+          this.utok.busy = true;
+          try {
+            const r = await this.postJson(`/api/users/${encodeURIComponent(u.id)}/tokens/revoke`, {});
+            if (!r.ok) { this.utok.error = r.data.detail || 'Could not revoke the tokens.'; return; }
+            this.showToast(`${r.data.revoked} token(s) revoked.`, 'success');
+          } finally { this.utok.busy = false; }
+          await this.loadUserTokens();
+        },
+        async loadPgAdmin() {
+          this.pgAdm.busy = true; this.pgAdm.error = '';
+          try {
+            const res = await fetch('/api/pgwire/sessions');
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) { this.pgAdm.error = data.detail || 'Could not load the Postgres sessions.'; return; }
+            this.pgAdm.data = data;
+          } finally { this.pgAdm.busy = false; }
+        },
+        async endPgSession(r) {
+          if (!confirm(`End ${r.user}'s Postgres session? Their client is disconnected.`)) return;
+          this.pgAdm.busy = true;
+          try {
+            const res = await this.postJson(`/api/pgwire/sessions/${encodeURIComponent(r.id)}/end`, {});
+            if (!res.ok) { this.pgAdm.error = res.data.detail || 'Could not end the session.'; return; }
+          } finally { this.pgAdm.busy = false; }
+          await this.loadPgAdmin();
+        },
+
         async openSessions() { this.sess.open = true; this.sess.error = ''; await this.loadSessions(); },
 
         async loadSessions() {
@@ -21357,6 +21574,7 @@
             return;
           }
           this.authEpoch++;   // from here on every answer to a request of this session is stale (the POST revokes it)
+          this.closeAccessTokens(); this.utok.open = false;
           try {
             await fetch('/api/auth/logout', { method: 'POST' });
           } catch (e) {}

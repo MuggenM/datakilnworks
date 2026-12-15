@@ -124,6 +124,13 @@ def through_the_route():
 
         cl.post("/api/sql/execute", json={"query": "SELECT 1 AS answer", "warehouse_id": "wh_starter"},
                 headers={"Authorization": f"Bearer {tok}"})              # starts Ray; this one pays the connect timeout
+        # The pool starts in the background and a query never waits for it: until it is ready the fallback is the studio itself, after
+        # that a Ray actor. Wait, so both timed queries below get the same fallback (CI once answered one in-process, the next by Ray).
+        from web.ray_engine import ray_manager
+        t0 = time.time()
+        while not ray_manager.pool_ready("wh_starter") and time.time() - t0 < 120:
+            time.sleep(0.5)
+        check("the Ray pool of the warehouse is ready", ray_manager.pool_ready("wh_starter"), f"{time.time() - t0:.0f}s")
         cr.forget([wh["endpoint"]])
         t1, j1 = run("SELECT 42 AS answer")
         check("a query that has to try the missing node waits for the connect timeout", t1 >= 2.9, f"{t1:.2f}s")

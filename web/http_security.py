@@ -194,8 +194,12 @@ def install(app, surface: str, *, cookie_name: str) -> None:
         from web import ip_allowlist
         try:
             peer = request.client.host if request.client else None
+            pg_gateway = False
+            if request.url.path.startswith("/api/pgwire/"):
+                from web import pg_wire
+                pg_gateway = pg_wire.gateway_request_ok(request.headers)
             verdict, client, why = ip_allowlist.check_request(peer, dict(request.headers), request.url.path,
-                                                              sandbox_peer=sandbox_client.is_sandbox_peer(peer))
+                                                              sandbox_peer=sandbox_client.is_sandbox_peer(peer), pg_gateway=pg_gateway)
         except Exception as exc:                                   # a bug here must not lock everybody out; it is logged loudly
             logger.error(f"IP allowlist check failed, letting the request through: {exc}", exc_info=True)
             return await call_next(request)

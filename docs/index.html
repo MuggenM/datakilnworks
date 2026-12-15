@@ -164,6 +164,10 @@
           <span>Ask Data (Text-to-SQL)</span>
           <span class="sidebar-badge">AI</span>
         </a>
+        <a href="#postgres-access" class="sidebar-nav-item">
+          <i class="ph ph-plugs-connected"></i>
+          <span>Postgres Access</span>
+        </a>
         <a href="#supplier-portal" class="sidebar-nav-item">
           <i class="ph ph-storefront"></i>
           <span>Supplier Portal</span>
@@ -903,6 +907,40 @@ SELECT name, region FROM warehouse.hr.employees;
             <div class="feature-card-desc">Integrates natively with local Ollama or LM Studio models (e.g. <code>qwen2.5-coder</code>, <code>llama3.2</code>) with zero cloud data egress.</div>
           </div>
         </div>
+
+        <h3 id="postgres-access">Postgres access (psql, Python scripts and DBeaver)</h3>
+        <p>Tools that speak to PostgreSQL can read the lakehouse through the <strong>Postgres gateway</strong>: <code>psql</code>, Python scripts (<code>psycopg</code>, <code>pg8000</code>, pandas over SQLAlchemy), DBeaver and other JDBC tools. They sign in as you, with a <strong>personal access token</strong> as the password, and see exactly what you see in the SQL editor: your catalogs, with the same masks and row filters. Everything is read-only.</p>
+        <h4 id="postgres-access-connect">Connecting</h4>
+        <ol>
+          <li>Open the user menu &gt; <strong>Access tokens</strong>. Give the token a name (where you use it), a lifetime in days (90 by default), confirm with your password (a passkey-only account with a passkey; an account of an identity provider within 10 minutes of signing in), and <strong>copy the token at once</strong>: it is shown only this one time. Up to 10 tokens can be active.</li>
+          <li>The same dialog shows the host, port, database and user name to use, and the SHA-256 fingerprint of the gateway's certificate.</li>
+          <li><strong>psql</strong>: <code>psql "host=&lt;host&gt; port=5433 dbname=warehouse user=&lt;you&gt; sslmode=require"</code> and paste the token at the password prompt (or set <code>PGPASSWORD</code>). <code>\l</code> lists your catalogs, <code>\dn</code>, <code>\dt</code>, <code>\d &lt;table&gt;</code> work as usual.</li>
+          <li><strong>Python</strong>: <code>psycopg.connect(host=..., port=5433, dbname="warehouse", user="you", password=token, sslmode="require")</code>; parameters (<code>%s</code>) and server-side prepared statements work.</li>
+          <li><strong>DBeaver</strong>: new connection &gt; PostgreSQL; host, port 5433, database <code>warehouse</code> (or another catalog), your user name, the token as password; on the SSL tab tick <em>Use SSL</em> with mode <code>require</code> (or <code>verify-ca</code> with the certificate, below). Each catalog is a database: add one connection per catalog, or tick <em>Show all databases</em>.</li>
+        </ol>
+        <p><strong>Checking the server.</strong> With <code>sslmode=require</code> the connection is encrypted but the client does not check whom it talks to. To check it, an administrator copies the certificate out (<code>docker compose cp pg-gateway:/var/lib/dkw-pg-tls/server.crt ./dkw-pg.crt</code>), users compare its fingerprint with the one in the dialog (<code>openssl x509 -in dkw-pg.crt -outform der | sha256sum</code>) and connect with <code>sslmode=verify-ca sslrootcert=dkw-pg.crt</code>. For <code>verify-full</code>, put the host name clients use in <code>PG_WIRE_TLS_NAMES</code> before the first start (or delete the <code>pg-gateway-tls</code> volume to make a new certificate). A restore from a backup makes a new certificate too: clients that pinned the old one must trust the new one.</p>
+        <h4 id="postgres-access-rules">What it allows</h4>
+        <ul>
+          <li><strong>Reading only:</strong> one statement at a time, <code>SELECT</code> (also <code>WITH</code> and set operations), <code>VALUES</code>, <code>SHOW</code> and <code>DESCRIBE</code>, plus the session statements clients send on their own (<code>BEGIN</code>, <code>COMMIT</code>, <code>SET</code> of a few client settings). Anything that writes, creates, attaches, loads, exports or changes the engine's settings is refused (SQLSTATE 25006); <code>EXPLAIN</code>, <code>COPY</code> and <code>LISTEN</code> are not available. The catalogs are attached read-only, so no statement can change a lakehouse table.</li>
+          <li><strong>Your rights:</strong> the same catalog grants, table grants, masks and row filters as the SQL editor; the catalogue (<code>pg_catalog</code>, <code>information_schema</code>, DBeaver's navigator) lists only what you may read. Every query is in the query history (client <code>POSTGRES_WIRE</code>).</li>
+          <li><strong>Limits:</strong> a query stops after 300 s, a result after 1,000,000 rows (add a <code>LIMIT</code> or a filter), 5 open connections per user, 10 per client address, 50 in all; a connection unused for 30 minutes is closed.</li>
+          <li><strong>Tokens end:</strong> when they expire, when you revoke them (open connections end at once), when an administrator revokes them (IAM &gt; the user's <em>Access tokens</em> button), when the account is deactivated or deleted, when an administrator resets its password or two-factor authentication, and when its role changes to one without tokens. Failed sign-ins are throttled like the web sign-in, and the IP allowlist and network policies apply.</li>
+        </ul>
+        <h4 id="postgres-access-admin">For administrators</h4>
+        <p>The gateway is a separate service (<code>pg-gateway</code>, Compose profile <code>pg</code>) that holds no data and no keys: it passes each statement to the studio. Turn it on with <code>PG_WIRE=on</code> in <code>.env</code>, restart the studio and run <code>docker compose --profile pg up -d pg-gateway</code>. <strong>Settings &gt; Postgres access</strong> shows whether the gateway reports, its certificate and the open sessions (user, catalog, masked address, client), each with an <em>End</em> button. The port is published on <code>127.0.0.1</code> by default: a published Docker port bypasses host firewalls such as ufw, so set <code>PG_WIRE_BIND</code> only to an address that a VPN or firewall protects.</p>
+        <table>
+          <thead><tr><th>Setting</th><th>Default</th><th>Effect</th></tr></thead>
+          <tbody>
+            <tr><td><code>PG_WIRE</code></td><td><code>off</code></td><td><code>on</code> for the studio and the gateway.</td></tr>
+            <tr><td><code>PG_WIRE_BIND</code> / <code>PG_WIRE_PORT</code></td><td><code>127.0.0.1</code> / <code>5433</code></td><td>Where the port is published on the host.</td></tr>
+            <tr><td><code>PG_WIRE_PUBLIC_HOST</code></td><td>the certificate's name</td><td>The host name the <em>Access tokens</em> dialog tells users to connect to.</td></tr>
+            <tr><td><code>PG_WIRE_TLS_NAMES</code></td><td><code>localhost</code></td><td>Names (comma-separated) in the self-signed certificate made on the first start.</td></tr>
+            <tr><td><code>PG_WIRE_TLS_MIN_VERSION</code></td><td><code>1.3</code></td><td><code>1.2</code> for an older client.</td></tr>
+            <tr><td><code>PG_WIRE_TOKEN_MAX_DAYS</code></td><td><code>365</code></td><td>Longest lifetime of a token.</td></tr>
+            <tr><td><code>PG_WIRE_QUERY_TIMEOUT</code> / <code>PG_WIRE_MAX_ROWS</code></td><td><code>300</code> / <code>1000000</code></td><td>Seconds a query may run; rows a result may have.</td></tr>
+            <tr><td><code>PG_WIRE_SESSIONS_PER_USER</code> / <code>PG_WIRE_MAX_CONNECTIONS</code> / <code>PG_WIRE_IDLE_MINUTES</code></td><td><code>5</code> / <code>50</code> / <code>30</code></td><td>Open connections per user and in all; minutes until an unused connection is closed.</td></tr>
+          </tbody>
+        </table>
 
         <h3 id="delta-sharing">Delta Sharing (share tables with outside organisations)</h3>
         <p>Data Kiln Works is a <strong>Delta Sharing server</strong>: the open protocol that lets another organisation read your tables with the tools it already has (the <code>delta-sharing</code> Python package, Spark, pandas, Power BI, Tableau, ...) without copying data or getting an account. Administrators open <em>Share</em> in the catalog explorer header.</p>
@@ -1997,6 +2035,7 @@ curl -X POST http://localhost:8891/api/models/tip_predictor/score \
         <li class="toc-item"><a href="#alerts-webhooks" class="toc-link" style="padding-left: 1rem;">Alerts &amp; Notifications</a></li>
         <li class="toc-item"><a href="#lakeview-dashboards" class="toc-link" style="padding-left: 1rem;">Dashboards & Exports</a></li>
         <li class="toc-item"><a href="#genie-spaces-ai" class="toc-link" style="padding-left: 1rem;">Ask Data (AI)</a></li>
+        <li class="toc-item"><a href="#postgres-access" class="toc-link" style="padding-left: 1rem;">Postgres Access</a></li>
         <li class="toc-item"><a href="#delta-sharing" class="toc-link" style="padding-left: 1rem;">Delta Sharing</a></li>
         <li class="toc-item"><a href="#supplier-portal" class="toc-link" style="padding-left: 1rem;">Supplier Portal</a></li>
         <li class="toc-item"><a href="#sql-warehouses-compute" class="toc-link" style="padding-left: 1rem;">SQL Warehouses</a></li>

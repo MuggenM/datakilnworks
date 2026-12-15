@@ -25,6 +25,9 @@ def get_db_connection() -> sqlite3.Connection:
     return conn
 
 def init_history_db():
+    from web.secrets_store import studio_data_readonly
+    if studio_data_readonly():
+        return    # the portal: reads the studio's data and keeps no query history of its own
     try:
         with get_db_connection() as conn:
             conn.execute("""

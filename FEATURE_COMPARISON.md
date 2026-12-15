@@ -74,6 +74,7 @@ Snowflake at their scale, and it is not fully compatible with either.
 | Topic | Databricks | Snowflake | Data Kiln Works |
 |---|---|---|---|
 | SQL editor | ✅ † | ✅ † | ✅ |
+| SQL clients outside the browser (psql, Python, DBeaver) | ✅ Own JDBC / ODBC drivers and a Python connector, with personal access tokens † | ✅ Own JDBC / ODBC drivers and a Python connector † | ⚠️ The Postgres protocol: psql, psycopg, pg8000 and pgjdbc (DBeaver) with a personal access token; read-only, with the user's own rights; no driver of its own |
 | Result cache | ✅ [Local, plus a remote cache on serverless, 24 h][dbx-cache] | ✅ [24 h, extended on reuse up to 31 days][sf-cache] | ⚠️ Dashboard widgets only, in memory, lost at a restart |
 | Chart types | Not counted again | Not counted again | ✅ At least 17 chart types, plus tables. The earlier comparison of numbers was dropped |
 | Download a widget's data | ✅ [CSV, TSV and Excel, up to 1 million Excel rows][dbx-export] | ⚠️ [Worksheet results as CSV or TSV; legacy dashboards are being retired][sf-export] | ✅ CSV, Excel, JSON and Parquet |
@@ -198,6 +199,8 @@ Sources: the vendors' own documentation and announcements, found through search 
   (admins and power users, with limits). The SQL assistant no longer invents a query without a model.
 - **Security:** admins' SQL is kept off the server's files; dbt runs under its own account; the supplier portal has its own key and store
   and was hardened after a security check; mail server certificates are always checked.
+- **Postgres access:** psql, Python scripts and DBeaver read the lakehouse through a separate gateway with personal access tokens,
+  read-only and governed like the SQL editor.
 - **Editing and results:** a code editor for workspace text files and dbt models; long result values wrap and open as rendered Markdown.
 - **Smaller:** a message when a session has ended, an offer to reload after an update, the first query no longer waits for Ray, dates in
   ISO format, the dashboard Email dialog sends what it says.

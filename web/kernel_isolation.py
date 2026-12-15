@@ -44,6 +44,7 @@ HISTORY_HOOK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "kernel_
 SHIM = os.getenv("NOTEBOOK_KERNEL_SHIM", "/root/.ipython/profile_default/startup/00_dkw_shim.py")
 DATA_GID = int(os.getenv("NOTEBOOK_KERNEL_DATA_GID", "20000"))
 PORTAL_UID = 29998                  # user and group of the supplier portal's container (docker-compose.yml, Helm chart): never a notebook user's
+PG_GATEWAY_UID = 29996              # user and group of the Postgres gateway's container (pg_gateway/, web/pg_wire.py PG_GATEWAY_GID)
 KERNEL_UID_BASE = int(os.getenv("NOTEBOOK_KERNEL_UID_BASE", "20001"))
 EXT_SHARED = os.path.join(HOME_ROOT, "duckdb-extensions")
 EXTENSIONS = [e.strip() for e in os.getenv("NOTEBOOK_KERNEL_DUCKDB_EXTENSIONS", "delta,httpfs,postgres_scanner,sqlite_scanner,azure,iceberg").split(",") if e.strip()]
@@ -81,7 +82,7 @@ def uid_for(owner: str) -> int:
         if owner in data:
             return int(data[owner])
         uid = max([int(v) for v in data.values()] + [KERNEL_UID_BASE - 1]) + 1
-        while uid in (PORTAL_UID, int(os.getenv("DBT_UID", "29999"))):      # the supplier portal's and dbt's own accounts (web/dbt_launch.py)
+        while uid in (PORTAL_UID, PG_GATEWAY_UID, int(os.getenv("DBT_UID", "29999"))):   # the portal's, the Postgres gateway's and dbt's own accounts
             uid += 1
         data[owner] = uid
         os.makedirs(META_DIR, exist_ok=True)

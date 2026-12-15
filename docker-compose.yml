@@ -56,6 +56,17 @@ services:
       # by the next query. `pause` freezes the container instead of stopping it (instant resume, memory stays allocated).
       - WAREHOUSE_SUSPEND_MODE=${WAREHOUSE_SUSPEND_MODE:-stop}
       # Git sync of the dbt project (Transformations > Project files > Git). Off unless GIT_REMOTE_URL is set. See .env.example.
+      # Postgres gateway (pg_gateway/, service pg-gateway in profile pg): on = psql, Python scripts and DBeaver read the lakehouse with a
+      # personal access token, read-only and governed like the SQL editor. Needs the same PG_WIRE=on for both services.
+      - PG_WIRE=${PG_WIRE:-off}
+      - PG_WIRE_TOKEN_FILE=/run/dkw-pg-token/token
+      - PG_WIRE_QUERY_TIMEOUT=${PG_WIRE_QUERY_TIMEOUT:-300}
+      - PG_WIRE_MAX_ROWS=${PG_WIRE_MAX_ROWS:-1000000}
+      - PG_WIRE_SESSIONS_PER_USER=${PG_WIRE_SESSIONS_PER_USER:-5}
+      - PG_WIRE_TOKEN_MAX_DAYS=${PG_WIRE_TOKEN_MAX_DAYS:-365}
+      # What the Access tokens dialog tells users to connect to (default: the gateway's certificate name, the published port).
+      - PG_WIRE_PUBLIC_HOST=${PG_WIRE_PUBLIC_HOST:-}
+      - PG_WIRE_PUBLIC_PORT=${PG_WIRE_PORT:-5433}
       - GIT_REMOTE_URL=${GIT_REMOTE_URL:-}
       - GIT_BRANCH=${GIT_BRANCH:-main}
       - GIT_TOKEN=${GIT_TOKEN:-}
@@ -103,11 +114,13 @@ services:
       - controller-secret:/run/controller:ro
       - model-runner-sock:/run/model-runner
       - model-runner-token:/run/model-runner-token:ro
+      - pg-gateway-token:/run/dkw-pg-token
     networks:
       - default
       - sandbox-net
       - control-net
       - proxy-net
+      - pg-net
     deploy:
       resources:
         limits:
@@ -358,6 +371,54 @@ services:
           pids: 512
     restart: unless-stopped
 
+  # Postgres gateway (pg_gateway/gateway.py, design docs/superpowers/specs/2026-12-15-postgres-gateway-design.md): psql, Python scripts and
+  # DBeaver connect here with a personal access token as the password; every statement is answered by the studio (/api/pgwire/*), read-only
+  # and governed like the SQL editor. Start it with `docker compose --profile pg up -d pg-gateway` and PG_WIRE=on (studio too). TLS only
+  # (sslmode=require); the certificate is made on the first start (PG_WIRE_TLS_NAMES = the names clients use) and kept in pg-gateway-tls.
+  # It holds no data and no key of the studio's: its own user, no capabilities, read-only root, only the studio on pg-net. The port is
+  # published on 127.0.0.1 unless PG_WIRE_BIND says otherwise (a published port bypasses host firewalls such as ufw).
+  pg-gateway:
+    image: localspark-lakehouse-notebook
+    container_name: local-pg-gateway
+    profiles: ["pg"]
+    depends_on:
+      - datakilnworks-studio
+    command: ["python", "-I", "/opt/pg_gateway/gateway.py"]
+    user: "29996:29996"
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    environment:
+      - PG_WIRE=${PG_WIRE:-off}
+      - PG_WIRE_STUDIO_URL=http://datakilnworks-studio:8000
+      - PG_WIRE_TOKEN_FILE=/run/dkw-pg-token/token
+      - PG_WIRE_TLS_NAMES=${PG_WIRE_TLS_NAMES:-localhost}
+      - PG_WIRE_TLS_MIN_VERSION=${PG_WIRE_TLS_MIN_VERSION:-1.3}
+      - PG_WIRE_MAX_CONNECTIONS=${PG_WIRE_MAX_CONNECTIONS:-50}
+      - PG_WIRE_IDLE_MINUTES=${PG_WIRE_IDLE_MINUTES:-30}
+    ports:
+      - "${PG_WIRE_BIND:-127.0.0.1}:${PG_WIRE_PORT:-5433}:5433"
+    volumes:
+      - ./pg_gateway:/opt/pg_gateway:ro
+      - pg-gateway-tls:/var/lib/dkw-pg-tls
+      - pg-gateway-token:/run/dkw-pg-token:ro
+    networks:
+      - pg-net
+      - pg-edge
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+          pids: 256
+    restart: unless-stopped
+
   compute-node-01:
     image: localspark-lakehouse-notebook
     depends_on:
@@ -465,6 +526,11 @@ networks:
     internal: true
   control-net:
     internal: true
+  # Postgres gateway: pg-net = the gateway and the studio only (internal); pg-edge = the gateway alone, for its published port
+  # (Docker publishes no port on an internal network).
+  pg-net:
+    internal: true
+  pg-edge:
 
 volumes:
   # Back these up together with ./warehouse (and keep them apart from it): without dkw-secrets nobody can sign in and stored credentials
@@ -480,3 +546,7 @@ volumes:
   # The model runner's socket (studio + compute nodes + runner) and its token (read-only for the studio and the compute nodes).
   model-runner-sock:
   model-runner-token:
+  # The Postgres gateway's TLS key and certificate (its own; back it up or clients must trust a new certificate) and the token the
+  # studio writes for it (read-only in the gateway).
+  pg-gateway-tls:
+  pg-gateway-token:
