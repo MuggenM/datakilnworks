@@ -68,7 +68,7 @@ if has secrets/accounts; then ENVS+=(-e DKW_ACCOUNTS_DIR=/workspace/secrets/acco
 if has compute-secrets; then ENVS+=(-e DKW_COMPUTE_SECRETS_DIR=/workspace/compute-secrets); fi
 if has portal-state; then ENVS+=(-e DKW_PORTAL_STATE_DIR=/workspace/portal-state); fi
 REPO=$(cd "$HERE/../.." && pwd)
-docker run -d --name "$NAME" --label dkw.restore-try=1 --network none "${MOUNTS[@]}" "${ENVS[@]}" -v "$REPO/web:/workspace/web:ro" -v "$REPO/docs:/workspace/docs:ro" \
+docker run -d --name "$NAME" --label dkw.restore-try=1 --label com.docker.compose.project= --label com.docker.compose.service= --network none "${MOUNTS[@]}" "${ENVS[@]}" -v "$REPO/web:/workspace/web:ro" -v "$REPO/docs:/workspace/docs:ro" \
   "$IMAGE" sh -c 'umask 002; python -m web.init && exec python -m uvicorn web.app:app --host 127.0.0.1 --port 8000 --no-proxy-headers' > /dev/null
 PROBE='
 import sys, urllib.request
