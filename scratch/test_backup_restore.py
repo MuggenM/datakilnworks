@@ -79,6 +79,8 @@ print(json.dumps({"first": top(R + "/warehouse/.metadata/first.db"), "second": t
   "link": os.readlink(R + "/notebooks/Users/alice/link"), "odd": open(R + "/notebooks/Users/alice/a b \\u00e9\\n.txt").read(),
   "pins": os.path.exists(R + "/warehouse/.metadata/scan_pins"), "target": os.path.exists(R + "/dbt_project/target"),
   "env": open("/r/settings/.env").read(), "sandbox": os.path.exists(R + "/sandbox-state/home/20001/own.txt"),
+  "pgtls": [open(R + "/pg-gateway-tls/server.crt").read(), oct(os.stat(R + "/pg-gateway-tls/server.key").st_mode & 0o777),
+            os.stat(R + "/pg-gateway-tls/server.key").st_uid] if os.path.exists(R + "/pg-gateway-tls/server.key") else None,
   "manifest": json.load(open("/r/manifest.json"))}), flush=True)
 os._exit(0)    # everything is read: Arrow's reader threads now and then abort Python while it shuts down ("terminate called ...")
 '''
@@ -141,12 +143,18 @@ services:
     command: ["sh", "-c", "mkdir -p /sandbox/state/home/20001 && echo mine > /sandbox/state/home/20001/own.txt; sleep infinity"]
     stop_grace_period: 1s
     volumes: ["sandbox:/sandbox/state"]
+  pg-gateway:
+    image: {LABELLED}
+    command: ["sh", "-c", "echo cert-marker-7731 > /var/lib/dkw-pg-tls/server.crt && echo k > /var/lib/dkw-pg-tls/server.key && chmod 600 /var/lib/dkw-pg-tls/server.key && chown -R 29996:29996 /var/lib/dkw-pg-tls; sleep infinity"]
+    stop_grace_period: 1s
+    volumes: ["pgtls:/var/lib/dkw-pg-tls"]
 volumes:
   secrets:
   compute:
   pstate:
   pdata:
   sandbox:
+  pgtls:
 """
 
 
@@ -156,7 +164,7 @@ def states():
     return dict(x.split() for x in out.splitlines() if not x.startswith("datakilnworks-init"))
 
 
-ALL_UP = {"datakilnworks-studio": "running", "datakilnworks-portal": "running", "notebook-sandbox": "running"}
+ALL_UP = {"datakilnworks-studio": "running", "datakilnworks-portal": "running", "notebook-sandbox": "running", "pg-gateway": "running"}
 
 
 def get_age(t):
@@ -288,11 +296,12 @@ def main(t):
     check("owner and rights are kept", d["owner"] == [20001, 20000, "0o640"], d["owner"])
     check("hard links, links and odd names are kept", d["hardlink"] and d["link"] == "/etc/passwd" and d["odd"] == "odd name", d)
     check("settings and sandbox homes are in", "settings-marker-5521" in d["env"] and d["sandbox"], d)
+    check("the Postgres gateway's certificate and key are in, owner and rights kept", d["pgtls"] == ["cert-marker-7731\n", "0o600", 29996], d["pgtls"])
     check("scan pins and dbt's target are not", not d["pins"] and not d["target"], d)
     man = d["manifest"]
     check("the manifest counts tables, databases and accounts", man["tables"] == 2 and man["databases"] > 10 and man["accounts"] == 1 and not man["problems"], man)
     check("the manifest names the parts", set(man["parts"]) == {"warehouse", "notebooks", "dbt_project", "secrets", "compute-secrets", "portal-state",
-                                                                "sandbox-state"}, man["parts"])
+                                                                "sandbox-state", "pg-gateway-tls"}, man["parts"])
     r = run("bash", RESTORE, "--verify", t + "/restored", env=env)
     check("--verify accepts the untouched folder (--try did not change it)", r.returncode == 0, r.stdout + r.stderr)
     in_container("open('/r/data/notebooks/Users/alice/note.ipynb','w').write('changed')", f"{t}/restored:/r")
@@ -304,10 +313,12 @@ def main(t):
     slow = dict(env, DKW_BACKUP_TEST_HOLD="30")
     proc = subprocess.Popen(["bash", BACKUP, "--config", conf], env=slow, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     for _ in range(300):
-        if set(states().values()) == {"paused"}:
+        if set(v for k, v in states().items() if k != "pg-gateway") == {"paused"}:
             break
         time.sleep(0.2)
-    check("the services are paused", set(states().values()) == {"paused"}, states())
+    # The gateway's only data is its certificate, written once at its first start: it is not paused, its clients keep their connections.
+    check("the services are paused, the Postgres gateway is not", set(v for k, v in states().items() if k != "pg-gateway") == {"paused"}
+          and states().get("pg-gateway") == "running", states())
     os.killpg(proc.pid, 9)                                      # the test's own process group: the backup it just started
     proc.wait()
     end = time.time() + 25

@@ -160,6 +160,12 @@ async def startup_event():
     asyncio.create_task(_portal_build.portal_watch_loop())       # supplier-portal copies made stale by a rule change: rebuilt at once
     asyncio.create_task(cron_scheduler_loop())
     asyncio.create_task(pg_wire_module.sweep_loop())               # Postgres gateway sessions idle too long: ended
+    if pg_wire_module.enabled():
+        # The gateway sends no token while the file is missing, so only the studio's start can make it (not a request).
+        try:
+            pg_wire_module.gateway_token()
+        except Exception as exc:
+            logger.error(f"Could not write the Postgres gateway's token: {exc}")
     from web import warehouse_lifecycle
     asyncio.create_task(warehouse_lifecycle.autosuspend_loop(_warehouse_has_active_queries))
     try:

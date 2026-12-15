@@ -43,9 +43,10 @@ without any network. Do this every three months. The folder then holds every key
 
 Putting it in place of a lost deployment, as root on the server:
 1. Clone the repository in the deployment's folder, check out the commit of `manifest.json` and put back the two files of `settings/`.
-2. `docker compose build`, then `docker compose create` (makes the containers and volumes, starts nothing).
+2. `docker compose build`, then `docker compose create` (makes the containers and volumes, starts nothing; add `--profile pg` when the gateway ran).
 3. With the services stopped, copy `data/warehouse`, `data/notebooks` and `data/dbt_project` to their folders, and `data/secrets`,
-   `data/compute-secrets`, `data/portal-state` and `data/sandbox-state` into the volumes `dkw-secrets`, `dkw-compute-secrets`,
-   `dkw-portal-state` and `sandbox-state`, with owners and rights: `rsync -aH --numeric-ids --delete`.
+   `data/compute-secrets`, `data/portal-state`, `data/sandbox-state` and `data/pg-gateway-tls` (only when the Postgres gateway ran) into the
+   volumes `dkw-secrets`, `dkw-compute-secrets`, `dkw-portal-state`, `sandbox-state` and `pg-gateway-tls`, with owners and rights:
+   `rsync -aH --numeric-ids --delete`. Without `pg-gateway-tls` the gateway makes a new certificate that every client must trust again.
 4. **Schedules, streams and notifications start again with the studio.** If the old server still runs, stop it first.
 5. Start the services, check `/readyz`, sign in, run a query.
