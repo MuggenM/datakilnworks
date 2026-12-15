@@ -341,6 +341,10 @@
    "extras": ""
   },
   {
+   "name": "pg_catalog",
+   "extras": ""
+  },
+  {
    "name": "secrets_volume",
    "extras": ""
   },

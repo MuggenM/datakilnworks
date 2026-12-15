@@ -18,6 +18,12 @@ reason it does not need to. `file.py::*` covers every function in a file.
 | apps.py::update_app_meta | sqlite | Updates the `apps` metadata row (name/visibility) |
 | apps.py::delete_app | sqlite | Deletes the `apps` metadata row; the actual data-reading site, `_run_app_query`, is governed (`gov_gateway.govern_sql`) and is not in this list |
 | autoloader.py::* | sqlite | SQLite checkpoint store |
+| pg_catalog.py::_rewrite_node | metadata | Builds sqlglot expressions for a catalogue query (`.sql()` text only); executes nothing |
+| pg_catalog.py::_type_name | metadata | Renders a cast's type name with sqlglot; executes nothing |
+| pg_catalog.py::rewrite | metadata | Rewrites a Postgres catalogue query with sqlglot; executes nothing |
+| pg_catalog.py::_views | metadata | Creates the temp views and macros of a session's catalogue connection: an in-memory DuckDB of EMPTY tables, no warehouse attached, external access off |
+| pg_catalog.py::build | metadata | Creates that in-memory catalogue (empty tables with the columns of the tables the user may read, described through govern_sql in `_columns`) |
+| pg_catalog.py::run | metadata | Runs a catalogue query on the session's in-memory catalogue connection, which holds no data and no warehouse |
 | pg_wire.py::_execute | executor | Runs only `result.sql` that `_run` got from `govern_sql` for the session's user (after the read-only rule and enforce_sql_permissions READ), on the session's own read-only connection |
 | pg_wire.py::_use | setup | `USE "<catalog>".dbo` on a session cursor; the catalog id was validated at sign-in and is one the user may read |
 | portal_apps.py::_execute | executor | Runs only `gov.sql` that `_govern` produced for the supplier viewer (enforce_sql_permissions + govern_sql as Principal.from_user) on a connection with only the portal catalog attached |

@@ -195,6 +195,14 @@ class Session:
         self.ended: Optional[str] = None
         self.in_tx = False
         self.settings: Dict[str, str] = {"application_name": self.app}
+        self.catalogue = None
+
+    def reported(self) -> Dict[str, str]:
+        """Every parameter SHOW and pg_settings answer, with this session's values."""
+        out = {k: v for k, (_wire, v) in REPORTED.items()}
+        out.update(_SHOW_ONLY)
+        out.update(self.settings)
+        return out
 
     def view(self) -> Dict[str, Any]:
         from web import access_tokens
@@ -214,6 +222,12 @@ def _close_conn(s: Session) -> None:
     except Exception:
         pass
     s.conn = s.raw = None
+    cat, s.catalogue = s.catalogue, None
+    if cat is not None:
+        try:
+            cat.con.close()
+        except Exception:
+            pass
 
 
 def _end(s: Session, reason: str) -> None:
@@ -556,30 +570,6 @@ def _value(p: Any) -> Any:
     raise _ParamError("42P18", f"parameters of type {str(t)[:32]} are not supported")
 
 
-_CATALOGUE_SCHEMAS = {"pg_catalog", "information_schema"}
-
-
-def _is_catalogue(sql: str) -> bool:
-    """A query that lists the catalogue: it names pg_catalog / information_schema / pg_* or duckdb_* objects. Answered only from the
-    per-user catalogue (web/pg_catalog.py), never from the real catalogs, where it would list what the user may not read."""
-    import sqlglot
-    from sqlglot import exp
-    try:
-        tree = sqlglot.parse_one(sql, read="duckdb")
-    except Exception:
-        return False
-    for t in tree.find_all(exp.Table):
-        if (t.db or "").lower() in _CATALOGUE_SCHEMAS or (t.catalog or "").lower() in _CATALOGUE_SCHEMAS \
-                or (not t.db and t.name.lower().startswith(("pg_", "duckdb_"))):
-            return True
-    for f in tree.find_all(exp.Func):
-        name = (f.name if isinstance(f, exp.Anonymous) else f.sql_name()).lower()
-        if name.startswith(("duckdb_", "pg_")) or name in ("current_schemas", "format_type", "obj_description", "col_description",
-                                                           "has_table_privilege", "has_schema_privilege", "to_regclass"):
-            return True
-    return False
-
-
 def _engine_state(text: str) -> str:
     low = text.lower()
     if "catalog error" in low:
@@ -678,11 +668,16 @@ def _run(s: Session, user: Dict[str, Any], sql_text: str, params: List[Any], des
         if st.kind == "session":
             yield from _session_answer(s, st.session or {})
             return
-        if st.kind in ("show", "describe") or _is_catalogue(sql):
-            yield _error("0A000", "listing the catalogue through this connection is not supported yet")
-            return
         if st.kind == "explain":
             yield _error("0A000", "EXPLAIN is not available through this connection")
+            return
+        from web import pg_catalog
+        where = "catalogue" if st.kind in ("show", "describe") else pg_catalog.classify(sql)
+        if where == "mixed":
+            yield _error("0A000", "a query cannot combine the catalogue (pg_catalog, information_schema) with lakehouse tables")
+            return
+        if where == "catalogue":
+            yield from _catalogue(s, user, sql, st.kind, describe)
             return
         from web import permissions
         from web.governance import gateway
@@ -718,6 +713,27 @@ def _run(s: Session, user: Dict[str, Any], sql_text: str, params: List[Any], des
         if s.ended:
             _close_conn(s)
         s.lock.release()
+
+
+def _catalogue(s: Session, user: Dict[str, Any], sql: str, kind: str, describe: bool) -> Iterator[bytes]:
+    """A listing, answered only from the session's catalogue connection (web/pg_catalog.py): empty copies of exactly the tables the
+    user may read. Not written to the query history (listings would fill it)."""
+    from web import pg_catalog
+    try:
+        cat = pg_catalog.for_session(s, user, list(_readable_catalogs(user)))
+        con = pg_catalog.run(cat, sql, user["username"], describe=describe, native=kind in ("show", "describe"))
+        reader = con.to_arrow_reader(10_000)
+    except Exception as exc:
+        text = re.sub(r"(?is)\s*did you mean.*$", "", str(exc)).strip()
+        yield _error(_engine_state(text), f"this catalogue query is not supported: {text[:500]}")
+        return
+    yield _frame("S", _ipc(reader.schema))
+    rows = 0
+    for batch in reader:
+        rows += batch.num_rows
+        if batch.num_rows:
+            yield _frame("B", _ipc(reader.schema, [batch]))
+    yield _jframe("C", {"tag": "SHOW" if kind == "show" else f"SELECT {rows}", "rows": rows, "status": _status(s)})
 
 
 def _execute(s: Session, cur, sql: str, run_sql: str, started: float, masked: int) -> Iterator[bytes]:
