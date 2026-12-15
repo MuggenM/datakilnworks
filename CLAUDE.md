@@ -512,7 +512,7 @@ docker compose exec datakilnworks-studio python scratch/test_sql_native_inferenc
   `PG_WIRE_TLS_MIN_VERSION=1.2`, direct TLS with ALPN for libpq 17, a self-signed P-384 certificate in volume `pg-gateway-tls` on the first
   start; simple and extended query, text and binary, portals with row limits, CancelRequest; COPY / FunctionCall = 0A000) and calls the
   studio's `/api/pgwire/{admit,login,query,cancel,close,hello}` (`web/pg_wire.py`) with its own token (`X-PG-Gateway-Token`, file on volume
-  `pg-gateway-token`, written by the studio root:29996 0640; those routes are in `_PUBLIC_API`, nothing else accepts that token, and an
+  `pg-gateway-token`, written by the studio root:29996 0640 AT ITS START when PG_WIRE is on (the gateway sends no token while the file is missing, so a token made on the first request never came: the first VPS start refused every call; `_pg_serve.py` no longer makes it for the tests); those routes are in `_PUBLIC_API`, nothing else accepts that token, and an
   access token is accepted only inside `login`). `hello` = its certificate's fingerprint / names / port (start + every 10 min), shown by
   `GET /api/pgwire/info` (any signed-in user: the Access tokens dialog) and the admin `GET /api/pgwire/sessions` (Settings > *Postgres
   access*, `POST .../sessions/{id}/end`). A studio session = its own read-only duckrun connection with only the catalogs the user may read

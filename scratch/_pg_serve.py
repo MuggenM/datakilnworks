@@ -92,7 +92,10 @@ def setup_studio():
         except OSError:
             time.sleep(0.1)
     from web import pg_wire
-    pg_wire.gateway_token()                                  # written by the studio, read by the gateway
+    # The studio's own start must write the gateway's token: the gateway sends none while the file is missing, and the studio made it
+    # only when a request carried one (never, on a fresh install). Never create it here.
+    if not os.path.exists(pg_wire.token_path()):
+        raise SystemExit("  [FAIL] the studio started without writing the Postgres gateway's token file")
     return {"tmp": tmp, "wh": wh, "studio_port": port, "tokens": tokens, "users": users, "token_file": pg_wire.token_path()}
 
 
