@@ -18,6 +18,8 @@ reason it does not need to. `file.py::*` covers every function in a file.
 | apps.py::update_app_meta | sqlite | Updates the `apps` metadata row (name/visibility) |
 | apps.py::delete_app | sqlite | Deletes the `apps` metadata row; the actual data-reading site, `_run_app_query`, is governed (`gov_gateway.govern_sql`) and is not in this list |
 | autoloader.py::* | sqlite | SQLite checkpoint store |
+| pg_wire.py::_execute | executor | Runs only `result.sql` that `_run` got from `govern_sql` for the session's user (after the read-only rule and enforce_sql_permissions READ), on the session's own read-only connection |
+| pg_wire.py::_use | setup | `USE "<catalog>".dbo` on a session cursor; the catalog id was validated at sign-in and is one the user may read |
 | portal_apps.py::_execute | executor | Runs only `gov.sql` that `_govern` produced for the supplier viewer (enforce_sql_permissions + govern_sql as Principal.from_user) on a connection with only the portal catalog attached |
 | portal_apps.py::rewrite_ds | sqlite | Rewrites `ds.<name>` to `portal.<audience>.<name>` in the SQL text with sqlglot; executes nothing |
 | portal_build.py::_builds | sqlite | Reads portal_builds bookkeeping rows (portal.db) to decide whether a copy is stale |

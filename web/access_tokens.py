@@ -142,7 +142,20 @@ def revoke(token_id: str, user_id: str, reason: str, actor: str) -> bool:
         conn.close()
     if n:
         _audit(actor, "TOKEN_REVOKE", f"user_id:{user_id}", {"token_id": token_id, "reason": reason[:200]})
+        _end_sessions(token_id=token_id)
     return bool(n)
+
+
+def _end_sessions(token_id: Optional[str] = None, user_id: Optional[str] = None) -> None:
+    """Open Postgres sessions of a revoked token end at once (not only at their next query). Never raises."""
+    try:
+        from web import pg_wire
+        if token_id:
+            pg_wire.end_for_token(token_id)
+        if user_id:
+            pg_wire.end_for_user(user_id)
+    except Exception as exc:
+        logger.warning("could not end the Postgres sessions of a revoked token: %s", exc)
 
 
 def revoke_all(user_id: str, reason: str, actor: str = "system") -> int:
@@ -162,6 +175,7 @@ def revoke_all(user_id: str, reason: str, actor: str = "system") -> int:
         return 0
     if n:
         _audit(actor, "TOKEN_REVOKE", f"user_id:{user_id}", {"count": n, "reason": reason[:200]})
+    _end_sessions(user_id=user_id)
     return n
 
 
@@ -190,6 +204,23 @@ def authenticate(token: str, address: Optional[str] = None) -> Dict[str, Any]:
         conn.close()
     if not well_formed or not row or not hmac.compare_digest(row["token_hash"], digest):
         raise TokenRefused("invalid")
+    return _live(row, user, address)
+
+
+def check_live(token_id: str, address: Optional[str] = None) -> Dict[str, Any]:
+    """The same checks for a token already signed in with (the gateway's session keeps only the token's id): at every query."""
+    conn = _conn()
+    try:
+        row = conn.execute("SELECT * FROM access_tokens WHERE id = ?", (token_id or "",)).fetchone()
+        user = conn.execute("SELECT * FROM users WHERE id = ?", (row["user_id"],)).fetchone() if row else None
+    finally:
+        conn.close()
+    if not row:
+        raise TokenRefused("invalid")
+    return _live(row, user, address)
+
+
+def _live(row: sqlite3.Row, user: Optional[sqlite3.Row], address: Optional[str]) -> Dict[str, Any]:
     if row["revoked_at"]:
         raise TokenRefused("revoked")
     now = int(time.time())

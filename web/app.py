@@ -159,6 +159,7 @@ async def startup_event():
     _portal_publish.start()                                      # what the supplier portal may read, published every few seconds (own thread)
     asyncio.create_task(_portal_build.portal_watch_loop())       # supplier-portal copies made stale by a rule change: rebuilt at once
     asyncio.create_task(cron_scheduler_loop())
+    asyncio.create_task(pg_wire_module.sweep_loop())               # Postgres gateway sessions idle too long: ended
     from web import warehouse_lifecycle
     asyncio.create_task(warehouse_lifecycle.autosuspend_loop(_warehouse_has_active_queries))
     try:
@@ -223,6 +224,8 @@ from web import http_security
 from web.governance import routes as governance_routes
 app.include_router(governance_routes.router)
 app.include_router(sandbox_gateway.router)
+from web import pg_wire as pg_wire_module
+app.include_router(pg_wire_module.router)                 # /api/pgwire/* : the Postgres gateway (web/pg_wire.py), its own token
 from web import sandbox_files as sandbox_files_module
 app.include_router(sandbox_files_module.router)           # /api/sandbox/files/* : volume files for sandboxed notebooks (web/sandbox_files.py)
 from web import s3_events as s3_events_module
@@ -280,6 +283,7 @@ _PUBLIC_API_PATTERNS = (
     (("GET",), re.compile(r"/api/brand/assets/[^/]+")),
     (("POST",), re.compile(r"/api/apps/[^/]+/query")),
     (("GET", "PUT", "DELETE"), re.compile(r"/api/sandbox/files/(list|read|write|delete)")),   # sandbox token (web/sandbox_files.py)
+    (("POST",), re.compile(r"/api/pgwire/(admit|login|query|cancel|close)")),   # the Postgres gateway's own token (web/pg_wire.py)
 )
 
 

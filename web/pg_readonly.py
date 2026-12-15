@@ -23,7 +23,11 @@ MAX_SQL = 256 * 1024
 
 
 class ReadOnlyError(ValueError):
-    """The statement is refused; the text is safe to show to the client."""
+    """The statement is refused; the text is safe to show to the client. `sqlstate`: 25006 (read-only: something that writes or is not
+    a reading statement), 42601 (not understood), 22023 (a parameter value)."""
+    def __init__(self, message: str, sqlstate: str = "25006"):
+        super().__init__(message)
+        self.sqlstate = sqlstate
 
 
 @dataclass
@@ -113,7 +117,7 @@ def _parse_one(sql: str):
     try:
         found = [p for p in sqlglot.parse(sql, read="duckdb") if p is not None]
     except Exception:
-        raise ReadOnlyError("This statement could not be understood; only single read queries are accepted.")
+        raise ReadOnlyError("This statement could not be understood; only single read queries are accepted.", "42601")
     finally:
         log.setLevel(level)
     if len(found) != 1:
@@ -171,7 +175,7 @@ def _placeholder_spans(sql: str):
     try:
         tokens = sqlglot.Dialect.get_or_raise("duckdb").tokenize(sql)
     except Exception:
-        raise ReadOnlyError("This statement could not be understood.")
+        raise ReadOnlyError("This statement could not be understood.", "42601")
     spans = []
     for a, b in zip(tokens, tokens[1:]):
         if a.token_type.name == "PARAMETER" and a.text == "$" and b.token_type.name == "NUMBER" and b.start == a.end + 1 \
@@ -194,15 +198,15 @@ def literal(v: Any) -> str:
         return str(v) if v >= 0 else f"({v})"
     if isinstance(v, float):
         if not math.isfinite(v):
-            raise ReadOnlyError("NaN and infinite numbers are not accepted as parameters.")
+            raise ReadOnlyError("NaN and infinite numbers are not accepted as parameters.", "22023")
         return repr(v) if v >= 0 else f"({v!r})"
     if isinstance(v, decimal.Decimal):
         if not v.is_finite():
-            raise ReadOnlyError("NaN and infinite numbers are not accepted as parameters.")
+            raise ReadOnlyError("NaN and infinite numbers are not accepted as parameters.", "22023")
         return str(v) if v >= 0 else f"({v})"
     if isinstance(v, str):
         if "\x00" in v:
-            raise ReadOnlyError("A parameter contains a NUL character.")
+            raise ReadOnlyError("A parameter contains a NUL character.", "22023")
         return "'" + v.replace("'", "''") + "'"
     if isinstance(v, datetime.datetime):
         return f"TIMESTAMPTZ '{v.isoformat(sep=' ')}'" if v.tzinfo else f"TIMESTAMP '{v.isoformat(sep=' ')}'"
@@ -214,7 +218,7 @@ def literal(v: Any) -> str:
         return f"'{v}'::UUID"
     if isinstance(v, (bytes, bytearray, memoryview)):
         return f"from_hex('{bytes(v).hex()}')"
-    raise ReadOnlyError(f"Parameters of type {type(v).__name__} are not supported.")
+    raise ReadOnlyError(f"Parameters of type {type(v).__name__} are not supported.", "22023")
 
 
 def bind(sql: str, values: List[Any]) -> str:
@@ -224,6 +228,6 @@ def bind(sql: str, values: List[Any]) -> str:
     out = sql
     for start, end, n in sorted(spans, reverse=True):
         if not 1 <= n <= len(lits):
-            raise ReadOnlyError(f"No value was sent for parameter ${n}.")
+            raise ReadOnlyError(f"No value was sent for parameter ${n}.", "22023")
         out = out[:start] + lits[n - 1] + out[end:]
     return out

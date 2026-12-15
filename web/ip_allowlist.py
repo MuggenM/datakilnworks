@@ -225,14 +225,19 @@ def decide(client: Dict[str, Any], cfg: Optional[Dict[str, Any]] = None, path: s
     return False, "no rule matches"
 
 
-def check_request(peer: Optional[str], headers: Dict[str, str], path: str, sandbox_peer: bool = False) -> Tuple[str, Dict[str, Any], str]:
-    """('allow'|'block'|'would_block', client, why) for the middleware. In monitor mode a request that would be blocked is allowed and recorded."""
+def check_request(peer: Optional[str], headers: Dict[str, str], path: str, sandbox_peer: bool = False,
+                  pg_gateway: bool = False) -> Tuple[str, Dict[str, Any], str]:
+    """('allow'|'block'|'would_block', client, why) for the middleware. In monitor mode a request that would be blocked is allowed and recorded.
+    `pg_gateway`: the request carries the Postgres gateway's token; for its routes the CLIENT address the gateway reports is judged by
+    the route itself (web/pg_wire.py, same `decide` / `record`), not the gateway's own address."""
     cfg = get_config()
     client = resolve_client(peer, headers, cfg)
     if cfg["mode"] == "off":
         return "allow", client, "off"
     if sandbox_peer and path.startswith("/api/sandbox/"):
         return "allow", client, "sandbox"
+    if pg_gateway and path.startswith("/api/pgwire/"):
+        return "allow", client, "pg-gateway"
     if path in ("/healthz", "/readyz"):                  # liveness / readiness probes (kubelet, load balancer): no data, no login
         return "allow", client, "probe"
     ok, why = decide(client, cfg, path)
