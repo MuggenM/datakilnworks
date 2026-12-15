@@ -100,7 +100,7 @@ def q(sid, sql, params=None, describe=False):
     tables = [t for k, t in fs if k in "SB"]
     rows = pa.concat_tables(tables).to_pylist() if tables else []
     cols = tables[0].schema.names if tables else []
-    return {"rows": rows, "cols": cols, "error": err, "done": done}
+    return {"rows": rows, "cols": cols, "error": err, "done": done, "params": next((p for k, p in fs if k == "P"), None)}
 
 
 try:
@@ -242,6 +242,21 @@ try:
     print("describe (extended protocol)")
     r = q(s_alice, "SELECT id, name FROM people WHERE id = $1", [{"t": "null", "v": None}], describe=True)
     check("describe returns the columns and no rows", r["cols"] == ["id", "name"] and r["rows"] == [] and not r["error"], r)
+    r = q(s_alice, "SELECT id, name FROM people WHERE id = $1 AND name <> $2", [], describe=True)
+    check("describe of a statement before any values: its parameter count first, then the columns",
+          r["params"] == {"params": 2} and r["cols"] == ["id", "name"] and not r["error"], r)
+    r = q(s_alice, "SELECT 1 AS one", [], describe=True)
+    check("describe without parameters: count 0", r["params"] == {"params": 0} and r["cols"] == ["one"], r)
+    r = q(s_alice, "BEGIN", [], describe=True)
+    after = q(s_alice, "SHOW transaction_isolation")
+    check("describe of BEGIN only describes: no transaction is started", r["done"] and r["done"]["status"] == "I"
+          and after["done"]["status"] == "I", (r, after))
+    q(s_alice, "SET application_name = 'before'")
+    q(s_alice, "SET application_name = 'after'", [], describe=True)
+    r = q(s_alice, "SHOW application_name")
+    check("describe of SET changes nothing", r["rows"] and list(r["rows"][0].values()) == ["before"], r)
+    r = q(s_alice, "SELECT id FROM people WHERE id = $1", [], describe=False)
+    check("a run without values is still refused", r["error"] and r["error"]["sqlstate"] == "22023", r)
 
     print("limits, timeout, cancel")
     r = q(s_admin, "SELECT * FROM big")
@@ -305,6 +320,15 @@ except BaseException:
     import traceback
     traceback.print_exc()
     FAIL.append("the test crashed")
+print("reserved account")
+import json as _json
+from web import kernel_isolation
+os.makedirs(os.path.dirname(kernel_isolation.UID_MAP), exist_ok=True)
+with open(kernel_isolation.UID_MAP, "w") as f:
+    _json.dump({"x": pg_wire.PG_GATEWAY_GID - 1}, f)
+got = [kernel_isolation.uid_for(f"user{i}") for i in range(3)]
+check("no notebook user ever gets the gateway's uid", pg_wire.PG_GATEWAY_GID not in got and len(set(got)) == 3, got)
+
 print(f"\n{'ALL PASSED' if not FAIL else str(len(FAIL)) + ' FAILED: ' + '; '.join(FAIL)}")
 sys.stdout.flush()
 os._exit(1 if FAIL else 0)

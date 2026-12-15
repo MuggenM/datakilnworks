@@ -138,6 +138,8 @@ try:
     r = q(s_alice, "SELECT name FROM pg_catalog.pg_settings")
     names = {x[0] for x in r["rows"]}
     check("pg_settings: the reported parameters, no engine settings", "server_version" in names and not names & {"memory_limit", "temp_directory", "home_directory", "extension_directory"}, names)
+    r = q(s_alice, "SELECT setting FROM pg_catalog.pg_settings WHERE name='max_index_keys'")
+    check("pg_settings: max_index_keys (pgjdbc's getImportedKeys needs it)", r["rows"] == [("32",)], r)
     r = q(s_alice, "SELECT version(), current_database(), current_schema(), session_user")
     check("version, database, schema, user", r["rows"] and r["rows"][0][0].startswith("PostgreSQL 16") and r["rows"][0][1:] == ("warehouse", "dbo", "alice"), r["rows"])
 

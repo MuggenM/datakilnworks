@@ -32,6 +32,10 @@ COPY web/ /workspace/web/
 COPY docs/ /workspace/docs/
 # The model runner (docker-compose.yml service model-runner; it also bind-mounts this folder read-only)
 COPY model_runner/ /opt/model_runner/
+# The Postgres gateway (docker-compose.yml service pg-gateway, profile pg; it also bind-mounts this folder read-only)
+COPY pg_gateway/ /opt/pg_gateway/
+# Its TLS folder, owned by its own user (29996) so the named volume mounted there starts out as the gateway's, 0700
+RUN install -d -o 29996 -g 29996 -m 0700 /var/lib/dkw-pg-tls
 
 # Copy IPython bootstrap shim (used by the in-Studio notebook kernels)
 COPY config/00_dkw_shim.py /root/.ipython/profile_default/startup/00_dkw_shim.py

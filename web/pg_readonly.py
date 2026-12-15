@@ -83,7 +83,7 @@ def _session(s: str) -> Optional[Dict[str, str]]:
         return {"action": "deallocate"}
     m = _SHOW.fullmatch(s)
     if m:
-        name = "transaction_isolation" if m.group(1).lower().startswith("transaction") else m.group(1).lower()
+        name = "transaction_isolation" if len(m.group(1).split()) > 1 else m.group(1).lower()   # SHOW TRANSACTION ISOLATION LEVEL
         if name in SHOWABLE:
             return {"action": "show", "name": name}
         return None                                          # SHOW TABLES and friends: a catalogue statement

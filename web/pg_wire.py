@@ -41,7 +41,7 @@ logger = logging.getLogger("localspark.pg_wire")
 router = APIRouter()
 
 TOKEN_HEADER = "X-PG-Gateway-Token"
-PG_GATEWAY_GID = 29996
+PG_GATEWAY_GID = 29996              # = kernel_isolation.PG_GATEWAY_UID: the gateway container runs as 29996:29996
 SERVER_VERSION = "16.0 (Data Kiln Works)"
 MEDIA_TYPE = "application/x-dkw-pgwire"
 CLIENT = "POSTGRES_WIRE"
@@ -56,7 +56,7 @@ REPORTED = {
 }
 _SHOW_ONLY = {"extra_float_digits": "1", "search_path": '"$user", public', "statement_timeout": "0",
               "transaction_isolation": "read committed", "transaction_read_only": "on", "default_transaction_read_only": "on",
-              "max_identifier_length": "63"}
+              "max_identifier_length": "63", "max_index_keys": "32"}
 
 
 def enabled() -> bool:
@@ -403,6 +403,8 @@ def login(request: Request, body: Dict[str, Any]):
     login_throttle.record_success(who.lower(), ip)
     catalog = (str(body.get("catalog") or "").strip().lower() or "warehouse")
     cats = _readable_catalogs(user)
+    if catalog not in cats and catalog == who.lower():          # libpq sends the user name as database when none is given
+        catalog = "warehouse"
     if not re.fullmatch(r"[a-z0-9_]{1,64}", catalog) or catalog not in cats:
         _audit(user["username"], "PG_LOGIN_REFUSED", {"reason": "catalog", "address": _mask(ip), "token_id": user["token_id"]})
         return {"ok": False, "sqlstate": "3D000", "message": f'database "{catalog[:64]}" does not exist'}
@@ -666,7 +668,11 @@ def _run(s: Session, user: Dict[str, Any], sql_text: str, params: List[Any], des
             yield _error(exc.sqlstate, str(exc))
             return
         if st.kind == "session":
-            yield from _session_answer(s, st.session or {})
+            act = st.session or {}
+            if describe and act.get("action") != "show":         # Describe only describes: a session statement has no columns
+                yield _jframe("C", {"tag": "", "rows": 0, "status": _status(s)})
+                return
+            yield from _session_answer(s, act)
             return
         if st.kind == "explain":
             yield _error("0A000", "EXPLAIN is not available through this connection")
@@ -805,4 +811,21 @@ def query(request: Request, body: Dict[str, Any]):
         _end(s, "address")
         _audit(s.username, "PG_SESSION_END", {"session": s.pub, "reason": "address"})
         return StreamingResponse(iter([_error("28000", "connections from this address are not allowed", fatal=True)]), media_type=MEDIA_TYPE)
-    return StreamingResponse(_run(s, user, sql, params, bool(body.get("describe"))), media_type=MEDIA_TYPE)
+    describe = bool(body.get("describe"))
+    if describe and not params:
+        # Describe of a prepared statement (Parse + Describe 'S'): no values yet. Its parameters are bound as NULL for the empty
+        # run, and the answer starts with their count, which the gateway sends as ParameterDescription.
+        try:
+            n = max(pg_readonly.placeholders(sql), default=0)
+        except Exception:
+            n = 0
+        if n > 10_000:
+            return StreamingResponse(iter([_error("54000", "query or parameter list too large")]), media_type=MEDIA_TYPE)
+        params = [{"t": "null", "v": None}] * n
+        head = _jframe("P", {"params": n})
+
+        def answer():
+            yield head
+            yield from _run(s, user, sql, params, True)
+        return StreamingResponse(answer(), media_type=MEDIA_TYPE)
+    return StreamingResponse(_run(s, user, sql, params, describe), media_type=MEDIA_TYPE)

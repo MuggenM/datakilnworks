@@ -74,7 +74,7 @@ for q, name, value in [("SET extra_float_digits = 3", "extra_float_digits", "3")
     check(f"{q!r} sets {name}", got and got[1]["action"] == "set" and got[1]["name"] == name and got[1]["value"] == value, got)
 for q in ("SET client_encoding = 'LATIN1'", "SET DateStyle = 'German'", "SET statement_timeout = 'abc'", "SET application_name = 'a''; DROP TABLE t; --'x"):
     check(f"refused: {q!r}", session(q) is None, session(q))
-for q, name in [("SHOW server_version", "server_version"), ("show TimeZone", "timezone"), ("SHOW TRANSACTION ISOLATION LEVEL", "transaction_isolation"),
+for q, name in [("SHOW server_version", "server_version"), ("show TimeZone", "timezone"), ("SHOW TRANSACTION ISOLATION LEVEL", "transaction_isolation"), ("SHOW transaction_read_only", "transaction_read_only"),
                 ("SHOW standard_conforming_strings", "standard_conforming_strings")]:
     got = session(q)
     check(f"{q!r} shows {name}", got and got[1]["action"] == "show" and got[1]["name"] == name, got)

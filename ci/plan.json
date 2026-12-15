@@ -345,6 +345,10 @@
    "extras": ""
   },
   {
+   "name": "pg_wire",
+   "extras": "psycopg[binary]==3.2.* pg8000==1.31.*"
+  },
+  {
    "name": "secrets_volume",
    "extras": ""
   },
@@ -492,6 +496,16 @@
   },
   {
    "name": "backup_restore",
+   "extras": "",
+   "host": true
+  },
+  {
+   "name": "pg_clients",
+   "extras": "",
+   "host": true
+  },
+  {
+   "name": "pg_gateway_compose",
    "extras": "",
    "host": true
   }
