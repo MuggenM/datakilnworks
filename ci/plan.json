@@ -333,6 +333,10 @@
    "extras": ""
   },
   {
+   "name": "pg_readonly",
+   "extras": ""
+  },
+  {
    "name": "secrets_volume",
    "extras": ""
   },
