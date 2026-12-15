@@ -119,6 +119,12 @@ if [ -n "$SANDBOX" ]; then
   from=$(source_of "$SANDBOX" /sandbox/state)
   [ -z "$from" ] || MOUNTS+=(-v "$from:/src/sandbox-state:ro")
 fi
+# The Postgres gateway's TLS key and certificate (made once, at its first start; not paused): without them clients must trust a new one.
+PG_GATEWAY=$(ids pg-gateway -a | head -1)
+if [ -n "$PG_GATEWAY" ]; then
+  from=$(source_of "$PG_GATEWAY" /var/lib/dkw-pg-tls)
+  [ -z "$from" ] || MOUNTS+=(-v "$from:/src/pg-gateway-tls:ro")
+fi
 
 # Root in this container only to read and keep files of every owner: no network, no other rights. Compose's own builds label the image
 # with the project and service, and a container inherits them: emptied, or the helper counts as a studio and is paused with them.
