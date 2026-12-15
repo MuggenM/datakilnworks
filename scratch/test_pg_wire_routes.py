@@ -297,6 +297,27 @@ try:
     check("revoked token: the open session ends at once (fatal)", r["error"] and r["error"].get("fatal") is True, r)
     check("...and is no longer listed", "alice" not in {s["user"] for s in adm.get("/api/pgwire/sessions").json()["sessions"]})
 
+    print("the gateway announces itself; signed-in users read the connection details")
+    FP = "ab" * 32
+    check("hello without the gateway token: refused", cl.post("/api/pgwire/hello", json={"fingerprint": FP}).status_code in (401, 403))
+    check("hello with a malformed fingerprint: 400", cl.post("/api/pgwire/hello", json={"fingerprint": "x'; drop"}, headers=H).status_code == 400)
+    r = cl.post("/api/pgwire/hello", json={"fingerprint": FP, "tls_names": ["db.example.org", "<b>"], "port": 5433}, headers=H)
+    check("hello with the token", r.status_code == 200, r.text)
+    info = ali.get("/api/pgwire/info")
+    j = info.json() if info.status_code == 200 else {}
+    check("info for a signed-in user: fingerprint, host, port, database, user name", j.get("fingerprint") == FP and j.get("host") == "db.example.org"
+          and j.get("port") == 5433 and j.get("database") == "warehouse" and j.get("user") == "alice" and j.get("enabled") is True
+          and j.get("may_have_tokens") is True and j.get("gateway_seen") is True, j)
+    check("...only well-formed names are kept", j.get("tls_names") == ["db.example.org"], j.get("tls_names"))
+    check("...no gateway token, no session list", GW not in info.text and "sessions" not in j, info.text[:300])
+    check("info without a session: 401", TestClient(app_module.app, client=("203.0.113.7", 1)).get("/api/pgwire/info").status_code == 401)
+    os.environ["PG_WIRE_PUBLIC_HOST"], os.environ["PG_WIRE_PUBLIC_PORT"] = "pg.example.net", "15433"
+    j = ali.get("/api/pgwire/info").json()
+    check("PG_WIRE_PUBLIC_HOST / _PORT win (the address clients use)", (j.get("host"), j.get("port")) == ("pg.example.net", 15433), j)
+    del os.environ["PG_WIRE_PUBLIC_HOST"], os.environ["PG_WIRE_PUBLIC_PORT"]
+    lst = adm.get("/api/pgwire/sessions").json()
+    check("the admin list carries the fingerprint too", lst.get("fingerprint") == FP, lst)
+
     print("per-user session cap and idle end")
     toks = [access_tokens.create(bob, f"cap{i}", 1)[0] for i in range(1)]
     opened = [login("bob", toks[0]).json() for _ in range(6)]

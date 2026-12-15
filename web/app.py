@@ -283,7 +283,7 @@ _PUBLIC_API_PATTERNS = (
     (("GET",), re.compile(r"/api/brand/assets/[^/]+")),
     (("POST",), re.compile(r"/api/apps/[^/]+/query")),
     (("GET", "PUT", "DELETE"), re.compile(r"/api/sandbox/files/(list|read|write|delete)")),   # sandbox token (web/sandbox_files.py)
-    (("POST",), re.compile(r"/api/pgwire/(admit|login|query|cancel|close)")),   # the Postgres gateway's own token (web/pg_wire.py)
+    (("POST",), re.compile(r"/api/pgwire/(admit|login|query|cancel|close|hello)")),   # the Postgres gateway's own token (web/pg_wire.py)
 )
 
 

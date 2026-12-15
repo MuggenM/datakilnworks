@@ -83,6 +83,7 @@ check("the studio writes the token", (svols.get("/run/dkw-pg-token") or {}).get(
       and not (svols.get("/run/dkw-pg-token") or {}).get("read_only") and senv.get("PG_WIRE_TOKEN_FILE") == "/run/dkw-pg-token/token",
       (svols.get("/run/dkw-pg-token"), senv.get("PG_WIRE_TOKEN_FILE")))
 check("the studio has the same PG_WIRE switch", senv.get("PG_WIRE") == "off", senv.get("PG_WIRE"))
+check("the studio tells users the published port", senv.get("PG_WIRE_PUBLIC_PORT") == "5433", senv.get("PG_WIRE_PUBLIC_PORT"))
 snets = studio.get("networks") or {}
 check("the studio is on pg-net", "pg-net" in snets, snets)
 others = [n for n, s in cfg["services"].items() if n not in ("pg-gateway", "datakilnworks-studio") and

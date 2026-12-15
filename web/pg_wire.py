@@ -470,12 +470,53 @@ def close(request: Request, body: Dict[str, Any]):
 from web.auth import require_role as _require_role   # noqa: E402  (no cycle: web.auth never imports this module)
 
 
+# What the gateway last said about itself (POST /api/pgwire/hello, at its start and every 10 minutes): its certificate's SHA-256, the names
+# in it and its port, for the connection details users see. In memory: a restarted studio knows it again within 10 minutes.
+_GATEWAY: Dict[str, Any] = {}
+_HOST_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?|[0-9a-fA-F:.]{2,45}")
+
+
+@router.post("/api/pgwire/hello")
+def hello(request: Request, body: Dict[str, Any]):
+    _gate(request)
+    fp = str(body.get("fingerprint") or "")
+    if not re.fullmatch(r"[0-9a-f]{64}", fp):
+        raise HTTPException(status_code=400, detail="fingerprint: 64 hex digits")
+    names = [n for n in (body.get("tls_names") or [])[:20] if isinstance(n, str) and _HOST_RE.fullmatch(n)]
+    port = body.get("port")
+    _GATEWAY.update(fingerprint=fp, tls_names=names, port=port if isinstance(port, int) and 0 < port < 65536 else 5433, at=time.time())
+    return {"ok": True}
+
+
+def _gateway_view() -> Dict[str, Any]:
+    seen = bool(_GATEWAY) and time.time() - _GATEWAY.get("at", 0) < 1800
+    return {"enabled": enabled(), "gateway_seen": seen, "fingerprint": _GATEWAY.get("fingerprint") if seen else None,
+            "tls_names": list(_GATEWAY.get("tls_names") or []) if seen else []}
+
+
+@router.get("/api/pgwire/info")
+async def info(request: Request):
+    """Connection details for the signed-in user (Access tokens dialog): never a token, never other sessions."""
+    from web import access_tokens
+    from web.auth import get_current_user
+    user = await get_current_user(request)
+    out = _gateway_view()
+    names = [n for n in out["tls_names"] if n != "localhost"] or out["tls_names"]
+    host = (os.getenv("PG_WIRE_PUBLIC_HOST") or "").strip() or (names[0] if names else (request.url.hostname or "localhost"))
+    try:
+        port = int(os.getenv("PG_WIRE_PUBLIC_PORT") or 0) or int(_GATEWAY.get("port") or 5433)
+    except ValueError:
+        port = 5433
+    out.update(host=host, port=port, database="warehouse", user=user["username"], may_have_tokens=access_tokens.may_have_tokens(user))
+    return out
+
+
 @router.get("/api/pgwire/sessions")
 def list_sessions(_: Dict[str, Any] = Depends(_require_role(["admin"]))):
     sweep()
     with _SLOCK:
         views = [s.view() for s in _SESSIONS.values()]
-    return {"enabled": enabled(), "sessions": sorted(views, key=lambda v: v["since"])}
+    return {**_gateway_view(), "sessions": sorted(views, key=lambda v: v["since"])}
 
 
 @router.post("/api/pgwire/sessions/{pub}/end")

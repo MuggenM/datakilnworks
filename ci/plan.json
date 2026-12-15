@@ -603,6 +603,9 @@
   },
   {
    "name": "volume_delete_ui"
+  },
+  {
+   "name": "access_tokens_ui"
   }
  ]
 }

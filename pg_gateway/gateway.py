@@ -138,8 +138,35 @@ def tls_context() -> ssl.SSLContext:
     ctx.set_alpn_protocols(["postgresql"])
     with open(cert, "rb") as f:
         der = ssl.PEM_cert_to_DER_cert(f.read().decode())
-    LOG.info(f"Postgres gateway certificate SHA-256 {hashlib.sha256(der).hexdigest()}")
+    CERT_INFO["fingerprint"] = hashlib.sha256(der).hexdigest()
+    CERT_INFO["names"] = cert_names(der)
+    LOG.info(f"Postgres gateway certificate SHA-256 {CERT_INFO['fingerprint']}")
     return ctx
+
+
+CERT_INFO: Dict[str, Any] = {}
+
+
+def cert_names(der: bytes) -> List[str]:
+    """The DNS names and addresses of the certificate (what clients may put in host= with sslmode=verify-full)."""
+    from cryptography import x509
+    try:
+        san = x509.load_der_x509_certificate(der).extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+    except Exception:
+        return []
+    return [str(n) for n in san.get_values_for_type(x509.DNSName)] + [str(a) for a in san.get_values_for_type(x509.IPAddress)]
+
+
+async def announce(studio: "Studio", port: int, stop: asyncio.Event) -> None:
+    """Tells the studio this gateway's certificate fingerprint, names and port (shown to users as connection details): at start, then every
+    10 minutes; every 30 s until the studio first answers."""
+    while not stop.is_set():
+        ok = (await studio.call("/api/pgwire/hello", {"fingerprint": CERT_INFO.get("fingerprint"), "tls_names": CERT_INFO.get("names", []),
+                                                       "port": port})).get("ok")
+        try:
+            await asyncio.wait_for(stop.wait(), 600 if ok else 30)
+        except asyncio.TimeoutError:
+            pass
 
 
 class Closed(Exception):
@@ -853,6 +880,8 @@ async def main() -> None:
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, stop.set)
+    if enabled():
+        asyncio.create_task(announce(server.studio, port, stop))
     async with srv:
         await stop.wait()
 

@@ -9,7 +9,7 @@ off, the address allowlist), read-only statements refused with the tables unchan
 catalog without a grant, table grant), listings, the extended protocol (Describe statement / portal, text and binary parameters and
 results, portal suspension, a second statement while a portal is suspended, Close, errors until Sync), limits (oversized message,
 connections per address, slow reader, query timeout, cancel, row cap, idle end), history, and that the token appears in no log or error."""
-import datetime, decimal, json, os, socket, ssl, struct, sys, threading, time, uuid
+import datetime, decimal, hashlib, json, os, socket, ssl, struct, sys, threading, time, uuid
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import _pg_serve
@@ -163,6 +163,15 @@ def err(got):
 
 
 try:
+    print("the gateway announces its certificate to the studio")
+    der = ssl.PEM_cert_to_DER_cert(open(os.path.join(TLS, "server.crt")).read())
+    from web import pg_wire as _pw
+    deadline = time.time() + 20
+    while time.time() < deadline and not _pw._GATEWAY.get("fingerprint"):
+        time.sleep(0.2)
+    check("the studio knows the gateway's fingerprint and names", _pw._GATEWAY.get("fingerprint") == hashlib.sha256(der).hexdigest()
+          and _pw._GATEWAY.get("tls_names") == ["localhost"] and _pw._GATEWAY.get("port") == PORT, _pw._GATEWAY)
+
     print("TLS is required, before anything else")
     s = socket.create_connection((HOST, PORT), 10)
     body = struct.pack(">i", 196608) + cstr("user") + cstr("alice") + b"\0"
