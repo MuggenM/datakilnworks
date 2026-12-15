@@ -144,11 +144,20 @@ def _seal_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
+def _read_only() -> bool:
+    """The portal reads the studio's data and may write none of it: nothing here is ever saved there."""
+    from web.secrets_store import studio_data_readonly
+    return studio_data_readonly()
+
+
 def load_mounts() -> List[Dict[str, Any]]:
-    os.makedirs(METADATA_DIR, exist_ok=True)
+    read_only = _read_only()
+    if not read_only:
+        os.makedirs(METADATA_DIR, exist_ok=True)
     if not os.path.exists(MOUNTS_FILE):
         defaults = get_default_mounts()
-        save_mounts(defaults)
+        if not read_only:
+            save_mounts(defaults)
         return defaults
     try:
         with open(MOUNTS_FILE, "r") as f:
@@ -160,7 +169,7 @@ def load_mounts() -> List[Dict[str, Any]]:
     for m in mounts:
         if isinstance(m.get("config"), dict):
             had_plaintext = _open_config(m["config"]) or had_plaintext
-    if had_plaintext:
+    if had_plaintext and not _read_only():
         try:
             save_mounts(mounts)
             logger.info("storage_mounts.json: plaintext credentials encrypted")
