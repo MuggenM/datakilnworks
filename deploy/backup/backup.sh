@@ -108,6 +108,7 @@ mkdir "$STAGING" "$STAGING/settings"
 
 STUDIO=$(ids datakilnworks-studio -a | head -1)
 [ -n "$STUDIO" ] || fail "no studio container of the project $PROJECT"
+IMAGE=$(docker inspect -f '{{.Image}}' "$STUDIO")    # the helper runs the version of the deployment
 MOUNTS=()
 for name in warehouse notebooks dbt_project secrets compute-secrets portal-state; do
   from=$(source_of "$STUDIO" "/workspace/$name")
@@ -119,8 +120,9 @@ if [ -n "$SANDBOX" ]; then
   [ -z "$from" ] || MOUNTS+=(-v "$from:/src/sandbox-state:ro")
 fi
 
-# Root in this container only to read and keep files of every owner: no network, no other rights.
-docker run -d --name "$HELPER" --label "dkw.backup=$PROJECT" --network none --log-driver none --init --cap-drop ALL --cap-add DAC_OVERRIDE \
+# Root in this container only to read and keep files of every owner: no network, no other rights. Compose's own builds label the image
+# with the project and service, and a container inherits them: emptied, or the helper counts as a studio and is paused with them.
+docker run -d --name "$HELPER" --label "dkw.backup=$PROJECT" --label com.docker.compose.project= --label com.docker.compose.service= --network none --log-driver none --init --cap-drop ALL --cap-add DAC_OVERRIDE \
   --cap-add CHOWN --cap-add FOWNER --cap-add FSETID --security-opt no-new-privileges "${MOUNTS[@]}" -v "$STAGING:/staging" \
   -v "$HERE/backup_tool.py:/tool.py:ro" --entrypoint sleep "$IMAGE" infinity > /dev/null || fail "the helper container did not start"
 tool() { docker exec "${@:2}" "$HELPER" python -I /tool.py "$1"; }

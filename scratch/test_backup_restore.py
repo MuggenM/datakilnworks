@@ -21,6 +21,10 @@ import urllib.request
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 BACKUP, RESTORE = (os.path.join(REPO, "deploy", "backup", n) for n in ("backup.sh", "restore.sh"))
 PROJECT, IMAGE = "dkwbkp", "localspark-lakehouse-notebook"
+# `docker compose build` (Compose 5) stamps the image with the project and service of the build, and every container made from it inherits
+# them: the backup's helper then looked like a studio container and was paused with the services (the first run on the server). The test's
+# services run from such an image.
+LABELLED = "dkwbkp-labelled-image"
 AGE_URL = "https://github.com/FiloSottile/age/releases/download/v1.2.1/age-v1.2.1-linux-amd64.tar.gz"
 AGE_SHA = "7df45a6cc87d4da11cc03a539a7470c15b1041ab2b396af088fe9990f7c79d50"
 HASH = "pbkdf2_sha256$100000$d08ef6c2826b1edc9dc90b321eea092d$e5fe10db63818165f3fef39c3d8bfb37a2ad54a29c96b4de42ca5605f964d73d"
@@ -115,12 +119,12 @@ x-env: &env
   INIT_ADMIN_PASSWORD_HASH: '{HASH.replace("$", "$$")}'
 services:
   datakilnworks-init:
-    image: {IMAGE}
+    image: {LABELLED}
     command: ["python", "-m", "web.init"]
     environment: *env
     volumes:{vols}
   datakilnworks-studio:
-    image: {IMAGE}
+    image: {LABELLED}
     depends_on: {{datakilnworks-init: {{condition: service_completed_successfully}}}}
     command: ["python", "/writer.py"]
     stop_grace_period: 1s
@@ -128,12 +132,12 @@ services:
     volumes:{vols}
       - {t}/writer.py:/writer.py:ro
   datakilnworks-portal:
-    image: {IMAGE}
+    image: {LABELLED}
     command: ["sleep", "infinity"]
     stop_grace_period: 1s
     volumes: ["pstate:/workspace/portal-state"]
   notebook-sandbox:
-    image: {IMAGE}
+    image: {LABELLED}
     command: ["sh", "-c", "mkdir -p /sandbox/state/home/20001 && echo mine > /sandbox/state/home/20001/own.txt; sleep infinity"]
     stop_grace_period: 1s
     volumes: ["sandbox:/sandbox/state"]
@@ -186,7 +190,10 @@ def write(path, text):
 
 def main(t):
     age_dir = get_age(t)
-    env = dict(os.environ, PATH=age_dir + os.pathsep + os.environ["PATH"])
+    env = dict(os.environ, PATH=age_dir + os.pathsep + os.environ["PATH"], DKW_IMAGE=LABELLED)
+    r = subprocess.run(["docker", "build", "-q", "-t", LABELLED, "-"], capture_output=True, text=True,
+                       input=f"FROM {IMAGE}\nLABEL com.docker.compose.project={PROJECT} com.docker.compose.service=datakilnworks-studio\n")
+    check("an image labelled like Compose's own builds", r.returncode == 0, r.stderr)
     key, other = os.path.join(t, "key.txt"), os.path.join(t, "other.txt")
     for k in (key, other):
         subprocess.run([os.path.join(age_dir, "age-keygen"), "-o", k], check=True, capture_output=True)
@@ -377,5 +384,6 @@ if __name__ == "__main__":
                 run("docker", "rm", "-f", c)
         run("docker", "run", "--rm", "--network", "none", "-v", folder + ":/t", IMAGE, "find", "/t", "-mindepth", "1", "-delete")
         shutil.rmtree(folder, ignore_errors=True)
+        run("docker", "image", "rm", LABELLED)
     print(f"\n{'ALL PASSED' if not FAIL else str(len(FAIL)) + ' FAILED: ' + '; '.join(FAIL)}")
     sys.exit(1 if FAIL else 0)
