@@ -45,6 +45,7 @@ MSG_MAX = 1024 * 1024
 SQL_MAX = 256 * 1024
 MAX_STATEMENTS = 100
 MAX_PORTALS = 100
+HELD_MAX = 16 * 1024 * 1024        # what one session's prepared statements and portals may hold (query texts, Bind messages)
 
 
 def _num(name: str, default: float) -> float:
@@ -427,11 +428,13 @@ class Statement:
     def __init__(self, sql: str, oids: List[int]):
         self.sql, self.oids = sql, oids
         self.described = None          # (nparams, cols or None)
+        self.size = 0                  # bytes of its Parse message (HELD_MAX)
 
 
 class Portal:
     def __init__(self, stmt: Statement, params: List[Dict[str, Any]], formats: List[int]):
         self.stmt, self.params, self.format_codes = stmt, params, formats
+        self.size = 0                  # bytes of its Bind message (HELD_MAX)
         self.result: Optional[Result] = None
         self.formats: Optional[List[int]] = None
         self.suspended = False
@@ -445,7 +448,10 @@ class Server:
         self.max_connections = int(_num("PG_WIRE_MAX_CONNECTIONS", 50))
         self.idle = _num("PG_WIRE_IDLE_MINUTES", 30) * 60
         self.send_timeout = _num("PG_WIRE_SEND_TIMEOUT", 60)
+        # One budget for every parked portal of the whole gateway (not per portal: a client could otherwise park 100 portals of the cap
+        # each, and 50 connections more, past the container's memory limit).
         self.portal_buffer = int(_num("PG_WIRE_PORTAL_BUFFER_MB", 256) * 1024 * 1024)
+        self.sessions: set = set()
         self.total = 0
         self.by_address: Dict[str, int] = collections.Counter()
 
@@ -460,6 +466,7 @@ class Server:
         self.by_address[ip] += 1
         conn = Conn(reader, writer, self.send_timeout)
         session = Session(self, conn, ip)
+        self.sessions.add(session)
         try:
             await session.run()
         except (Closed, ConnectionError, asyncio.TimeoutError, ssl.SSLError):
@@ -467,6 +474,7 @@ class Server:
         except Exception as exc:                                     # never a traceback to the client
             LOG.error(f"Postgres gateway connection failed: {type(exc).__name__}: {exc}")
         finally:
+            self.sessions.discard(session)
             await session.end()
             conn.close()
             self.total -= 1
@@ -655,10 +663,12 @@ class Session:
 
     async def park(self, keep: Optional[Portal] = None) -> None:
         """Before a new statement: a portal whose answer is still streaming is read to its end into memory (the studio runs one
-        statement per session at a time)."""
+        statement per session at a time), within what is left of the gateway's one budget for parked portals."""
         for p in list(self.portals.values()):
             if p is not keep and p.result is not None and not p.result.finished:
-                await p.result.finish(self.server.portal_buffer, self._cancel_own)
+                used = sum(q.result.buffered for s in self.server.sessions for q in s.portals.values()
+                           if q.result is not None and q.result is not p.result)
+                await p.result.finish(max(0, self.server.portal_buffer - used), self._cancel_own)
 
     async def drop_portal(self, p: Portal) -> None:
         if p.result is not None and not p.result.finished:
@@ -745,8 +755,15 @@ class Session:
             raise ProtocolError("42P05", f'prepared statement "{name[:63]}" already exists')
         if name and len(self.statements) >= MAX_STATEMENTS:
             raise ProtocolError("54000", f"too many prepared statements (at most {MAX_STATEMENTS})")
+        self._check_held(len(body), replacing=self.statements.get(name))
         self.statements[name] = Statement(sql, oids)
+        self.statements[name].size = len(body)
         self.conn.write(msg(b"1"))
+
+    def _check_held(self, size: int, replacing: Any = None) -> None:
+        held = sum(x.size for x in (*self.statements.values(), *self.portals.values()) if x is not replacing)
+        if held + size > HELD_MAX:
+            raise ProtocolError("54000", "open prepared statements and portals hold too much (more than 16 MB): close some first")
 
     async def bind(self, body: bytes) -> None:
         r = wire.Reader(body)
@@ -773,10 +790,12 @@ class Session:
             raise ProtocolError("42P03", f'portal "{portal[:63]}" already exists')
         if portal and len(self.portals) >= MAX_PORTALS:
             raise ProtocolError("54000", f"too many portals (at most {MAX_PORTALS})")
+        self._check_held(len(body), replacing=self.portals.get(portal))
         old = self.portals.pop(portal, None)
         if old:
             await self.drop_portal(old)
         self.portals[portal] = Portal(stmt, params, rcodes)
+        self.portals[portal].size = len(body)
         self.conn.write(msg(b"2"))
 
     async def describe(self, body: bytes) -> None:

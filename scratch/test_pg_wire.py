@@ -360,6 +360,21 @@ try:
     r.send(parse("", "SELECT * FROM nonexistent_table"), bind("", ""), execute(""), parse("", "SELECT 1"), bind("", ""), execute(""), SYNC)
     got = r.until()
     check("after an error everything up to Sync is skipped", err(got) and [t for t, _ in got].count("C") == 0 and got[-1][0] == "Z", got)
+    r.send(msg(b"Q", cstr("BEGIN")))
+    r.until()
+    r.send(parse("sh", "SELECT length($1)"), SYNC)
+    r.until()
+    held = []
+    for i in range(17):
+        r.send(bind(f"h{i}", "sh", [b"x" * 1_000_000]), SYNC)
+        held.append(err(r.until()))
+    check("what open portals hold is capped per session (16 MB): the 17th 1 MB Bind is refused", held[:16] == [None] * 16
+          and (held[16] or {}).get("code") == "54000", [h and h.get("code") for h in held])
+    r.send(msg(b"Q", cstr("ROLLBACK")))
+    r.until()
+    r.send(bind("h_again", "sh", [b"x" * 100_000]), execute("h_again"), SYNC)     # (the studio takes at most 256 KB of bound SQL)
+    got = r.until()
+    check("...and the room is free again once the portals are gone", datarows(got) == [[b"100000"]] and not err(got), got[-3:])
     r.send(msg(b"Q", cstr("COMMIT")))
     r.until()
     r.send(msg(b"Q", cstr("")))
@@ -456,6 +471,29 @@ try:
     with connect(port=port2) as c2:
         check("the gateway still serves others", c2.execute("SELECT 1").fetchone() == (1,))
 
+    print("parked portals share one memory budget (PG_WIRE_PORTAL_BUFFER_MB) for the whole gateway")
+    proc3, port3, _, log3 = _pg_serve.start_gateway(info, PG_WIRE_PORTAL_BUFFER_MB="1")
+    procs.append(proc3)
+    big = "SELECT repeat('x', 1000) AS pad FROM range(700)"           # about 0.7 MB as Arrow
+    r = Raw(port=port3)
+    r.startup()
+    r.send(msg(b"Q", cstr("BEGIN")))
+    r.until()
+    r.send(parse("", big), bind("a", ""), execute("a", 1), SYNC)
+    r.until()
+    r.send(parse("", big), bind("b", ""), execute("b", 1), SYNC)    # starting b parks a: 0.7 MB of the 1 MB
+    got_b = r.until()
+    r.send(msg(b"Q", cstr("SELECT 1")))                             # parks b: only 0.3 MB left
+    got_q = r.until()
+    r.send(execute("a", 0), SYNC)
+    got_a = r.until()
+    r.send(execute("b", 0), SYNC)
+    got_b2 = r.until()
+    check("the first parked portal keeps its rows", len(datarows(got_a)) == 699 and not err(got_a) and datarows(got_q) == [[b"1"]],
+          (len(datarows(got_a)), err(got_a), datarows(got_q)))
+    check("a second one over the shared budget answers 54000 instead", (err(got_b2) or {}).get("code") == "54000", (err(got_b2), len(datarows(got_b2))))
+    r.close()
+
     print("sessions, history, secrets")
     from web import pg_wire
     with connect() as c:
@@ -476,7 +514,7 @@ except BaseException:
 finally:
     for p in procs:
         p.terminate()
-    for path in (LOG, globals().get("log2")):
+    for path in (LOG, globals().get("log2"), globals().get("log3")):
         try:
             lines = [ln for ln in open(path, errors="replace").read().splitlines() if "httpx" not in ln]
             print(f"--- gateway log {os.path.basename(path)} ---\n" + "\n".join(lines[-60:]))
