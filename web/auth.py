@@ -242,6 +242,8 @@ def init_auth_db():
             # Server-side sessions (web/sessions.py): every session token names a row, so signing out really ends it.
             from web import sessions as _sessions
             _sessions.init_sessions_table(conn)
+            from web import access_tokens as _access_tokens
+            _access_tokens.init_table(conn)
 
             conn.execute("""
             CREATE TABLE IF NOT EXISTS app_settings (
@@ -604,6 +606,11 @@ def update_user(user_id: str, display_name: Optional[str] = None, role: Optional
             conn.execute(f"UPDATE users SET {', '.join(fields)} WHERE id = ?", params)
         if is_active is False:
             revoke_user_sessions(user_id, "account deactivated")
+        from web import access_tokens
+        if is_active is False:
+            access_tokens.revoke_all(user_id, "account deactivated")
+        elif role is not None and role != existing["role"] and role not in access_tokens.TOKEN_ROLES:
+            access_tokens.revoke_all(user_id, f"role changed to {role}")
 
         return get_user_by_id(user_id)
     finally:
@@ -715,6 +722,9 @@ def reset_user_password(user_id: str, new_password: str, chosen_by_self: bool = 
         conn.close()
     if changed:                                   # every earlier session ends (the caller issues a fresh one after a self-service change)
         revoke_user_sessions(user_id, "password changed" if chosen_by_self else "password reset")
+        if not chosen_by_self:                    # an admin's reset (a possible compromise): the access tokens go too
+            from web import access_tokens
+            access_tokens.revoke_all(user_id, "password reset by an administrator")
     return changed
 
 
@@ -775,6 +785,8 @@ def delete_user(user_id: str) -> bool:
     finally:
         conn.close()
     revoke_user_sessions(user_id, "account deleted")
+    from web import access_tokens
+    access_tokens.revoke_all(user_id, "account deleted")
     return True
 
 

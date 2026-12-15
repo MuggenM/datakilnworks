@@ -1250,6 +1250,8 @@ async def admin_reset_mfa(user_id: str, current_user: Dict[str, Any] = Depends(r
     removed_keys = webauthn_auth.delete_all(user_id)                  # a lost device: authenticator app AND passkeys / security keys
     if not mfa.disable(user_id):
         raise HTTPException(status_code=404, detail="User not found")
+    from web import access_tokens                                     # tokens carry the second factor they were made with
+    access_tokens.revoke_all(user_id, "two-factor reset by an administrator", current_user["username"])
     if removed_keys:
         from web import mfa_policy as _mp
         _mp._audit(current_user["username"], "PASSKEY_RESET", f"user:{user_id}", {"removed": removed_keys})
@@ -1914,6 +1916,76 @@ async def revoke_user_sessions_endpoint(user_id: str, current_user: Dict[str, An
     n = revoke_user_sessions(user_id, f"ended by administrator {current_user['username']}")
     mfa_policy._audit(current_user["username"], "SESSION_REVOKE_ALL", f"user:{target['username']}", {"count": n})
     return {"success": True, "ended": n}
+
+
+class AccessTokenPayload(PasskeyPasswordPayload):
+    name: str = ""
+    days: Optional[int] = None
+
+
+async def _reauth_for_token(request: Request, user: Dict[str, Any], payload: AccessTokenPayload) -> None:
+    """Making an access token needs proof of the person, not just a session: the password or a fresh passkey assertion
+    (`_verify_reauth`). An OIDC / SAML account has neither here: its proof is a sign-in through its provider (which did the second
+    factor) less than 10 minutes ago, in THIS session."""
+    from web import sessions
+    if (user.get("auth_source") or "local") in ("oidc", "saml"):
+        sid = current_session_id(request)
+        row = sessions.info(sid) if sid else None
+        if not row or row.get("revoked_at") or row.get("user_id") != user["id"] or row.get("method") not in ("oidc", "saml") \
+                or time.time() - int(row.get("created_at") or 0) > 600:
+            raise HTTPException(status_code=403, detail="Sign in again through your identity provider, then make the token within 10 minutes.")
+        return
+    await _verify_reauth(user, payload.password, payload, dict(request.headers))
+
+
+@app.get("/api/auth/tokens")
+async def list_my_access_tokens(request: Request):
+    """The caller's own personal access tokens (for the Postgres gateway): names, hints, dates, never the token."""
+    from web import access_tokens
+    user = await get_current_user(request)
+    return await asyncio.to_thread(access_tokens.list_for, user["id"])
+
+
+@app.post("/api/auth/tokens")
+async def create_my_access_token(payload: AccessTokenPayload, request: Request):
+    """Makes a personal access token after re-authentication. The answer is the only time the token is shown."""
+    from web import access_tokens
+    user = await get_current_user(request)
+    if not access_tokens.may_have_tokens(user):
+        raise HTTPException(status_code=403, detail="Your role cannot have access tokens.")
+    await _reauth_for_token(request, user, payload)
+    try:
+        token, info = await asyncio.to_thread(access_tokens.create, user, payload.name, payload.days)
+    except access_tokens.TokenError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc))
+    return {"token": token, "info": info}
+
+
+@app.delete("/api/auth/tokens/{token_id}")
+async def revoke_my_access_token(token_id: str, request: Request):
+    from web import access_tokens
+    user = await get_current_user(request)
+    if not await asyncio.to_thread(access_tokens.revoke, token_id, user["id"], "revoked by the account holder", user["username"]):
+        raise HTTPException(status_code=404, detail="Token not found.")
+    return {"success": True}
+
+
+@app.get("/api/users/{user_id}/tokens")
+async def user_access_tokens_endpoint(user_id: str, current_user: Dict[str, Any] = Depends(require_role(["admin"]))):
+    from web import access_tokens
+    if not get_user_by_id(user_id):
+        raise HTTPException(status_code=404, detail="User not found.")
+    return await asyncio.to_thread(access_tokens.list_for, user_id)
+
+
+@app.post("/api/users/{user_id}/tokens/revoke")
+async def revoke_user_access_tokens_endpoint(user_id: str, current_user: Dict[str, Any] = Depends(require_role(["admin"]))):
+    """An administrator revokes every access token of an account."""
+    from web import access_tokens
+    if not get_user_by_id(user_id):
+        raise HTTPException(status_code=404, detail="User not found.")
+    n = await asyncio.to_thread(access_tokens.revoke_all, user_id, f"revoked by administrator {current_user['username']}", current_user["username"])
+    return {"success": True, "revoked": n}
 
 
 @app.get("/api/auth/me")
