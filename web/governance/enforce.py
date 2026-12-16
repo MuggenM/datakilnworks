@@ -735,13 +735,13 @@ def _pin_scan(tbl: exp.Table, fn_name: str, paths: List[str], ctx: "_Ctx") -> No
                 except scan_pins.PinError as exc:
                     raise _Block(str(exc))
                 _set_literal(_first_arg(tbl.this), ctx.pins)
-    if fn_name == "iceberg_scan" and len(local) < len(paths) and _pins_apply(ctx) and not ctx.fence:
-        raise _Block("Iceberg tables in a bucket can only be read by administrators: their metadata names files anywhere.")
+    if fn_name == "iceberg_scan" and ctx.fence:
+        raise _Block(ICEBERG_ADMIN_REFUSAL)
+    if fn_name == "iceberg_scan" and len(local) < len(paths) and _pins_apply(ctx):
+        raise _Block("Iceberg tables cannot be read in SQL: their metadata names files anywhere.")
     if not local or not _pins_apply(ctx):
         return
     if fn_name == "iceberg_scan":
-        if ctx.fence:
-            return                                            # its metadata names absolute paths: admins only, read in place
         raise _Block("Iceberg tables in local folders cannot be read: their metadata names files anywhere on the server.")
     for p in local:
         _pin_path(p, ctx, delta=fn_name == "delta_scan")
@@ -978,6 +978,10 @@ _FENCE_SETTINGS = re.compile(r"\b(home_directory|extension_directory|extension_d
 _FENCE_EXTENSION = re.compile(r"""^\s*(?:FORCE\s+)?(?:INSTALL|LOAD)\s+(?:"[A-Za-z_][A-Za-z0-9_]*"|'[A-Za-z_][A-Za-z0-9_]*'|[A-Za-z_][A-Za-z0-9_]*)\s*;?\s*$""",
                               re.IGNORECASE)
 _FENCE_NO_PATH_PREFIXES = ("duckdb_", "pragma_")
+# An Iceberg table's metadata names its files by absolute path, anywhere, and DuckDB follows them: nothing here checks or pins
+# them (unlike a Delta log), so Iceberg is refused for admins too; GOVERNANCE_ADMIN_FILES=open is the only way back.
+ICEBERG_ADMIN_REFUSAL = ("Admins cannot read Iceberg tables in SQL: their metadata names files anywhere, unchecked. "
+                         "Convert the table to Delta, or read its Parquet files directly.")
 
 
 def _fence_path(path: str, ctx: "_Ctx", write: bool = False) -> None:
@@ -1000,6 +1004,8 @@ def _fence_table_function(fn: exp.Expression, fn_name: str, ctx: "_Ctx") -> None
     or a connection string; a file must pass the fence, a computed one is refused."""
     if fn_name in SANDBOX_TABLE_FUNCS or fn_name.startswith(_FENCE_NO_PATH_PREFIXES):
         return
+    if fn_name.startswith("iceberg"):
+        raise _Block(ICEBERG_ADMIN_REFUSAL)
     arg = _first_arg(fn)
     if arg is None:
         return
@@ -1041,6 +1047,8 @@ def _gate_admin_fence(stmt: exp.Expression, ctx: "_Ctx") -> None:
         target = stmt.this.this if isinstance(stmt.this, exp.Alias) else stmt.this
         if not (isinstance(target, exp.Literal) and target.is_string):
             raise _Block("Admins cannot ATTACH a computed database: write it out.")
+        if re.search(r"\bTYPE\s+'?ICEBERG\b", text, re.IGNORECASE):
+            raise _Block(ICEBERG_ADMIN_REFUSAL)
         if re.search(r"\bTYPE\s+'?DELTA\b", text, re.IGNORECASE) or target.this.strip().lower().startswith("delta:"):
             raise _Block("ATTACH of a Delta table is not available (its log would be read unchecked): use delta_scan('...') or a storage mount.")
         if target.this != ":memory:" and not _looks_like_connection_string(target.this):
