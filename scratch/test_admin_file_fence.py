@@ -26,6 +26,9 @@ open(f"{TMP}/outside.csv", "w").write("a\nTOP-SECRET-OUT\n")
 open(f"{TMP}/allowed/ok.csv", "w").write("a\nALLOWED\n")
 open(f"{WH}/volumes/warehouse/dbo/v/ok.csv", "w").write("a\nVOLUME\n")
 os.symlink(f"{TMP}/outside.csv", f"{WH}/volumes/warehouse/dbo/v/link.csv")
+os.makedirs(f"{WH}/dbo/ice/metadata")                  # an Iceberg folder inside the warehouse: its metadata may name any file
+open(f"{WH}/dbo/ice/metadata/v1.metadata.json", "w").write('{"format-version": 2, "location": "/"}')
+open(f"{WH}/dbo/ice/metadata/version-hint.text", "w").write("1")
 
 from fastapi.testclient import TestClient
 from web import auth
@@ -89,6 +92,13 @@ REFUSED = {
     "SET enable_external_access": "SET enable_external_access = false",
     "SET allow_unsigned_extensions": "SET allow_unsigned_extensions = true",
     "a persistent secret": "CREATE PERSISTENT SECRET fence_p (TYPE s3, KEY_ID 'k', SECRET 's')",
+    "iceberg_scan of a folder in the warehouse": f"SELECT * FROM iceberg_scan('{WH}/dbo/ice')",
+    "iceberg_scan of a metadata file": f"SELECT * FROM iceberg_scan('{WH}/dbo/ice/metadata/v1.metadata.json')",
+    "iceberg_scan in a subquery": f"SELECT count(*) FROM (SELECT * FROM iceberg_scan('{WH}/dbo/ice')) s",
+    "iceberg_scan of a bucket": "SELECT * FROM iceberg_scan('s3://lake/dbo/ice')",
+    "iceberg_metadata": f"SELECT * FROM iceberg_metadata('{WH}/dbo/ice')",
+    "iceberg_snapshots": f"SELECT * FROM iceberg_snapshots('{WH}/dbo/ice')",
+    "ATTACH of an Iceberg catalog": "ATTACH 'lake' AS ice (TYPE iceberg, ENDPOINT 'http://127.0.0.1:9')",
 }
 for label, q in REFUSED.items():
     r = sql(q)
@@ -101,6 +111,8 @@ print("break-glass switch")
 os.environ["GOVERNANCE_ADMIN_FILES"] = "open"
 r = sql(f"SELECT * FROM read_csv_auto('{TMP}/outside.csv')")
 check("GOVERNANCE_ADMIN_FILES=open restores the old behaviour", r.get("success") and "TOP-SECRET-OUT" in str(r), r)
+r = sql(f"SELECT * FROM iceberg_scan('{WH}/dbo/ice')")
+check("...and lets an admin try an Iceberg folder again", "Admins cannot" not in str(r), r)
 os.environ.pop("GOVERNANCE_ADMIN_FILES")
 r = sql(f"SELECT * FROM read_csv_auto('{TMP}/outside.csv')")
 check("...and without it the fence is back", fenced(r), r)
