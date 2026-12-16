@@ -89,7 +89,13 @@ jobs:
         test: ${{ fromJson(needs.plan.outputs.tests) }}
     steps:
       - uses: actions/checkout@v7
+      # BuildKit and the base image come from Google's Docker Hub mirror: anonymous pulls from Docker Hub by many jobs at once got 429.
       - uses: docker/setup-buildx-action@v4
+        with:
+          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
       - name: Build the studio image (layers cached)
         uses: docker/build-push-action@v7
         with:
@@ -126,7 +132,13 @@ jobs:
         test: ${{ fromJson(needs.plan.outputs.host) }}
     steps:
       - uses: actions/checkout@v7
+      # BuildKit and the base image come from Google's Docker Hub mirror: anonymous pulls from Docker Hub by many jobs at once got 429.
       - uses: docker/setup-buildx-action@v4
+        with:
+          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
       - name: Build the studio image (layers cached)
         uses: docker/build-push-action@v7
         with:
@@ -152,7 +164,13 @@ jobs:
         ui: ${{ fromJson(needs.plan.outputs.ui) }}
     steps:
       - uses: actions/checkout@v7
+      # BuildKit and the base image come from Google's Docker Hub mirror: anonymous pulls from Docker Hub by many jobs at once got 429.
       - uses: docker/setup-buildx-action@v4
+        with:
+          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
       - name: Build the studio image (layers cached)
         uses: docker/build-push-action@v7
         with:
@@ -206,7 +224,13 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
+      # BuildKit and the base image come from Google's Docker Hub mirror: anonymous pulls from Docker Hub by many jobs at once got 429.
       - uses: docker/setup-buildx-action@v4
+        with:
+          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
       - name: Build the studio image (layers cached)
         uses: docker/build-push-action@v7
         with:
