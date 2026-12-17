@@ -28,6 +28,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+      - name: Retry image downloads (ci/bin/docker in front of docker; ci/test_docker_retry.sh)
+        run: echo "$GITHUB_WORKSPACE/ci/bin" >> "$GITHUB_PATH"
       # BuildKit and the base image come from Google's Docker Hub mirror: anonymous pulls from Docker Hub by many jobs at once got 429.
       - uses: docker/setup-buildx-action@v4
         with:
