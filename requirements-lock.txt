@@ -35,7 +35,7 @@ colorful==0.5.8
 comm==0.2.3
 confluent-kafka==2.16.2
 croniter==7.0.0
-cryptography==50.0.2
+cryptography==51.0.1
 daff==1.4.2
 dbt-adapters==1.25.0
 dbt-common==1.39.0
