@@ -627,6 +627,14 @@ def sync_catalogs_with_duckrun(conn):
     catalogs = load_catalogs()
     attached = getattr(conn, "_catalogs", {})
     valid_cids = {c["id"] for c in catalogs}
+    # An S3 mount is a duckrun catalog too (mounts.attach_mount_to_duckdb): dropping it here left DuckDB's database in place, the re-attach
+    # then failed ("already exists") and every write to the mount answered "unknown catalog" (hand test N30).
+    try:
+        from web.mounts import load_mounts
+        valid_cids |= {m.get("catalog_name") for m in load_mounts() if m.get("enabled", True)}
+    except Exception as e:
+        logger.warning(f"Could not read the storage mounts: {e}")
+        valid_cids |= set(attached)                         # nothing is dropped when the mounts cannot be read
 
     # Detach any secondary catalogs that were deleted
     for cid in list(attached.keys()):
