@@ -1,4 +1,5 @@
 import os
+import sys
 import posixpath
 import json
 import shutil
@@ -199,7 +200,7 @@ def create_blank_notebook(full_path: str, title: str = "New Lakehouse Notebook",
             },
             "language_info": {
                 "name": "python",
-                "version": "3.11"
+                "version": f"{sys.version_info.major}.{sys.version_info.minor}"
             }
         },
         "nbformat": 4,

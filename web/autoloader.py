@@ -9,7 +9,7 @@ import shutil
 import logging
 import asyncio
 import threading
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional, Tuple
 
 import duckdb
@@ -246,6 +246,11 @@ def normalize_cron(expr: Optional[str]) -> Optional[str]:
     return expr
 
 
+def _utcnow() -> datetime:
+    """The current UTC time without a time zone, as the stored times are (datetime.utcnow is deprecated since Python 3.12)."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
 def cron_is_due(expr: str, last_run_iso: Optional[str], now: datetime) -> bool:
     """True when a cron tick has elapsed since the last run (UTC). A never-run pipeline is due immediately."""
     if not last_run_iso:
@@ -357,7 +362,7 @@ def create_pipeline(data: Dict[str, Any], created_by: str = "admin") -> Dict[str
         raise ValueError("Target Delta table name is required.")
     _validate_target(target_cat, target_sch, target_tbl)
 
-    now_iso = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+    now_iso = _utcnow().strftime("%Y-%m-%d %H:%M:%S")
 
     conn = get_db()
     conn.execute("""
@@ -873,7 +878,7 @@ def process_single_file(pipeline: Dict[str, Any], file_path: str, base_source_di
     if target_so is None:
         os.makedirs(os.path.dirname(target_path), exist_ok=True)
 
-    now_iso = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+    now_iso = _utcnow().strftime("%Y-%m-%d %H:%M:%S")
 
     # Step 1+2: Stream the source file through DuckDB into a single Delta commit.
     # Batches flow lazily reader -> generator -> delta-rs, so memory stays bounded by BATCH_ROWS.
@@ -1048,7 +1053,7 @@ def run_pipeline_cycle(pipeline_id: str) -> Dict[str, Any]:
 def _run_remote_cycle(pipe: Dict[str, Any], kind: str, module: Any) -> Dict[str, Any]:
     """One polling cycle over an object-store prefix (S3, Azure Blob or GCS): list, skip checkpointed objects, stream each new one into Delta."""
     pipeline_id = pipe["id"]
-    now_iso = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+    now_iso = _utcnow().strftime("%Y-%m-%d %H:%M:%S")
     db = get_db()
     db.execute("UPDATE autoloader_pipelines SET status = 'RUNNING', last_run_at = ? WHERE id = ?", (now_iso, pipeline_id))
     # A QUARANTINED object may still be in the bucket (the credentials could not delete it): never retry it.
@@ -1103,7 +1108,7 @@ def _run_connection_cycle(pipe: Dict[str, Any]) -> Dict[str, Any]:
     """One polling cycle over a Connection source (HTTP file, REST API or SFTP): discover, skip checkpointed identities, stage each new
     one locally and load it through the shared `process_single_file`. The remote side is never modified."""
     pipeline_id = pipe["id"]
-    now_iso = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+    now_iso = _utcnow().strftime("%Y-%m-%d %H:%M:%S")
     db = get_db()
     db.execute("UPDATE autoloader_pipelines SET status = 'RUNNING', last_run_at = ? WHERE id = ?", (now_iso, pipeline_id))
     known_hashes = {r[0] for r in db.execute("SELECT file_hash FROM autoloader_file_history WHERE pipeline_id = ? AND status IN ('SUCCESS', 'QUARANTINED')",
@@ -1197,7 +1202,7 @@ def _run_pipeline_cycle_impl(pipeline_id: str) -> Dict[str, Any]:
 def _scan_local_source(pipe: Dict[str, Any], source_dir: str, src_fd: int) -> Dict[str, Any]:
     pipeline_id = pipe["id"]
     pattern = pipe.get("file_pattern") or "*"
-    now_iso = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+    now_iso = _utcnow().strftime("%Y-%m-%d %H:%M:%S")
 
     # Update status to RUNNING
     db = get_db()
@@ -1306,7 +1311,7 @@ async def autoloader_daemon_loop():
                 elif cron_expr:
                     # Scheduled pipelines run when a cron tick (UTC) has elapsed since the last run in the DB.
                     try:
-                        due = cron_is_due(cron_expr, p.get("last_run_at") or p.get("created_at"), datetime.utcnow())
+                        due = cron_is_due(cron_expr, p.get("last_run_at") or p.get("created_at"), _utcnow())
                     except Exception as cron_err:
                         logger.error(f"Ingestion pipeline {p_id}: bad cron '{cron_expr}': {cron_err}")
                         continue

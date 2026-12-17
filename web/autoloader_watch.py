@@ -32,7 +32,7 @@ import struct
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Set
 
 logger = logging.getLogger("localspark.autoloader.watch")
@@ -313,7 +313,7 @@ class WatchManager:
         w = self._watchers.get(pid)
         if w and not w.dead:
             return {"mode": "watching", "directories": w.watch_count, "events": w.events, "detail": w.detail or None,
-                    "last_event_at": datetime.utcfromtimestamp(w.last_event_at).strftime("%Y-%m-%d %H:%M:%S") if w.last_event_at else None,
+                    "last_event_at": datetime.fromtimestamp(w.last_event_at, timezone.utc).strftime("%Y-%m-%d %H:%M:%S") if w.last_event_at else None,
                     "sweep_seconds": sweep_seconds(pipeline)}
         return {"mode": "fallback", "detail": self._problem.get(pid) or "starting", "poll_seconds": pipeline.get("poll_interval_seconds")}
 

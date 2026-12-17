@@ -1,4 +1,4 @@
-FROM python:3.11-slim
+FROM python:3.14-slim
 
 ENV PYTHONUNBUFFERED=1 \
     DEBIAN_FRONTEND=noninteractive
@@ -20,7 +20,7 @@ COPY requirements.txt requirements-lock.txt /tmp/
 # pip / setuptools / wheel come from the base image and are otherwise never upgraded (pip-audit flags them).
 RUN pip install --no-cache-dir --upgrade pip setuptools wheel \
     && pip install --no-cache-dir -r /tmp/requirements.txt \
-    && rm -rf /usr/local/lib/python3.11/site-packages/ray/jars
+    && rm -rf "$(python -c 'import os, ray; print(os.path.dirname(ray.__file__))')/jars"
 # ray/jars is Ray's Java worker support (jackson, guava, httpcore with known CVEs); this image has no JVM and never uses it.
 
 # Directory layout for lakehouse warehouse, notebooks, web app, and ipython startup hooks

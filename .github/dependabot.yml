@@ -18,19 +18,6 @@ updates:
     # Versions the image cannot install. Dependabot bumps single pins and does not resolve the lock as a whole, so without
     # these it proposes them every week (PR #20 broke the build twice). Lift an entry only together with the cap behind it.
     ignore:
-      # Python >= 3.12 only; the image is Python 3.11
-      - dependency-name: numpy
-        versions: [">=2.5"]
-      - dependency-name: networkx
-        versions: [">=3.7"]
-      - dependency-name: Deprecated
-        versions: [">=3"]
-      - dependency-name: scikit-learn       # PR #36 (2026-12-16) broke the build with these three
-        versions: [">=1.10"]
-      - dependency-name: scipy
-        versions: [">=1.18"]
-      - dependency-name: xgboost-cpu
-        versions: [">=3.3"]
       # dbt caps these
       - dependency-name: protobuf
         versions: [">=7"]
@@ -79,9 +66,10 @@ updates:
     schedule:
       interval: weekly
     ignore:
-      # The image is Python 3.11 and requirements-lock.txt is resolved for it: a new Python is moved by hand, with the lock (PR #32)
+      # The image is Python 3.14 and requirements-lock.txt is resolved for it: a new Python is moved by hand, with the lock (PR #32).
+      # Ray has no release for 3.15 yet (2026-12-17).
       - dependency-name: python
-        versions: [">=3.12"]
+        versions: [">=3.15"]
 
   - package-ecosystem: docker-compose     # the images of the test services stack (ci/services/docker-compose.yml): a bump runs
     directory: "/ci/services"             # every service test in CI on its PR; merge only when green, like the pip PRs
@@ -95,6 +83,6 @@ updates:
       # Garage 2 removed the admin API v1 that ci/services/seed/garage.py uses (PR #23 broke every S3 test); move it by hand with the seed
       - dependency-name: dxflrs/garage
         versions: [">=2"]
-      # the seed containers run with the studio's Python (3.11), like the image
+      # the seed containers run with the studio's Python (3.14), like the image
       - dependency-name: python
-        versions: [">=3.12"]
+        versions: [">=3.15"]
