@@ -384,6 +384,11 @@
    "services": "s3"
   },
   {
+   "name": "s3_mount_writes",
+   "extras": "",
+   "services": "s3"
+  },
+  {
    "name": "autoloader_preview",
    "extras": "",
    "services": "s3"
