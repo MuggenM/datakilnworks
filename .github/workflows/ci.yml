@@ -36,8 +36,10 @@ jobs:
         run: python -m compileall -q web sandbox controller ci
       - name: Every place that runs SQL is governed (or allow-listed with a reason)
         run: python scratch/test_governance_coverage.py
+      - name: The CI docker wrapper retries image downloads, and nothing else
+        run: ci/test_docker_retry.sh
       - name: Shell scripts
-        run: shellcheck -S error ci/*.sh ci/services/*.sh ci/services/seed/*.sh deploy/backup/*.sh
+        run: shellcheck -S error ci/*.sh ci/bin/docker ci/services/*.sh ci/services/seed/*.sh deploy/backup/*.sh
       - name: Docker Compose files are valid (default and proxy profile)
         run: |
           docker compose config -q
@@ -89,6 +91,8 @@ jobs:
         test: ${{ fromJson(needs.plan.outputs.tests) }}
     steps:
       - uses: actions/checkout@v7
+      - name: Retry image downloads (ci/bin/docker in front of docker; ci/test_docker_retry.sh)
+        run: echo "$GITHUB_WORKSPACE/ci/bin" >> "$GITHUB_PATH"
       # BuildKit and the base image come from Google's Docker Hub mirror: anonymous pulls from Docker Hub by many jobs at once got 429.
       - uses: docker/setup-buildx-action@v4
         with:
@@ -132,6 +136,8 @@ jobs:
         test: ${{ fromJson(needs.plan.outputs.host) }}
     steps:
       - uses: actions/checkout@v7
+      - name: Retry image downloads (ci/bin/docker in front of docker; ci/test_docker_retry.sh)
+        run: echo "$GITHUB_WORKSPACE/ci/bin" >> "$GITHUB_PATH"
       # BuildKit and the base image come from Google's Docker Hub mirror: anonymous pulls from Docker Hub by many jobs at once got 429.
       - uses: docker/setup-buildx-action@v4
         with:
@@ -164,6 +170,8 @@ jobs:
         ui: ${{ fromJson(needs.plan.outputs.ui) }}
     steps:
       - uses: actions/checkout@v7
+      - name: Retry image downloads (ci/bin/docker in front of docker; ci/test_docker_retry.sh)
+        run: echo "$GITHUB_WORKSPACE/ci/bin" >> "$GITHUB_PATH"
       # BuildKit and the base image come from Google's Docker Hub mirror: anonymous pulls from Docker Hub by many jobs at once got 429.
       - uses: docker/setup-buildx-action@v4
         with:
@@ -224,6 +232,8 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
+      - name: Retry image downloads (ci/bin/docker in front of docker; ci/test_docker_retry.sh)
+        run: echo "$GITHUB_WORKSPACE/ci/bin" >> "$GITHUB_PATH"
       # BuildKit and the base image come from Google's Docker Hub mirror: anonymous pulls from Docker Hub by many jobs at once got 429.
       - uses: docker/setup-buildx-action@v4
         with:

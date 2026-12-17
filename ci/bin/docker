@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# CI only: put in front of the real docker (`echo "$PWD/ci/bin" >> $GITHUB_PATH`), so every image download in a job is
+# retried when the registry refuses or drops it: Docker Hub's anonymous rate limit (429) hit jobs at random when ~100
+# start at once. Covers our scripts, the Python tests that call `docker run`, `docker compose up` of ci/services and
+# kind (which pulls its node image through this CLI).
+#
+# Only `pull`, `run`, `create` and `compose up|pull|create` are retried, and only when docker's own error output names
+# a registry/network failure. `run` / `create` only on exit 125 (docker failed before a container started), so a
+# container that ran and failed is never run twice. Everything else is passed straight through.
+#
+# DOCKER_RETRY_ATTEMPTS (5), DOCKER_RETRY_DELAY (20 s, doubled each time), DOCKER_RETRY_REAL (the real docker).
+set -uo pipefail
+
+real="${DOCKER_RETRY_REAL:-}"
+if [ -z "$real" ]; then  # the first docker on PATH that is not this file
+  self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+  IFS=: read -ra dirs <<< "$PATH"
+  for d in "${dirs[@]}"; do
+    [ -n "$d" ] && [ -x "$d/docker" ] || continue
+    [ "$(cd "$d" && pwd -P)" = "$self" ] && continue
+    real="$d/docker"; break
+  done
+  [ -n "$real" ] || { echo "ci/bin/docker: no real docker on PATH" >&2; exit 127; }
+fi
+
+# Which command is this? Skip docker's / compose's global options (the ones that take a value consume the next word).
+sub="" csub="" i=0 args=("$@")
+while [ $i -lt ${#args[@]} ]; do
+  a="${args[$i]}"
+  case "$a" in
+    --config | -c | --context | -H | --host | -l | --log-level | --tlscacert | --tlscert | --tlskey) i=$((i + 2)); continue ;;
+    -*) i=$((i + 1)); continue ;;
+  esac
+  sub="$a"; i=$((i + 1)); break
+done
+if [ "$sub" = compose ]; then
+  while [ $i -lt ${#args[@]} ]; do
+    a="${args[$i]}"
+    case "$a" in
+      -p | --project-name | -f | --file | --profile | --env-file | --project-directory | --ansi | --progress | --parallel) i=$((i + 2)); continue ;;
+      -*) i=$((i + 1)); continue ;;
+    esac
+    csub="$a"; break
+  done
+fi
+case "$sub/$csub" in
+  pull/ | run/ | create/ | compose/up | compose/pull | compose/create) ;;
+  *) exec "$real" "$@" ;;
+esac
+
+attempts="${DOCKER_RETRY_ATTEMPTS:-5}" delay="${DOCKER_RETRY_DELAY:-20}"
+err="$(mktemp)"; trap 'rm -f "$err"' EXIT
+pattern='toomanyrequests|too many requests|rate limit|TLS handshake timeout|i/o timeout|connection reset by peer|unexpected EOF|net/http: request canceled|Client.Timeout exceeded|502 Bad Gateway|503 Service Unavailable|504 Gateway Time|500 Internal Server Error|no such host|connection refused.*(registry|docker\.io|ghcr\.io|gcr\.io|quay\.io|mcr\.microsoft\.com)'
+n=1
+while :; do
+  # stdout untouched; stderr shown as it comes and kept to look at
+  { "$real" "$@" 2>&1 1>&3 3>&- | tee "$err" >&2; } 3>&1
+  rc=${PIPESTATUS[0]}
+  [ "$rc" = 0 ] && exit 0
+  retry=1
+  case "$sub" in run | create) [ "$rc" = 125 ] || retry=0 ;; esac
+  grep -Eqi "$pattern" "$err" || retry=0
+  if [ "$retry" = 0 ] || [ "$n" -ge "$attempts" ]; then exit "$rc"; fi
+  echo "ci/bin/docker: the image download failed (attempt $n of $attempts), retrying in ${delay} s" >&2
+  sleep "$delay"
+  n=$((n + 1)); delay=$((delay * 2))
+done

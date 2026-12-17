@@ -86,7 +86,7 @@ def main():
     os.makedirs(cache, exist_ok=True)
     jar = os.path.join(cache, JAR)
     if not os.path.exists(jar):
-        r = sh(["curl", "-sSfLo", jar, f"https://repo1.maven.org/maven2/org/postgresql/postgresql/42.7.15/{JAR}"])
+        r = sh(["curl", "-sSfL", "--retry", "5", "--retry-delay", "20", "-o", jar, f"https://repo1.maven.org/maven2/org/postgresql/postgresql/42.7.15/{JAR}"])
         if r.returncode:
             sys.exit(f"could not download pgjdbc: {r.stderr}")
     if hashlib.sha256(open(jar, "rb").read()).hexdigest() != JAR_SHA256:
