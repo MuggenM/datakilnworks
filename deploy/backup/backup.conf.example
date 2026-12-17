@@ -17,6 +17,10 @@ KEEP_DAYS=14
 # The services go on after this many seconds, whatever happens; a backup that needs longer fails.
 PAUSE_LIMIT=60
 
+# Containers outside this deployment's Compose project whose data belongs in the backup too, by name, separated by spaces (e.g. an S3 server
+# that DKW mounts). Every volume and folder they mount is copied to extra/<container>/<folder>, and they are paused with the services.
+EXTRA_CONTAINERS=
+
 # Told about every run: <url> after a good one, <url>/fail after a failed one (the scheme of Healthchecks). Let it raise an alarm too when
 # nothing arrives. For anything else define a function instead:  dkw_backup_report() { ... "$1" is ok or fail, "$2" one line of text ... }
 PING_URL=

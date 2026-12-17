@@ -206,7 +206,7 @@ def check(root):
 
     for rel, st in walk(data):
         path, name = os.path.join(data, rel), os.path.basename(rel)
-        system = not rel.startswith(("warehouse/", "notebooks/", "dbt_project/", "sandbox-state/")) or rel.startswith("warehouse/.metadata/")
+        system = not rel.startswith(("warehouse/", "notebooks/", "dbt_project/", "sandbox-state/", "extra/")) or rel.startswith("warehouse/.metadata/")
         if stat.S_ISREG(st.st_mode):
             if system:
                 names.add(name)

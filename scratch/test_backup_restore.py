@@ -25,6 +25,7 @@ PROJECT, IMAGE = "dkwbkp", "localspark-lakehouse-notebook"
 # them: the backup's helper then looked like a studio container and was paused with the services (the first run on the server). The test's
 # services run from such an image.
 LABELLED = "dkwbkp-labelled-image"
+EXTRA = "dkwbkp-objstore"    # a container of no Compose project, like an S3 server with its own
 AGE_URL = "https://github.com/FiloSottile/age/releases/download/v1.2.1/age-v1.2.1-linux-amd64.tar.gz"
 AGE_SHA = "7df45a6cc87d4da11cc03a539a7470c15b1041ab2b396af088fe9990f7c79d50"
 HASH = "pbkdf2_sha256$100000$d08ef6c2826b1edc9dc90b321eea092d$e5fe10db63818165f3fef39c3d8bfb37a2ad54a29c96b4de42ca5605f964d73d"
@@ -62,7 +63,7 @@ while True:
 '''
 
 READ = '''
-import json, sqlite3, shutil, os
+import json, sqlite3, shutil, os, glob
 from deltalake import DeltaTable
 R = "/r/data"
 def top(p):
@@ -81,6 +82,7 @@ print(json.dumps({"first": top(R + "/warehouse/.metadata/first.db"), "second": t
   "env": open("/r/settings/.env").read(), "sandbox": os.path.exists(R + "/sandbox-state/home/20001/own.txt"),
   "pgtls": [open(R + "/pg-gateway-tls/server.crt").read(), oct(os.stat(R + "/pg-gateway-tls/server.key").st_mode & 0o777),
             os.stat(R + "/pg-gateway-tls/server.key").st_uid] if os.path.exists(R + "/pg-gateway-tls/server.key") else None,
+  "extra": [[p[len(R):], open(p).read(), oct(os.stat(p).st_mode & 0o777), os.stat(p).st_uid] for p in glob.glob(R + "/extra/*/*/marker")],
   "manifest": json.load(open("/r/manifest.json"))}), flush=True)
 os._exit(0)    # everything is read: Arrow's reader threads now and then abort Python while it shuts down ("terminate called ...")
 '''
@@ -158,6 +160,10 @@ volumes:
 """
 
 
+def paused(name):
+    return run("docker", "inspect", "-f", "{{.State.Paused}}", name).stdout.strip() == "true"
+
+
 def states():
     out = run("docker", "ps", "-a", "--filter", f"label=com.docker.compose.project={PROJECT}", "--format",
               '{{.Label "com.docker.compose.service"}} {{.State}}').stdout
@@ -217,7 +223,8 @@ def main(t):
     conf = os.path.join(t, "backup.conf")
 
     def configure(**extra):
-        values = dict(PROJECT_DIR=p, PROJECT=PROJECT, BACKUP_DIR=out, WORK_DIR=work, RECIPIENT=recipient, KEEP_DAYS="14", **extra)
+        values = dict(dict(PROJECT_DIR=p, PROJECT=PROJECT, BACKUP_DIR=out, WORK_DIR=work, RECIPIENT=recipient, KEEP_DAYS="14",
+                           EXTRA_CONTAINERS=EXTRA), **extra)
         write(conf, "".join(f"{k}='{v}'\n" for k, v in values.items())
               + f"dkw_backup_report() {{ printf '%s|%s\\n' \"$1\" \"$2\" >> '{reports}'; }}\n")
         os.chmod(conf, 0o600)
@@ -241,6 +248,11 @@ def main(t):
     check("the throwaway deployment starts", r.returncode == 0, r.stderr)
     r = in_container(SAMPLES, f"{p}/notebooks:/n", f"{p}/warehouse:/w", f"{PROJECT}_secrets:/s")
     check("sample files", r.returncode == 0, r.stderr)
+    # A store outside the project (like an S3 server with its own Compose project), named in EXTRA_CONTAINERS.
+    r = in_container("import os; open('/o/marker','w').write('object-marker-4410'); os.chown('/o/marker', 10001, 10001); os.chmod('/o/marker', 0o600)",
+                     f"{EXTRA}-data:/o")
+    r2 = run("docker", "run", "-d", "--name", EXTRA, "--network", "none", "-v", f"{EXTRA}-data:/data", "--entrypoint", "sleep", IMAGE, "infinity")
+    check("a store outside the project", r.returncode == 0 and r2.returncode == 0, r.stderr + r2.stderr)
     for _ in range(60):
         if run(*compose, "exec", "-T", "datakilnworks-studio", "test", "-f", "/tmp/ready").returncode == 0:
             break
@@ -248,6 +260,13 @@ def main(t):
     else:
         check("the writer runs", False, run(*compose, "logs", "--tail", "30").stdout)
         return
+
+    for bad, why in (("nosuch-store-91", "no container nosuch-store-91"), ("a;b", "not a container name")):
+        configure(EXTRA_CONTAINERS=bad)
+        r = backup()
+        check(f"EXTRA_CONTAINERS={bad!r} is refused, nothing made", r.returncode != 0 and why in r.stdout + r.stderr and not files() and clean(),
+              r.stdout + r.stderr)
+    configure()
 
     print("a backup while everything writes")
     r = backup()
@@ -298,10 +317,12 @@ def main(t):
     check("settings and sandbox homes are in", "settings-marker-5521" in d["env"] and d["sandbox"], d)
     check("the Postgres gateway's certificate and key are in, owner and rights kept", d["pgtls"] == ["cert-marker-7731\n", "0o600", 29996], d["pgtls"])
     check("scan pins and dbt's target are not", not d["pins"] and not d["target"], d)
+    check("the store outside the project is in, owner and rights kept", d["extra"] == [[f"/extra/{EXTRA}/data/marker", "object-marker-4410", "0o600", 10001]],
+          d["extra"])
     man = d["manifest"]
     check("the manifest counts tables, databases and accounts", man["tables"] == 2 and man["databases"] > 10 and man["accounts"] == 1 and not man["problems"], man)
     check("the manifest names the parts", set(man["parts"]) == {"warehouse", "notebooks", "dbt_project", "secrets", "compute-secrets", "portal-state",
-                                                                "sandbox-state", "pg-gateway-tls"}, man["parts"])
+                                                                "sandbox-state", "pg-gateway-tls", "extra"}, man["parts"])
     r = run("bash", RESTORE, "--verify", t + "/restored", env=env)
     check("--verify accepts the untouched folder (--try did not change it)", r.returncode == 0, r.stdout + r.stderr)
     in_container("open('/r/data/notebooks/Users/alice/note.ipynb','w').write('changed')", f"{t}/restored:/r")
@@ -319,12 +340,13 @@ def main(t):
     # The gateway's only data is its certificate, written once at its first start: it is not paused, its clients keep their connections.
     check("the services are paused, the Postgres gateway is not", set(v for k, v in states().items() if k != "pg-gateway") == {"paused"}
           and states().get("pg-gateway") == "running", states())
+    check("the store outside the project is paused with them", paused(EXTRA))
     os.killpg(proc.pid, 9)                                      # the test's own process group: the backup it just started
     proc.wait()
     end = time.time() + 25
     while states() != ALL_UP and time.time() < end:
         time.sleep(0.5)
-    check("after a kill -9 they run again by themselves", states() == ALL_UP, states())
+    check("after a kill -9 they run again by themselves", states() == ALL_UP and not paused(EXTRA), states())
     check("no file came out of it", files() == made, files())
     r = backup(env=slow)
     check("a pause that took too long gives no backup", r.returncode != 0 and files() == made and last_report().startswith("fail|"), r.stdout + r.stderr)
@@ -353,6 +375,7 @@ def main(t):
 
     print("before an update: services stopped, with a label")
     run(*compose, "stop")
+    run("docker", "stop", "-t", "1", EXTRA)                     # a running one would be paused: tested above
     in_container('''
 import glob, os
 f = sorted(glob.glob("/w/dbo/ticks/*.parquet"))[0]; os.rename(f, "/w/keep.bin"); open("/w/name", "w").write(f)''', f"{p}/warehouse:/w")
@@ -390,6 +413,8 @@ if __name__ == "__main__":
         main(folder)
     finally:
         run("docker", "compose", "-p", PROJECT, "-f", folder + "/project/compose.yml", "down", "-v", "-t", "1")
+        run("docker", "rm", "-f", EXTRA)
+        run("docker", "volume", "rm", EXTRA + "-data")
         for label in (f"dkw.backup={PROJECT}", "dkw.restore-try"):
             for c in run("docker", "ps", "-aq", "--filter", "label=" + label).stdout.split():
                 run("docker", "rm", "-f", c)

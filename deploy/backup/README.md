@@ -48,5 +48,7 @@ Putting it in place of a lost deployment, as root on the server:
    `data/compute-secrets`, `data/portal-state`, `data/sandbox-state` and `data/pg-gateway-tls` (only when the Postgres gateway ran) into the
    volumes `dkw-secrets`, `dkw-compute-secrets`, `dkw-portal-state`, `sandbox-state` and `pg-gateway-tls`, with owners and rights:
    `rsync -aH --numeric-ids --delete`. Without `pg-gateway-tls` the gateway makes a new certificate that every client must trust again.
+   A container named in `EXTRA_CONTAINERS` (an S3 server, say) is in `data/extra/<container>/<folder>`: create it again, stopped, and copy
+   each folder into the volume or folder it mounts there (`/data` = `data`, `/var/lib/x` = `var_lib_x`) the same way.
 4. **Schedules, streams and notifications start again with the studio.** If the old server still runs, stop it first.
 5. Start the services, check `/readyz`, sign in, run a query.

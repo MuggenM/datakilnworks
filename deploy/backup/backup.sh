@@ -23,7 +23,7 @@ stop_early() { echo "backup not started: $*" >&2; exit 2; }
 [ -z "$(find -L "$CONFIG" -maxdepth 0 -perm /022)" ] || stop_early "$CONFIG can be written by others (chmod 600)"
 if grep -q "AGE-SECRET-KEY" "$CONFIG"; then stop_early "$CONFIG holds a PRIVATE key: take it off this server, only the public one (age1...) belongs here"; fi
 
-PROJECT_DIR=/opt/datakilnworks PROJECT="" BACKUP_DIR="" WORK_DIR=/var/lib/dkw-backup RECIPIENT="" KEEP_DAYS=14 PAUSE_LIMIT=60 PING_URL=""
+PROJECT_DIR=/opt/datakilnworks PROJECT="" BACKUP_DIR="" WORK_DIR=/var/lib/dkw-backup RECIPIENT="" KEEP_DAYS=14 PAUSE_LIMIT=60 PING_URL="" EXTRA_CONTAINERS=""
 IMAGE=localspark-lakehouse-notebook
 # Called with ok|fail and one line of text without names of files or data. The settings file may define its own.
 dkw_backup_report() {
@@ -125,6 +125,20 @@ if [ -n "$PG_GATEWAY" ]; then
   from=$(source_of "$PG_GATEWAY" /var/lib/dkw-pg-tls)
   [ -z "$from" ] || MOUNTS+=(-v "$from:/src/pg-gateway-tls:ro")
 fi
+# Containers of no Compose project of this deployment whose data belongs in it (EXTRA_CONTAINERS, e.g. an S3 server): every volume and
+# folder they mount, as extra/<container>/<folder>; they are paused with the services.
+EXTRA=()
+read -ra names <<< "$EXTRA_CONTAINERS"
+for name in ${names[@]+"${names[@]}"}; do
+  [[ "$name" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] || fail "EXTRA_CONTAINERS: '$name' is not a container name"
+  id=$(docker inspect -f '{{.Id}}' --type container "$name" 2> /dev/null) || fail "EXTRA_CONTAINERS: no container $name"
+  EXTRA+=("$id")
+  while IFS=$'\t' read -r kind from dest; do
+    case "$kind" in volume | bind) ;; *) continue ;; esac
+    dir=${dest#/}; dir=${dir//\//_}
+    MOUNTS+=(-v "$from:/src/extra/$name/${dir:-root}:ro")
+  done < <(docker inspect -f '{{range .Mounts}}{{printf "%s\t%s\t%s\n" .Type (or .Name .Source) .Destination}}{{end}}' "$id")
+done
 
 # Root in this container only to read and keep files of every owner: no network, no other rights. Compose's own builds label the image
 # with the project and service, and a container inherits them: emptied, or the helper counts as a studio and is paused with them.
@@ -148,6 +162,9 @@ for service in datakilnworks-studio datakilnworks-portal notebook-sandbox $(dock
   for id in $(ids "$service"); do
     if [ "$(docker inspect -f '{{.State.Status}}' "$id")" = running ]; then RUNNING+=("$id"); fi
   done
+done
+for id in ${EXTRA[@]+"${EXTRA[@]}"}; do
+  if [ "$(docker inspect -f '{{.State.Status}}' "$id")" = running ]; then RUNNING+=("$id"); fi
 done
 
 final_copy() { docker exec "$HELPER" python -I /tool.py copy --final; }
