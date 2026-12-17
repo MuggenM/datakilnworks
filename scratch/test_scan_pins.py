@@ -143,7 +143,13 @@ before = set(os.listdir(f"{TMP}/outdir"))
 for who, c in (("a user", ALICE), ("an admin", ADMIN)):
     out = swapping(make_dir, f"{VOL}/d", lambda i: sql(c, f"COPY (SELECT {i} AS a) TO '{VOL}/d/w{i}.csv'"), 100)
     check(f"{who}: COPY TO below a swapped folder writes nothing outside", set(os.listdir(f"{TMP}/outdir")) == before, sorted(set(os.listdir(f"{TMP}/outdir")) - before)[:5])
-    check(f"{who}: and writes when the folder is there", any(r.get("success") for r in out), out[-1])
+    # While the folder is swapped every 3 ms a write may land on a link moment each time (refused, correctly); on a busy runner all
+    # 100 did. That it writes at all is checked once the swapping has stopped, with the real folder in place.
+    d = f"{VOL}/d"
+    if os.path.islink(d): os.unlink(d)
+    os.makedirs(d, exist_ok=True)
+    r = sql(c, f"COPY (SELECT 1 AS a) TO '{d}/settled.csv'")
+    check(f"{who}: and writes when the folder is there", r.get("success") and os.path.isfile(f"{d}/settled.csv"), r)
 shutil.rmtree(VOL); os.makedirs(VOL)
 
 print("ordinary use is unchanged")
