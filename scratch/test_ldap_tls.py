@@ -39,6 +39,10 @@ GEN = textwrap.dedent("""
         ca = (x509.CertificateBuilder().subject_name(name(f"dkw test {tag} CA")).issuer_name(name(f"dkw test {tag} CA"))
               .public_key(ca_key.public_key()).serial_number(x509.random_serial_number()).not_valid_before(now - datetime.timedelta(hours=1))
               .not_valid_after(now + datetime.timedelta(days=2)).add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+              # what a real CA sets; Python >= 3.13 verifies with VERIFY_X509_STRICT, which refuses certificates without them
+              .add_extension(x509.KeyUsage(digital_signature=False, content_commitment=False, key_encipherment=False, data_encipherment=False,
+                                           key_agreement=False, key_cert_sign=True, crl_sign=True, encipher_only=False, decipher_only=False), critical=True)
+              .add_extension(x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key()), critical=False)
               .sign(ca_key, hashes.SHA256()))
         open(f"/w/{tag}.pem", "wb").write(ca.public_bytes(serialization.Encoding.PEM))
         if tag == "ca":
@@ -46,7 +50,10 @@ GEN = textwrap.dedent("""
             cert = (x509.CertificateBuilder().subject_name(name("ldaps.test")).issuer_name(ca.subject).public_key(key.public_key())
                     .serial_number(x509.random_serial_number()).not_valid_before(now - datetime.timedelta(hours=1))
                     .not_valid_after(now + datetime.timedelta(days=2))
-                    .add_extension(x509.SubjectAlternativeName([x509.DNSName("ldaps.test")]), critical=False).sign(ca_key, hashes.SHA256()))
+                    .add_extension(x509.SubjectAlternativeName([x509.DNSName("ldaps.test")]), critical=False)
+                    .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()), critical=False)
+                    .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
+                    .sign(ca_key, hashes.SHA256()))
             open("/w/server.crt", "wb").write(cert.public_bytes(serialization.Encoding.PEM)); open("/w/server.key", "wb").write(pem(key))
     """)
 
