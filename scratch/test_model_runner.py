@@ -11,6 +11,21 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, ".."))
 RUNNER_DIR = os.environ.get("MODEL_RUNNER_DIR") or ("/opt/model_runner" if os.path.isdir("/opt/model_runner") else os.path.join(REPO, "model_runner"))
 WORKER = os.path.join(RUNNER_DIR, "worker.py")
+
+
+def _runner_worker_env():
+    """The environment runner.py gives every worker (one thread per maths library), read from its source: importing runner has side
+    effects. Workers started here must get it too: with an empty environment each library starts a thread per CPU core, and their
+    reserved address space alone went over the 2 GB limit (xgboost 3.4 on Python 3.14 loads pandas only after its threads)."""
+    import ast
+    tree = ast.parse(open(os.path.join(RUNNER_DIR, "runner.py")).read())
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(getattr(t, "id", None) == "WORKER_ENV" for t in node.targets):
+            return ast.literal_eval(node.value)
+    raise SystemExit("runner.py has no WORKER_ENV")
+
+
+WORKER_ENV = _runner_worker_env()
 TMP = tempfile.mkdtemp(prefix="mrtest_")
 os.chmod(TMP, 0o711)
 
@@ -50,7 +65,7 @@ def place(src, uid):
 
 def spawn(path, uid):
     return subprocess.Popen([sys.executable, "-I", WORKER, path], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                            user=uid, group=uid, extra_groups=[], env={}, cwd=os.path.dirname(path), preexec_fn=_limits)
+                            user=uid, group=uid, extra_groups=[], env=dict(WORKER_ENV), cwd=os.path.dirname(path), preexec_fn=_limits)
 
 def run_model(src, uid, requests):
     """Start a worker on a model file, return (start answer, [answers])."""
