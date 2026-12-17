@@ -2,7 +2,7 @@
 duckdb>=2.0.1,<2.1.0
 deltalake==1.5.0
 duckrun>=0.5.7   # also the dbt adapter (type: duckrun in dbt_project/profiles.yml); it builds on dbt-duckdb
-dbt-duckdb>=1.9.0  # required by the duckrun dbt adapter; duckrun 0.5+ no longer installs it, and without it every dbt command fails with "No module named dbt.adapters.duckdb"
+dbt-duckdb>=1.12.0  # required by the duckrun dbt adapter; duckrun 0.5+ no longer installs it, and without it every dbt command fails with "No module named dbt.adapters.duckdb"
 dbt-core>=1.12.8  # dbt transformations (Transformations view, workflow dbt tasks); listed explicitly, duckrun also pulls it in
 jinja2>=3.1.0     # dbt's SQL templating and the studio's HTML templates (Jinja2Templates)
 sqlframe[duckdb]>=4.11.1
@@ -14,8 +14,8 @@ itables
 pyarrow
 pandas
 openpyxl
-fastapi>=0.168.0
-uvicorn[standard]>=0.56.0
+fastapi>=0.168.1
+uvicorn[standard]>=0.57.0
 python-multipart>=0.0.9
 croniter>=6.0.0
 papermill>=2.6.0
