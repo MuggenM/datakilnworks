@@ -167,7 +167,7 @@ services:
       retries: 60
 
   s3-seed:                                      # layout, key `test` (may create buckets), through Garage's admin API
-    image: python:3.11-slim
+    image: python:3.15-slim
     profiles: [s3]
     <<: *no-search
     depends_on:
@@ -226,7 +226,7 @@ services:
       retries: 80
 
   idp-seed:
-    image: python:3.11-slim
+    image: python:3.15-slim
     profiles: [idp]
     <<: *no-search
     depends_on:
