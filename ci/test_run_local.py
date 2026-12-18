@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""Tests ci/run_local.py (the local CI runner) without Docker: the scheduler with small shell jobs, and the job list built from the real
+ci/plan.json. Run: python3 ci/test_run_local.py (static CI job)."""
+import json, os, sys, tempfile, time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import run_local as rl  # noqa: E402
+
+FAIL = []
+def check(name, cond, detail=""):
+    print(f"  [{'PASS' if cond else 'FAIL'}] {name}" + (f" -> {str(detail)[:300]}" if detail and not cond else ""))
+    if not cond: FAIL.append(name)
+
+tmp = tempfile.mkdtemp()
+def job(name, script, resources=(), timeout=60, cleanup=None):
+    return rl.Job(kind="tests", name=name, cmd=["bash", "-c", script], resources=frozenset(resources), timeout=timeout, cleanup=cleanup)
+quiet = lambda *a, **k: None
+
+print("scheduler")
+t = time.time()
+res = rl.run_jobs([job(f"p{i}", "sleep 1") for i in range(3)], parallel=3, outdir=tmp, say=quiet)
+check("jobs run side by side", time.time() - t < 2.5 and all(r.status == "passed" for r in res), (time.time() - t, [r.status for r in res]))
+
+stamp = os.path.join(tmp, "stamps")
+open(stamp, "w").close()
+w = lambda n: f"echo start {n} $(date +%s.%N) >> {stamp}; sleep 1; echo end {n} $(date +%s.%N) >> {stamp}"
+res = rl.run_jobs([job("a", w("a"), ["port:8117"]), job("b", w("b"), ["port:8117"]), job("c", w("c"), ["services"])],
+                  parallel=3, outdir=tmp, say=quiet)
+ev = {(l.split()[0], l.split()[1]): float(l.split()[2]) for l in open(stamp)}
+overlap = ev[("start", "b")] < ev[("end", "a")] and ev[("start", "a")] < ev[("end", "b")]
+check("two jobs that need the same port never run together", not overlap, ev)
+check("...while a job needing something else runs alongside", ev[("start", "c")] < max(ev[("end", "a")], ev[("end", "b")]), ev)
+
+res = rl.run_jobs([job("bad", "echo ok line; echo '  [FAIL] something broke -> x'; exit 1")], parallel=1, outdir=tmp, say=quiet)
+check("a failing job is failed", res[0].status == "failed", res[0].status)
+check("...and its [FAIL] lines are kept", any("something broke" in l for l in res[0].fail_lines), res[0].fail_lines)
+check("...and its output is in its log file", "ok line" in open(res[0].log).read())
+res = rl.run_jobs([job("crash", "exit 3")], parallel=1, outdir=tmp, say=quiet)
+check("a job that exits non-zero without [FAIL] lines is failed too", res[0].status == "failed")
+
+cleaned = []
+marker = os.path.join(tmp, "child_alive")
+t = time.time()
+res = rl.run_jobs([job("slow", f"(sleep 3; touch {marker}) & sleep 30", timeout=1, cleanup=lambda j: cleaned.append(j.name))],
+                  parallel=1, outdir=tmp, say=quiet)
+check("a job past its time limit is stopped", res[0].status == "timeout" and time.time() - t < 6, (res[0].status, time.time() - t))
+time.sleep(3)
+check("...with everything it started", not os.path.exists(marker))
+check("...and its cleanup runs", cleaned == ["slow"], cleaned)
+
+t = time.time()
+res = rl.run_jobs([job(f"m{i}", "sleep 1") for i in range(3)], parallel=3, outdir=tmp, say=quiet, min_free_gb=4, mem_available=lambda: 1.0)
+check("with too little free memory jobs run one at a time (never none)", time.time() - t >= 2.9 and all(r.status == "passed" for r in res), time.time() - t)
+
+print("the job list from ci/plan.json")
+plan = json.load(open(os.path.join(rl.ROOT, "ci", "plan.json")))
+jobs = rl.build_jobs(plan, kinds=rl.DEFAULT_KINDS)
+by = {}
+for j in jobs: by.setdefault(j.kind, []).append(j)
+n_host = sum(1 for x in plan["tests"] if x.get("host"))
+check("one static job", len(by.get("static", [])) == 1, len(by.get("static", [])))
+check("every image test", len(by.get("tests", [])) == len(plan["tests"]) - n_host, len(by.get("tests", [])))
+check("every host test", len(by.get("host", [])) == n_host, len(by.get("host", [])))
+check("every browser test", len(by.get("ui", [])) == len(plan["ui"]), len(by.get("ui", [])))
+check("no kind or supply-chain job unless asked", "kind" not in by and "supply" not in by)
+find = lambda kind, name: next(j for j in jobs if j.kind == kind and j.name == name)
+check("a browser test on port 8117 holds that port", "port:8117" in find("ui", "jobs_graph_ui").resources, find("ui", "jobs_graph_ui").resources)
+check("a test on the services stack holds the stack", "services" in find("tests", "ldap_auth").resources)
+check("...and so does a browser test on it", "services" in find("ui", "git_sync_ui").resources)
+check("an image test without services holds nothing", not find("tests", "sql_ddl").resources, find("tests", "sql_ddl").resources)
+check("image tests use the working tree", find("tests", "sql_ddl").env.get("CI_MOUNT_SOURCES") == "1")
+check("image tests get a container name to remove", find("tests", "sql_ddl").env.get("CI_CONTAINER_NAME", "").startswith("dkwlocal-"))
+check("a pattern selects jobs", [j.name for j in rl.select(jobs, patterns=["^sql_ddl$"])] == ["sql_ddl"])
+
+print("--failed")
+run = os.path.join(tmp, "run1"); os.makedirs(run)
+json.dump([{"kind": "tests", "name": "sql_ddl", "status": "failed"}, {"kind": "ui", "name": "csp_ui", "status": "passed"},
+           {"kind": "ui", "name": "mobile_ui", "status": "timeout"}], open(os.path.join(run, "results.json"), "w"))
+again = rl.select(jobs, failed_from=run)
+check("--failed picks the failed and timed-out jobs of the last run", sorted((j.kind, j.name) for j in again) == [("tests", "sql_ddl"), ("ui", "mobile_ui")],
+      [(j.kind, j.name) for j in again])
+
+print(f"\n{len(FAIL)} FAILED: {FAIL}" if FAIL else "\nALL PASSED")
+sys.exit(1 if FAIL else 0)

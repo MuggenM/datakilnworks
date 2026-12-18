@@ -9,6 +9,7 @@
 #                     service is a failure, not a skip), and the stack is stopped afterwards (unless CI_SERVICES_KEEP=1). Replaces DOCKER_NETWORK.
 #                     ci/services/out is mounted read-only at /services.
 # CI_TEST_ENV         space-separated NAME=value pairs passed to the test (they override the services' env files).
+# CI_CONTAINER_NAME   name for the test container (ci/run_local.py: so a test that runs out of time can be removed).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 name="${1:?usage: ci/run_test.sh <test name> [pip packages]}"
@@ -38,6 +39,7 @@ if [ -n "${CI_SERVICES:-}" ]; then
 elif [ -n "${DOCKER_NETWORK:-}" ]; then
   args+=(--network "$DOCKER_NETWORK")
 fi
+[ -n "${CI_CONTAINER_NAME:-}" ] && args+=(--name "$CI_CONTAINER_NAME")
 for kv in ${CI_TEST_ENV:-}; do args+=(-e "$kv"); done                     # NAME=value overrides, after the env files
 [ -n "${CI_MOUNT_SOURCES:-}" ] && args+=(-v "$PWD/web:/workspace/web" -v "$PWD/docs:/workspace/docs" -v "$PWD/model_runner:/opt/model_runner:ro" -v "$PWD/pg_gateway:/opt/pg_gateway:ro")
 cmd="python /workspace/scratch/test_${name}.py"
