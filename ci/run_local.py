@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Runs the CI jobs of ci/plan.json on this machine instead of GitHub: the static checks, the tests in the image, the host tests and the
-browser tests, a few at a time. GitHub stays the gate before main; this is for checking a change before pushing it.
+browser tests, a few at a time. With --gate it is the check before main (below).
 
     ci/run_local.py                      everything (static, tests, host, ui)
     ci/run_local.py -k notebook -k csp   only jobs whose name matches one of the patterns (regular expressions)
@@ -8,6 +8,15 @@ browser tests, a few at a time. GitHub stays the gate before main; this is for c
     ci/run_local.py --failed             again the jobs that failed or ran out of time in the last run
     ci/run_local.py --build              build the image first (needed after a Dockerfile / requirements / shim change)
     ci/run_local.py --list               show what would run, and what each job holds
+    ci/run_local.py -j 10 --ui-jobs 3    10 jobs at once, at most 3 of them browser tests (the default; their fixed waits time
+                                         out on a busy machine: 6 of 31 failed at 10 at once)
+
+The local gate (the default check before main; GitHub's CI runs only when asked):
+    ci/run_local.py --gate [REF]         tests the COMMITTED tree of REF (default HEAD) in a clean checkout under ci/.local/gate-src:
+                                         builds the image from it, then every job incl. the supply-chain scans. Results are kept per
+                                         git tree, so running it again for the same tree runs only the jobs that have not passed yet,
+                                         and a merge commit with the same tree (development into main) counts as tested.
+    ci/run_local.py --check REF          exit 0 when the tree of REF has passed the gate
 
 What differs from GitHub:
 - The jobs test the WORKING TREE (uncommitted changes included): image tests mount ./web, ./docs, ./model_runner and ./pg_gateway
@@ -16,11 +25,14 @@ What differs from GitHub:
 - Jobs run side by side (--jobs, default 3), but two jobs that publish the same host port, or that both use the test services stack
   (ci/services, project dkwci), never run at the same time. A new job starts only while --min-free-gb (default 4) of memory is free
   (or when nothing else runs), and at most one every 5 s.
-- Not run: the kind cluster test (kind does not run on this machine: rootless Docker), and the supply-chain scans unless --only supply.
+- Not run: the kind cluster test (kind does not run on this machine: rootless Docker; run it on GitHub when the Helm chart or
+  ci/kind-* change: gh workflow run ci.yml --ref <branch>), and the supply-chain scans unless --only supply or --gate.
 - A job that runs past its limit (as on GitHub: 15 / 25 / 30 min), or every running job on Ctrl+C, is stopped with everything it
   started: its process group, its containers and networks (the names its script spells out that did not exist when the run began),
   and the services stack when it held it.
 
+Browser tests run with CI's pinned Playwright (ci/requirements-ui.txt), set up once in ci/.local/ui-python (a venv, or a --target
+folder where Python has no venv module); an older Playwright here lost the page's context now and then.
 Logs go to ci/.local/<time>/ (git-ignored; ci/.local/last points to the newest): one file per job, results.json, summary.txt.
 Environment: DOCKER_NETWORK (default datakilnworks_default when that network exists: a plain `docker run` here has no internet),
 UI_SLOW (scales the browser scripts' fixed waits; unset = 1), CI_IMAGE (default localspark-lakehouse-notebook)."""
@@ -29,8 +41,13 @@ from dataclasses import dataclass, field
 from typing import Callable, List, Optional
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+REPO = ROOT                           # this checkout (ROOT moves to the clean checkout during --gate)
 IMAGE = os.environ.get("CI_IMAGE", "localspark-lakehouse-notebook")
 DEFAULT_KINDS = ("static", "tests", "host", "ui")
+GATE_KINDS = DEFAULT_KINDS + ("supply",)
+PLAYWRIGHT_PIN = next((l.split("==")[1].strip() for l in open(os.path.join(ROOT, "ci", "requirements-ui.txt"))
+                       if l.startswith("playwright==")), "")
+LOCAL_DIR = os.environ.get("DKW_LOCAL_CI_DIR") or os.path.join(ROOT, "ci", ".local")   # logs and gate records (never the gate's checkout)
 TIMEOUTS = {"static": 15 * 60, "tests": 25 * 60, "host": 25 * 60, "ui": 30 * 60, "supply": 30 * 60}
 BASE_PORT_UI_STUDIO = "8117"          # scratch/_ui_studio.py's default port
 
@@ -94,8 +111,8 @@ def _stop(proc):
 
 
 def run_jobs(jobs, parallel, outdir, say=print, min_free_gb=0.0, mem_available=mem_available_gb, start_gap=0.0,
-             on_result: Optional[Callable] = None, stop_event: Optional[threading.Event] = None):
-    """Runs the jobs, at most `parallel` at once, never two that share a resource, a new one only while `min_free_gb` is free (or when
+             on_result: Optional[Callable] = None, stop_event: Optional[threading.Event] = None, limits: Optional[dict] = None):
+    """Runs the jobs, at most `parallel` at once and at most limits[kind] of one kind, never two that share a resource, a new one only while `min_free_gb` is free (or when
     none runs) and `start_gap` s after the previous start. Returns the results in the order the jobs finished."""
     os.makedirs(outdir, exist_ok=True)
     pending = list(jobs)
@@ -131,7 +148,11 @@ def run_jobs(jobs, parallel, outdir, say=print, min_free_gb=0.0, mem_available=m
             while pending and len(running) < parallel and time.time() - last_start >= start_gap:
                 if running and mem_available() < min_free_gb:
                     break
-                job = next((j for j in pending if not (j.resources & held)), None)
+                busy = {}
+                for j in running:
+                    busy[j.kind] = busy.get(j.kind, 0) + 1
+                job = next((j for j in pending if not (j.resources & held)
+                            and busy.get(j.kind, 0) < (limits or {}).get(j.kind, parallel)), None)
                 if job is None:
                     break
                 pending.remove(job)
@@ -182,6 +203,39 @@ def _docker_names(what):
         return set(subprocess.run(cmd, capture_output=True, text=True, timeout=30).stdout.split())
     except Exception:
         return set()
+
+
+def prepare_ui_python(say=print):
+    """The browser tests run with CI's pinned Playwright (ci/requirements-ui.txt), never whatever this machine has (an older one
+    lost the page's context now and then). Kept in <LOCAL_DIR>/ui-python: a venv, or, where Python has no venv module, a --target
+    folder on PYTHONPATH. Returns (python, extra env); falls back to /usr/bin/python3 with a warning."""
+    base = os.path.join(LOCAL_DIR, "ui-python")
+    mark = os.path.join(base, f"ready-{PLAYWRIGHT_PIN}.json")
+    try:
+        got = json.load(open(mark))
+        return got["python"], got["env"]
+    except (OSError, ValueError, KeyError):
+        pass
+    req = os.path.join(REPO, "ci", "requirements-ui.txt")
+    say(f"preparing Playwright {PLAYWRIGHT_PIN} for the browser tests in {os.path.relpath(base, REPO)} ...")
+    subprocess.run(["rm", "-rf", base])
+    os.makedirs(base)
+    q = dict(capture_output=True, text=True)
+    venv = os.path.join(base, "venv")
+    if subprocess.run(["/usr/bin/python3", "-m", "venv", venv], **q).returncode == 0:
+        python, env = os.path.join(venv, "bin", "python"), {}
+        r = subprocess.run([python, "-m", "pip", "install", "-q", "-r", req], **q)
+    else:
+        subprocess.run(["rm", "-rf", venv])
+        python, env = "/usr/bin/python3", {"PYTHONPATH": os.path.join(base, "site")}
+        r = subprocess.run([python, "-m", "pip", "install", "-q", "--target", env["PYTHONPATH"], "-r", req], **q)
+    if r.returncode == 0:
+        r = subprocess.run([python, "-m", "playwright", "install", "chromium"], env=dict(os.environ, **env), **q)
+    if r.returncode:
+        say("warning: could not prepare the pinned Playwright, using /usr/bin/python3's: " + (r.stderr or r.stdout).strip()[-300:])
+        return "/usr/bin/python3", {}
+    json.dump({"python": python, "env": env}, open(mark, "w"))
+    return python, env
 
 
 def remember_docker_state():
@@ -250,7 +304,7 @@ exit $rc
 """
 
 
-def build_jobs(plan, kinds=DEFAULT_KINDS, network=None):
+def build_jobs(plan, kinds=DEFAULT_KINDS, network=None, ui=("/usr/bin/python3", {})):
     jobs = []
     base_env = {"PATH": os.path.join(ROOT, "ci", "bin") + os.pathsep + os.environ.get("PATH", ""), "CI_IMAGE": IMAGE,
                 "PYTHONUNBUFFERED": "1", "NODE_OPTIONS": "--dns-result-order=ipv4first"}
@@ -283,8 +337,9 @@ def build_jobs(plan, kinds=DEFAULT_KINDS, network=None):
             path = os.path.join(ROOT, "scratch", f"verify_{name}.py")
             src = open(path).read() if os.path.exists(path) else ""
             res = set(_ports(src)) | ({"services"} if services else set())
-            env = dict(base_env, ARTIFACT_DIR=os.path.join("ci", ".local", "shots", name))
-            body = f"/usr/bin/python3 scratch/verify_{shlex.quote(name)}.py"
+            env = dict(base_env, ARTIFACT_DIR=os.path.join(LOCAL_DIR, "shots", name), **ui[1])
+            os.makedirs(env["ARTIFACT_DIR"], exist_ok=True)
+            body = f"{shlex.quote(ui[0])} scratch/verify_{shlex.quote(name)}.py"
             if services:
                 cmd = ["bash", "-c", _with_services(services, body, u.get("publish", ""))]
             else:
@@ -309,6 +364,60 @@ def select(jobs, patterns=None, failed_from=None):
             bad = {(r["kind"], r["name"]) for r in json.load(f) if r["status"] in ("failed", "timeout", "cancelled")}
         out = [j for j in out if (j.kind, j.name) in bad]
     return out
+
+
+# ----------------------------------------------------------------------------------------------------------------------- gate
+# The gate is kept per git TREE, not per commit: a merge commit whose tree is the tested one (development merged into main with
+# nothing else) counts as tested. <gate dir>/<tree>.json = {job key: status of its latest run}; <tree>.passed once every job passed.
+def _gate_state(gdir, key):
+    try:
+        return json.load(open(os.path.join(gdir, f"{key}.json")))
+    except (OSError, ValueError):
+        return {}
+
+
+def gate_record(gdir, key, rows, jobs):
+    """Adds a run's results to the tree's record; True (and the .passed mark) once every job of `jobs` has passed."""
+    os.makedirs(gdir, exist_ok=True)
+    state = _gate_state(gdir, key)
+    state.update({f"{r['kind']}_{r['name']}": r["status"] for r in rows})
+    with open(os.path.join(gdir, f"{key}.json"), "w") as f:
+        json.dump(state, f, indent=1)
+    ok = all(state.get(j.key) == "passed" for j in jobs)
+    if ok:
+        with open(os.path.join(gdir, f"{key}.passed"), "w") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S") + f" {len(jobs)} jobs\n")
+    return ok
+
+
+def gate_passed(gdir, key):
+    return os.path.exists(os.path.join(gdir, f"{key}.passed"))
+
+
+def gate_pending(gdir, key, jobs):
+    state = _gate_state(gdir, key)
+    return [j for j in jobs if state.get(j.key) != "passed"]
+
+
+def _git(*args, cwd=None):
+    return subprocess.run(["git", *args], cwd=cwd or ROOT, capture_output=True, text=True)
+
+
+KIND_PATHS = ("deploy/helm/", "ci/kind-", "ci/smoke_api.py")
+
+
+def _remove_checkout(src):
+    """Removes the gate's checkout. With rootful Docker the test containers leave root-owned files in it (__pycache__, warehouses),
+    which only a container can delete."""
+    _git("worktree", "remove", "--force", src)
+    if os.path.exists(src):
+        subprocess.run(["rm", "-rf", src], capture_output=True)
+    if os.path.exists(src):
+        parent, name = os.path.split(src)
+        subprocess.run(["docker", "run", "--rm", "-v", f"{parent}:/w", "--entrypoint", "rm", IMAGE, "-rf", f"/w/{name}"],
+                       capture_output=True)
+    _git("worktree", "prune")
+    return not os.path.exists(src)
 
 
 # ----------------------------------------------------------------------------------------------------------------------- main
@@ -339,7 +448,23 @@ def main(argv=None):
     ap.add_argument("--build", action="store_true", help=f"docker build -t {IMAGE} . first")
     ap.add_argument("--list", action="store_true")
     ap.add_argument("--min-free-gb", type=float, default=4.0)
+    ap.add_argument("--ui-jobs", type=int, default=3,
+                    help="at most this many browser tests at once (their fixed waits time out on a busy machine; default 3)")
+    ap.add_argument("--gate", nargs="?", const="HEAD", metavar="REF",
+                    help="test the COMMITTED tree of REF (default HEAD) in a clean checkout, every kind incl. supply chain; "
+                         "a run continues where the last one for that tree stopped")
+    ap.add_argument("--check", metavar="REF", help="exit 0 when the tree of REF has passed the gate, else 1")
     a = ap.parse_args(argv)
+    gdir = os.path.join(LOCAL_DIR, "gate")
+    if a.check:
+        r = _git("rev-parse", f"{a.check}^{{tree}}")
+        if r.returncode:
+            ap.error(f"unknown ref {a.check}")
+        ok = gate_passed(gdir, r.stdout.strip())
+        print(f"{a.check}: {'passed the local gate' if ok else 'has NOT passed the local gate'}")
+        return 0 if ok else 1
+    if a.gate:
+        return _gate(a, gdir)
 
     kinds = tuple(k.strip() for k in a.only.split(",")) if a.only else DEFAULT_KINDS
     unknown = set(kinds) - set(DEFAULT_KINDS) - {"supply"}
@@ -349,9 +474,10 @@ def main(argv=None):
     if network is None and subprocess.run(["docker", "network", "inspect", "datakilnworks_default"], capture_output=True).returncode == 0:
         network = "datakilnworks_default"
     plan = json.load(open(os.path.join(ROOT, "ci", "plan.json")))
-    local = os.path.join(ROOT, "ci", ".local")
+    local = LOCAL_DIR
     last = os.path.join(local, "last")
-    jobs = build_jobs(plan, kinds, network)
+    ui = prepare_ui_python() if "ui" in kinds and not a.list else ("/usr/bin/python3", {})
+    jobs = build_jobs(plan, kinds, network, ui)
     if a.failed and not os.path.exists(os.path.join(last, "results.json")):
         ap.error("no earlier run (ci/.local/last/results.json)")
     jobs = select(jobs, a.patterns, last if a.failed else None)
@@ -371,16 +497,23 @@ def main(argv=None):
     if not jobs:
         print("nothing selected")
         return 0
+    return _execute(jobs, a, network)
+
+
+def _execute(jobs, a, network, gate=None):
+    """Runs the jobs (after an optional --build) and prints the summary; gate = (gate dir, tree, all gate jobs) records the run."""
+    local = LOCAL_DIR
+    last = os.path.join(local, "last")
     if os.path.exists(os.path.join(ROOT, "ci", "services", "out", ".lock")) and any("services" in j.resources for j in jobs):
         print("the test services stack (dkwci) is already up: stop it with ci/services/down.sh first")
         return 2
 
-    if a.build:
+    if a.build and not gate:
         print(f"building {IMAGE} ...", flush=True)
         if subprocess.run(["docker", "build", "-q", "-t", IMAGE, "."], cwd=ROOT).returncode != 0:
             print("the image did not build")
             return 1
-    elif any(j.kind in ("tests", "host", "ui", "static") for j in jobs):
+    elif not gate and any(j.kind in ("tests", "host", "ui", "static") for j in jobs):
         w = _image_warning()
         if w:
             print("warning:", w)
@@ -396,7 +529,7 @@ def main(argv=None):
     remember_docker_state()
     subprocess.run(["bash", "-c", f"ci/print_versions.sh > {shlex.quote(os.path.join(run, 'versions.txt'))} 2>&1"], cwd=ROOT,
                    env=dict(os.environ, IMAGE=IMAGE))
-    print(f"{len(jobs)} job(s), {a.jobs} at a time; logs in {os.path.relpath(run, ROOT)}" + (f"; network {network}" if network else ""), flush=True)
+    print(f"{len(jobs)} job(s), {a.jobs} at a time; logs in {os.path.relpath(run, REPO)}" + (f"; network {network}" if network else ""), flush=True)
 
     started = time.time()
     rows = []
@@ -410,17 +543,17 @@ def main(argv=None):
         if r.status != "passed":
             for l in r.fail_lines[:5]:
                 print(f"          {l[:200]}")
-            print(f"          log: {os.path.relpath(r.log, ROOT)}", flush=True)
+            print(f"          log: {os.path.relpath(r.log, REPO)}", flush=True)
 
     def record(r):
         rows.append({"kind": r.job.kind, "name": r.job.name, "status": r.status, "seconds": round(r.seconds, 1),
-                     "log": os.path.relpath(r.log, ROOT), "fail_lines": r.fail_lines})
+                     "log": os.path.relpath(r.log, REPO), "fail_lines": r.fail_lines})
         with open(os.path.join(run, "results.json"), "w") as f:
             json.dump(rows, f, indent=1)
 
     cancelled = False
     try:
-        run_jobs(jobs, a.jobs, run, say=say, min_free_gb=a.min_free_gb, start_gap=5.0, on_result=record)
+        run_jobs(jobs, a.jobs, run, say=say, min_free_gb=a.min_free_gb, start_gap=5.0, on_result=record, limits={"ui": a.ui_jobs})
     except KeyboardInterrupt:
         cancelled = True
     done = {(r["kind"], r["name"]) for r in rows}
@@ -433,11 +566,78 @@ def main(argv=None):
     lines = [f"{counts['passed']} passed, {counts['failed']} failed, {counts['timeout']} out of time, {counts['cancelled']} not run"
              f" in {_fmt(time.time() - started)}" + (" (stopped with Ctrl+C)" if cancelled else "")]
     lines += [f"  {r['status']:9} {r['kind']} {r['name']}  {r['log']}" for r in rows if r["status"] != "passed"]
-    if any(r["status"] != "passed" for r in rows):
+    if any(r["status"] != "passed" for r in rows) and not gate:
         lines.append("again only these: ci/run_local.py --failed")
+    if gate:
+        gdir, key, all_jobs, label = gate
+        if gate_record(gdir, key, rows, all_jobs):
+            lines.append(f"{label} PASSED the local gate (all {len(all_jobs)} jobs): a pull request / merge of it to main is safe")
+        else:
+            left = len(gate_pending(gdir, key, all_jobs))
+            lines.append(f"{label} has not passed the local gate yet: {left} job(s) left; `ci/run_local.py --gate {label}` runs only those")
     open(os.path.join(run, "summary.txt"), "w").write("\n".join(lines) + "\n")
     print("\n" + "\n".join(lines))
     return 0 if all(r["status"] == "passed" for r in rows) else 1
+
+
+def _gate(a, gdir):
+    global ROOT
+    ref = a.gate
+    sha = _git("rev-parse", "--verify", f"{ref}^{{commit}}").stdout.strip()
+    if not sha:
+        print(f"unknown ref {ref}")
+        return 2
+    key = _git("rev-parse", f"{sha}^{{tree}}").stdout.strip()
+    label = f"{ref} ({sha[:9]})"
+    if gate_passed(gdir, key):
+        print(f"{label} has already passed the local gate")
+        return 0
+    if a.list:
+        plan = json.loads(_git("show", f"{sha}:ci/plan.json").stdout)
+        pend = select(gate_pending(gdir, key, build_jobs(plan, GATE_KINDS)), a.patterns)
+        for j in pend:
+            print(f"{j.kind:7} {j.name}")
+        print(f"gate for {label}: {len(pend)} job(s) still to pass")
+        return 0
+    if _git("status", "--porcelain", "--untracked-files=no").stdout.strip() and ref == "HEAD":
+        print("note: uncommitted changes are not part of the gate (it tests the commit)")
+    if os.path.exists(os.path.join(ROOT, "ci", "services", "out", ".lock")):
+        print("the test services stack (dkwci) is already up: stop it with ci/services/down.sh first")
+        return 2
+    base = _git("merge-base", "origin/main", sha).stdout.strip()
+    if base and any(p.startswith(KIND_PATHS) for p in _git("diff", "--name-only", base, sha).stdout.split()):
+        print("note: this change touches the Helm chart or the kind test, which only GitHub can run: "
+              "gh workflow run ci.yml --ref <branch>")
+    src = os.path.join(LOCAL_DIR, "gate-src")
+    if not _remove_checkout(src):
+        print(f"could not remove the previous checkout {src}")
+        return 2
+    r = _git("worktree", "add", "--detach", src, sha)
+    if r.returncode:
+        print("could not check out", ref, r.stderr.strip())
+        return 2
+    try:
+        print(f"building {IMAGE} from {label} ...", flush=True)
+        if subprocess.run(["docker", "build", "-q", "-t", IMAGE, "."], cwd=src, stdout=subprocess.DEVNULL).returncode != 0:
+            print("the image did not build")
+            return 1
+        ROOT = src
+        network = os.environ.get("DOCKER_NETWORK")
+        if network is None and subprocess.run(["docker", "network", "inspect", "datakilnworks_default"], capture_output=True).returncode == 0:
+            network = "datakilnworks_default"
+        plan = json.load(open(os.path.join(src, "ci", "plan.json")))
+        all_jobs = build_jobs(plan, GATE_KINDS, network, prepare_ui_python())
+        jobs = select(gate_pending(gdir, key, all_jobs), a.patterns)
+        try:
+            took = {(r["kind"], r["name"]): r["seconds"] for r in json.load(open(os.path.join(LOCAL_DIR, "last", "results.json")))}
+        except (OSError, ValueError):
+            took = {}
+        jobs.sort(key=lambda j: (j.kind != "static", -took.get((j.kind, j.name), 600)))
+        print(f"gate for {label}: {len(jobs)} of {len(all_jobs)} job(s) still to pass", flush=True)
+        return _execute(jobs, a, network, gate=(gdir, key, all_jobs, ref))
+    finally:
+        ROOT = REPO
+        _remove_checkout(src)
 
 
 def _interrupt(signum, frame):

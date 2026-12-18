@@ -1,6 +1,6 @@
 # Continuous integration
 
-`.github/workflows/ci.yml` runs on every push to `development` / `main` and on every pull request. Everything it does can be reproduced locally.
+`.github/workflows/ci.yml` runs only when asked (Actions > CI > Run workflow): the check before main is the local gate, `ci/run_local.py --gate` (below). Everything it does can be reproduced locally.
 
 | Job | What it checks | Locally |
 | --- | --- | --- |
@@ -9,12 +9,30 @@
 | **browser \<name\>** | A Playwright script that starts its own throwaway studio (and MinIO / Traefik where needed) and drives the UI with Chromium | `pip install playwright && playwright install chromium && python scratch/verify_<name>.py` |
 | **host test_\<name\>** | A test entry with `"host": true` (`test_ldap_tls`): runs on the runner with `/usr/bin/python3`, starts and removes its own containers | `/usr/bin/python3 scratch/test_<name>.py` |
 | **kind** | The Helm chart on a real Kubernetes cluster, see below | `ci/kind-smoke.sh` |
-| **Supply chain** (own workflow, `supply-chain.yml`; also weekly with a cache-less rebuild) | Known vulnerabilities in the built image: Python packages with pip-audit, OS and other packages with Trivy (HIGH/CRITICAL that have a fix). Fails on anything not listed, with a reason, in `ci/pip-audit-ignore.txt` / `ci/trivyignore`. Dependabot (`.github/dependabot.yml`) proposes the updates weekly | `ci/pip_audit.sh`, `ci/trivy_scan.sh` (env `IMAGE`, `DOCKER_NETWORK`, `DOCKER_SOCKET_PATH` for rootless Docker) |
+| **Supply chain** (own workflow, `supply-chain.yml`: weekly with a cache-less rebuild, and on request) | Known vulnerabilities in the built image: Python packages with pip-audit, OS and other packages with Trivy (HIGH/CRITICAL that have a fix). Fails on anything not listed, with a reason, in `ci/pip-audit-ignore.txt` / `ci/trivyignore`. Dependabot (`.github/dependabot.yml`) proposes the updates weekly | `ci/pip_audit.sh`, `ci/trivy_scan.sh` (env `IMAGE`, `DOCKER_NETWORK`, `DOCKER_SOCKET_PATH` for rootless Docker) |
 
 ## Running the jobs on this machine (`ci/run_local.py`)
 
 `ci/run_local.py` runs the static checks, the tests in the image, the host tests and the browser tests of `ci/plan.json` here instead
-of on GitHub, a few at a time. GitHub stays the gate before main; this is for checking a change before pushing it.
+of on GitHub, a few at a time.
+
+**The local gate is the check before main.** GitHub's CI no longer runs on a push or a pull request, only when asked (Actions > CI >
+Run workflow, or `gh workflow run ci.yml --ref <branch>`); the supply-chain workflow still runs weekly.
+
+```bash
+ci/run_local.py --gate             # the committed tree of HEAD: clean checkout, image built from it, every job incl. supply chain
+ci/run_local.py --gate origin/dependabot/pip/...   # the same for another branch (a Dependabot pull request)
+ci/run_local.py --gate --list      # the jobs that still have to pass for that tree
+ci/run_local.py --check HEAD       # exit 0 when that tree has passed
+```
+
+- It tests the **commit**, never uncommitted changes: a clean checkout (`git worktree`, `ci/.local/gate-src`, removed afterwards)
+  builds `localspark-lakehouse-notebook` and runs all 157 jobs from it.
+- Results are kept per **git tree** in `ci/.local/gate/<tree>.json`: running `--gate` again for the same tree runs only the jobs that
+  have not passed (a flaky one, or after Ctrl+C), and `<tree>.passed` is written once every job has passed. A merge of development
+  into main with nothing else has the same tree, so it counts as tested. A new commit is a new tree: everything runs again.
+- A merge to main (or a pull request to it) is safe when `ci/run_local.py --check <branch>` says it passed.
+- Not covered: the kind cluster test. When a change touches `deploy/helm/` or `ci/kind-*`, the gate says so: run CI on GitHub for it.
 
 ```bash
 ci/run_local.py                    # everything: static, tests, host, ui (hours, not GitHub's ~40 minutes)
@@ -23,6 +41,7 @@ ci/run_local.py --only ui -j 4     # one kind, four at a time
 ci/run_local.py --failed           # again what failed in the last run
 ci/run_local.py --build            # build the image first (after a Dockerfile / requirements / shim change)
 ci/run_local.py --list             # what would run and what each job holds
+ci/run_local.py -j 10 --ui-jobs 3  # a bigger machine: 10 at once, at most 3 browser tests among them (the default)
 ```
 
 - It tests the **working tree**: image tests mount `web/`, `docs/`, `model_runner/` and `pg_gateway/` (`CI_MOUNT_SOURCES=1`), the
@@ -33,8 +52,15 @@ ci/run_local.py --list             # what would run and what each job holds
 - Time limits as on GitHub. A job past its limit, or every job on Ctrl+C, is stopped with its processes, its containers and
   networks (the names its script spells out, new since the run began) and the services stack it held.
 - Logs: `ci/.local/<time>/` (git-ignored; `ci/.local/last`): one file per job, `results.json`, `summary.txt`, `versions.txt`.
-- Not run: the kind job (kind does not run on this dev machine), the supply-chain scans unless `--only supply`.
+- Not run: the kind job (kind does not run on this dev machine), the supply-chain scans unless `--only supply` or `--gate`.
 - `DOCKER_NETWORK` defaults to `datakilnworks_default` when it exists (a plain `docker run` here has no internet); `UI_SLOW` as in CI.
+- Browser tests use CI's pinned Playwright (`ci/requirements-ui.txt`), set up once in `ci/.local/ui-python` (a venv, or a
+  `--target` folder where Python has no venv module): this machine's own Playwright 1.60 made `notebook_editor_ui` fail about every
+  other run. On a fresh Ubuntu machine Chromium also needs its system libraries once:
+  `sudo ci/.local/ui-python/venv/bin/python -m playwright install-deps chromium`.
+  Without them it has few fonts, the page lays out differently and `dashboard_apps_ui`'s chart click misses.
+- At most `--ui-jobs` (3) browser tests run at once: their fixed waits time out on a busy machine (6 of 31 failed at `-j 10`).
+- With rootful Docker the test containers leave root-owned files in the gate's checkout; the runner removes it through a container.
 - Its own test: `python3 ci/test_run_local.py` (static job).
 
 The lists live in `ci/plan.json` (`tests` with optional extra pip packages, `ui`). Add a test there and it runs in its own job. A test script must exit

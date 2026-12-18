@@ -80,5 +80,47 @@ again = rl.select(jobs, failed_from=run)
 check("--failed picks the failed and timed-out jobs of the last run", sorted((j.kind, j.name) for j in again) == [("tests", "sql_ddl"), ("ui", "mobile_ui")],
       [(j.kind, j.name) for j in again])
 
+print("browser tests")
+pin = [l.split("==")[1].strip() for l in open(os.path.join(rl.ROOT, "ci", "requirements-ui.txt")) if l.startswith("playwright==")][0]
+check("the browser tests use CI's pinned Playwright version", rl.PLAYWRIGHT_PIN == pin, (rl.PLAYWRIGHT_PIN, pin))
+ujobs = rl.build_jobs(plan, ("ui",), ui=("/opt/x/python", {"PYTHONPATH": "/opt/pw"}))
+u = [j for j in ujobs if j.name == "csp_ui"][0]
+check("...through the Python the runner prepared for them", "/opt/x/python scratch/verify_csp_ui.py" in u.cmd[-1], u.cmd)
+check("...with its environment", u.env.get("PYTHONPATH") == "/opt/pw", u.env.get("PYTHONPATH"))
+check("their screenshot folder exists", os.path.isdir(u.env["ARTIFACT_DIR"]), u.env["ARTIFACT_DIR"])
+
+print("browser test limit")
+stamp2 = os.path.join(tmp, "stamps2"); open(stamp2, "w").close()
+w2 = lambda n: f"echo start {n} $(date +%s.%N) >> {stamp2}; sleep 1; echo end {n} $(date +%s.%N) >> {stamp2}"
+ui_job = lambda n: rl.Job(kind="ui", name=n, cmd=["bash", "-c", w2(n)], timeout=60)
+res = rl.run_jobs([ui_job("u1"), ui_job("u2"), job("t1", w2("t1"))], parallel=3, outdir=tmp, say=quiet, limits={"ui": 1})
+ev2 = {(l.split()[0], l.split()[1]): float(l.split()[2]) for l in open(stamp2)}
+check("at most `limits` browser tests run at once", not (ev2[("start", "u2")] < ev2[("end", "u1")] and ev2[("start", "u1")] < ev2[("end", "u2")]), ev2)
+check("...while other jobs still run beside them", ev2[("start", "t1")] < max(ev2[("end", "u1")], ev2[("end", "u2")]), ev2)
+
+print("gate")
+gjobs = rl.build_jobs(plan, rl.GATE_KINDS)
+check("the gate runs every kind but kind, supply chain included", {j.kind for j in gjobs} == {"static", "tests", "host", "ui", "supply"},
+      {j.kind for j in gjobs})
+gdir = os.path.join(tmp, "gate"); sha = "a" * 40
+row = lambda j, st: {"kind": j.kind, "name": j.name, "status": st}
+half = len(gjobs) // 2
+check("an unknown commit has not passed", not rl.gate_passed(gdir, sha))
+ok = rl.gate_record(gdir, sha, [row(j, "passed") for j in gjobs[:half]] + [row(j, "failed") for j in gjobs[half:]], gjobs)
+check("a run with failures does not pass the gate", not ok and not rl.gate_passed(gdir, sha))
+pend = rl.gate_pending(gdir, sha, gjobs)
+check("...and only the jobs that did not pass are left", sorted(j.key for j in pend) == sorted(j.key for j in gjobs[half:]),
+      len(pend))
+ok = rl.gate_record(gdir, sha, [row(j, "passed") for j in pend], gjobs)
+check("once every job has passed for that commit, it passes the gate", ok and rl.gate_passed(gdir, sha))
+check("...and only that commit", not rl.gate_passed(gdir, "b" * 40))
+rl.gate_record(gdir, "c" * 40, [row(j, "passed") for j in gjobs[1:]], gjobs)
+check("a commit with one job never run has not passed", not rl.gate_passed(gdir, "c" * 40))
+
+print("GitHub")
+wf = open(os.path.join(rl.ROOT, ".github", "workflows", "ci.yml")).read()
+on = wf.split("\non:", 1)[1].split("\n\n", 1)[0]
+check("GitHub's CI runs only when asked (the local gate is the default)", "workflow_dispatch" in on and "push" not in on and "pull_request" not in on, on)
+
 print(f"\n{len(FAIL)} FAILED: {FAIL}" if FAIL else "\nALL PASSED")
 sys.exit(1 if FAIL else 0)
