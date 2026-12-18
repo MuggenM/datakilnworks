@@ -22,7 +22,14 @@ try:
         b = p.chromium.launch(); ctx = b.new_context(viewport={"width": 1440, "height": 1300}); page = _ui_slow.apply(ctx.new_page()); errors = []
         page.on("pageerror", lambda e: errors.append(str(e))); page.on("dialog", lambda d: (errors.append("dialog: " + d.message), d.accept()))
         check("logged in", ctx.request.post(f"{BASE}/api/auth/login", data={"username": "admin", "password": "adminpassword123"}).ok)
-        page.goto(BASE, wait_until="networkidle"); time.sleep(1)
+        for _ in range(3):   # on a busy machine the first load now and then gets no studio page (no Alpine): load it again
+            try:
+                page.goto(BASE, wait_until="networkidle")
+                page.wait_for_function("() => window.Alpine && Alpine.$data(document.body)", timeout=20000)
+                break
+            except Exception as e:
+                print("  (the studio page did not load, again:", str(e)[:120], ")")
+        time.sleep(1)
         act = lambda code: page.evaluate(f"async () => {{ const d = Alpine.$data(document.body); {code} }}")
         act("d.currentView = 'warehouses'; await d.fetchSqlWarehouses(); d.openCreateWarehouseModal();")
         page.wait_for_selector("[data-testid=warm-start-settings]", state="visible")

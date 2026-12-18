@@ -95,7 +95,14 @@ try:
         # every toast is recorded: one is shown for 2.6 s and the next one replaces it, so a busy machine could miss it on screen
         page.evaluate("""() => { window.__toasts = []; Alpine.effect(() => { const m = Alpine.$data(document.body).toast.message;
                                                                        if (m) window.__toasts.push(m); }); }""")
-        toast = lambda rx: page.wait_for_function("(rx) => (window.__toasts || []).some(m => new RegExp(rx).test(m))", arg=rx, timeout=30000)
+        def toast(rx):
+            try:
+                page.wait_for_function("(rx) => (window.__toasts || []).some(m => new RegExp(rx).test(m))", arg=rx, timeout=30000)
+                return True
+            except Exception:
+                check(f"a toast matching {rx!r} appears", False, {"toasts": page.evaluate("() => window.__toasts"),
+                      "security": page.input_value("#emailSecurity"), "login": page.is_checked("#emailLogin"), "stored": stored()})
+                return False
         page.select_option("#emailSecurity", "none")
         page.locator("button[type=submit]:visible", has_text="Save").first.click()
         toast("could not be saved.*unencrypted")

@@ -64,6 +64,9 @@ ci/run_local.py -j 10 --ui-jobs 3  # a bigger machine: 10 at once, at most 3 bro
   other run. On a fresh Ubuntu machine Chromium also needs its system libraries once:
   `sudo ci/.local/ui-python/venv/bin/python -m playwright install-deps chromium`.
   Without them it has few fonts, the page lays out differently and `dashboard_apps_ui`'s chart click misses.
+- A failed browser test runs once more (`--ui-retries`, default 1); one that passes then counts as passed but is listed under
+  "passed on the second try" with the failed try's log (`<name>.try1.log`). On a busy machine a few failed now and then with
+  `Failed to fetch` or an empty page, which a second run never showed; cause not found yet.
 - At most `--ui-jobs` (3) browser tests run at once: their fixed waits time out on a busy machine (6 of 31 failed at `-j 10`).
 - With rootful Docker the test containers leave root-owned files in the gate's checkout; the runner removes it through a container.
 - Its own test: `python3 ci/test_run_local.py` (static job).
