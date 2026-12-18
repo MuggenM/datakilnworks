@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """S3 bucket events end to end (run on the HOST with /usr/bin/python3; needs Playwright, docker, the studio image and cgr.dev/chainguard/minio (env MINIO_IMAGE overrides; MinIO no longer publishes images on Docker Hub or quay.io)). It builds a throwaway
-network `s3evnet`, a studio `s3evui` (port 8117) and a real MinIO `s3evminio` that POSTs its bucket notifications to the studio's receiver with a token
+network `s3evnet`, a studio `s3evui` (port 8117) and a real MinIO `s3evminio` that POSTs its bucket notifications to the studio's receiver with a token (with DOCKER_NETWORK the studio
+also joins that network, for the internet)
 created through the UI/API. A pipeline is created in the dialog with 'S3 events' and a one-hour rescan; an upload must be ingested within seconds
 (the rescan cannot explain it). Everything is removed at the end."""
 import os, subprocess, sys, time
@@ -43,9 +44,11 @@ boto3.client("s3", endpoint_url="http://s3evminio:9000", aws_access_key_id="mini
 
 def main():
     cleanup(); sh("docker", "network", "create", NET)
-    sh("docker", "run", "-d", "--name", UI, "--network", NET, "-p", "8117:8891", "-v", f"{ROOT}/web:/workspace/web", "-v", f"{ROOT}/docs:/workspace/docs", "-w", "/workspace",
+    sh("docker", "run", "-d", "--name", UI, "--network", NET, "--dns-search", ".", "-p", "8117:8891", "-v", f"{ROOT}/web:/workspace/web", "-v", f"{ROOT}/docs:/workspace/docs", "-w", "/workspace",
        "-e", "WAREHOUSE_DIR=/workspace/warehouse", "-e", "INIT_ADMIN_USERNAME=admin", "-e", f"INIT_ADMIN_PASSWORD_HASH={HASH}", "-e", "S3_EVENTS_DEBOUNCE=1",
        "localspark-lakehouse-notebook", "python", "-m", "uvicorn", "web.app:app", "--host", "0.0.0.0", "--port", "8891", "--no-proxy-headers")
+    if os.getenv("DOCKER_NETWORK"):   # a machine where a new network has no internet (DuckDB's delta extension is downloaded)
+        sh("docker", "network", "connect", os.environ["DOCKER_NETWORK"], UI)
     for _ in range(60):
         if sh("curl", "-s", "-o", "/dev/null", f"{BASE}/api/docs").returncode == 0 and ex("import sqlite3;sqlite3.connect('/workspace/warehouse/.metadata/auth.db').execute('select 1 from users')").returncode == 0: break
         time.sleep(1)
@@ -72,7 +75,7 @@ def main():
                   f"secret {token[:9]!r}..., rows {page.locator('[data-testid=s3events-token-row]').count()}")
             page.screenshot(path="/tmp/s3ev_modal.png"); page.keyboard.press("Escape")
             # a real MinIO that posts to the studio
-            mr = sh("docker", "run", "-d", "--name", MINIO, "--network", NET, "-e", "MINIO_NOTIFY_WEBHOOK_ENABLE_dkw=on", "-e", f"MINIO_NOTIFY_WEBHOOK_ENDPOINT_dkw=http://{UI}:8891/hooks/s3-events",
+            mr = sh("docker", "run", "-d", "--name", MINIO, "--network", NET, "--dns-search", ".", "-e", "MINIO_NOTIFY_WEBHOOK_ENABLE_dkw=on", "-e", f"MINIO_NOTIFY_WEBHOOK_ENDPOINT_dkw=http://{UI}:8891/hooks/s3-events",
                "-e", f"MINIO_NOTIFY_WEBHOOK_AUTH_TOKEN_dkw={token}", os.getenv("MINIO_IMAGE", "cgr.dev/chainguard/minio"), "server", "/data")
             print("minio docker run:", mr.returncode, mr.stdout.strip()[:20], mr.stderr.strip()[-600:])
             for _ in range(4):

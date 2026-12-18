@@ -53,6 +53,10 @@ ci/run_local.py --list             # what would run and what each job holds
 - Logs: `ci/.local/<time>/` (git-ignored; `ci/.local/last`): one file per job, `results.json`, `summary.txt`, `versions.txt`.
 - Not run: the kind job (kind does not run on this dev machine), the supply-chain scans unless `--only supply` or `--gate`.
 - `DOCKER_NETWORK` defaults to `datakilnworks_default` when it exists (a plain `docker run` here has no internet); `UI_SLOW` as in CI.
+- Browser tests use CI's pinned Playwright (`ci/requirements-ui.txt`), set up once in `ci/.local/ui-python` (a venv, or a
+  `--target` folder where Python has no venv module): this machine's own Playwright 1.60 made `notebook_editor_ui` fail about every
+  other run. On a fresh Ubuntu machine Chromium also needs its system libraries once:
+  `sudo ci/.local/ui-python/venv/bin/python -m playwright install-deps chromium`.
 - Its own test: `python3 ci/test_run_local.py` (static job).
 
 The lists live in `ci/plan.json` (`tests` with optional extra pip packages, `ui`). Add a test there and it runs in its own job. A test script must exit

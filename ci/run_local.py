@@ -29,6 +29,8 @@ What differs from GitHub:
   started: its process group, its containers and networks (the names its script spells out that did not exist when the run began),
   and the services stack when it held it.
 
+Browser tests run with CI's pinned Playwright (ci/requirements-ui.txt), set up once in ci/.local/ui-python (a venv, or a --target
+folder where Python has no venv module); an older Playwright here lost the page's context now and then.
 Logs go to ci/.local/<time>/ (git-ignored; ci/.local/last points to the newest): one file per job, results.json, summary.txt.
 Environment: DOCKER_NETWORK (default datakilnworks_default when that network exists: a plain `docker run` here has no internet),
 UI_SLOW (scales the browser scripts' fixed waits; unset = 1), CI_IMAGE (default localspark-lakehouse-notebook)."""
@@ -41,6 +43,8 @@ REPO = ROOT                           # this checkout (ROOT moves to the clean c
 IMAGE = os.environ.get("CI_IMAGE", "localspark-lakehouse-notebook")
 DEFAULT_KINDS = ("static", "tests", "host", "ui")
 GATE_KINDS = DEFAULT_KINDS + ("supply",)
+PLAYWRIGHT_PIN = next((l.split("==")[1].strip() for l in open(os.path.join(ROOT, "ci", "requirements-ui.txt"))
+                       if l.startswith("playwright==")), "")
 LOCAL_DIR = os.environ.get("DKW_LOCAL_CI_DIR") or os.path.join(ROOT, "ci", ".local")   # logs and gate records (never the gate's checkout)
 TIMEOUTS = {"static": 15 * 60, "tests": 25 * 60, "host": 25 * 60, "ui": 30 * 60, "supply": 30 * 60}
 BASE_PORT_UI_STUDIO = "8117"          # scratch/_ui_studio.py's default port
@@ -195,6 +199,39 @@ def _docker_names(what):
         return set()
 
 
+def prepare_ui_python(say=print):
+    """The browser tests run with CI's pinned Playwright (ci/requirements-ui.txt), never whatever this machine has (an older one
+    lost the page's context now and then). Kept in <LOCAL_DIR>/ui-python: a venv, or, where Python has no venv module, a --target
+    folder on PYTHONPATH. Returns (python, extra env); falls back to /usr/bin/python3 with a warning."""
+    base = os.path.join(LOCAL_DIR, "ui-python")
+    mark = os.path.join(base, f"ready-{PLAYWRIGHT_PIN}.json")
+    try:
+        got = json.load(open(mark))
+        return got["python"], got["env"]
+    except (OSError, ValueError, KeyError):
+        pass
+    req = os.path.join(REPO, "ci", "requirements-ui.txt")
+    say(f"preparing Playwright {PLAYWRIGHT_PIN} for the browser tests in {os.path.relpath(base, REPO)} ...")
+    subprocess.run(["rm", "-rf", base])
+    os.makedirs(base)
+    q = dict(capture_output=True, text=True)
+    venv = os.path.join(base, "venv")
+    if subprocess.run(["/usr/bin/python3", "-m", "venv", venv], **q).returncode == 0:
+        python, env = os.path.join(venv, "bin", "python"), {}
+        r = subprocess.run([python, "-m", "pip", "install", "-q", "-r", req], **q)
+    else:
+        subprocess.run(["rm", "-rf", venv])
+        python, env = "/usr/bin/python3", {"PYTHONPATH": os.path.join(base, "site")}
+        r = subprocess.run([python, "-m", "pip", "install", "-q", "--target", env["PYTHONPATH"], "-r", req], **q)
+    if r.returncode == 0:
+        r = subprocess.run([python, "-m", "playwright", "install", "chromium"], env=dict(os.environ, **env), **q)
+    if r.returncode:
+        say("warning: could not prepare the pinned Playwright, using /usr/bin/python3's: " + (r.stderr or r.stdout).strip()[-300:])
+        return "/usr/bin/python3", {}
+    json.dump({"python": python, "env": env}, open(mark, "w"))
+    return python, env
+
+
 def remember_docker_state():
     _BEFORE["containers"] = _docker_names("containers")
     _BEFORE["networks"] = _docker_names("networks")
@@ -261,7 +298,7 @@ exit $rc
 """
 
 
-def build_jobs(plan, kinds=DEFAULT_KINDS, network=None):
+def build_jobs(plan, kinds=DEFAULT_KINDS, network=None, ui=("/usr/bin/python3", {})):
     jobs = []
     base_env = {"PATH": os.path.join(ROOT, "ci", "bin") + os.pathsep + os.environ.get("PATH", ""), "CI_IMAGE": IMAGE,
                 "PYTHONUNBUFFERED": "1", "NODE_OPTIONS": "--dns-result-order=ipv4first"}
@@ -294,8 +331,9 @@ def build_jobs(plan, kinds=DEFAULT_KINDS, network=None):
             path = os.path.join(ROOT, "scratch", f"verify_{name}.py")
             src = open(path).read() if os.path.exists(path) else ""
             res = set(_ports(src)) | ({"services"} if services else set())
-            env = dict(base_env, ARTIFACT_DIR=os.path.join(LOCAL_DIR, "shots", name))
-            body = f"/usr/bin/python3 scratch/verify_{shlex.quote(name)}.py"
+            env = dict(base_env, ARTIFACT_DIR=os.path.join(LOCAL_DIR, "shots", name), **ui[1])
+            os.makedirs(env["ARTIFACT_DIR"], exist_ok=True)
+            body = f"{shlex.quote(ui[0])} scratch/verify_{shlex.quote(name)}.py"
             if services:
                 cmd = ["bash", "-c", _with_services(services, body, u.get("publish", ""))]
             else:
@@ -416,7 +454,8 @@ def main(argv=None):
     plan = json.load(open(os.path.join(ROOT, "ci", "plan.json")))
     local = LOCAL_DIR
     last = os.path.join(local, "last")
-    jobs = build_jobs(plan, kinds, network)
+    ui = prepare_ui_python() if "ui" in kinds and not a.list else ("/usr/bin/python3", {})
+    jobs = build_jobs(plan, kinds, network, ui)
     if a.failed and not os.path.exists(os.path.join(last, "results.json")):
         ap.error("no earlier run (ci/.local/last/results.json)")
     jobs = select(jobs, a.patterns, last if a.failed else None)
@@ -505,7 +544,7 @@ def _execute(jobs, a, network, gate=None):
     lines = [f"{counts['passed']} passed, {counts['failed']} failed, {counts['timeout']} out of time, {counts['cancelled']} not run"
              f" in {_fmt(time.time() - started)}" + (" (stopped with Ctrl+C)" if cancelled else "")]
     lines += [f"  {r['status']:9} {r['kind']} {r['name']}  {r['log']}" for r in rows if r["status"] != "passed"]
-    if any(r["status"] != "passed" for r in rows):
+    if any(r["status"] != "passed" for r in rows) and not gate:
         lines.append("again only these: ci/run_local.py --failed")
     if gate:
         gdir, key, all_jobs, label = gate
@@ -566,7 +605,7 @@ def _gate(a, gdir):
         if network is None and subprocess.run(["docker", "network", "inspect", "datakilnworks_default"], capture_output=True).returncode == 0:
             network = "datakilnworks_default"
         plan = json.load(open(os.path.join(src, "ci", "plan.json")))
-        all_jobs = build_jobs(plan, GATE_KINDS, network)
+        all_jobs = build_jobs(plan, GATE_KINDS, network, prepare_ui_python())
         jobs = select(gate_pending(gdir, key, all_jobs), a.patterns)
         try:
             took = {(r["kind"], r["name"]): r["seconds"] for r in json.load(open(os.path.join(LOCAL_DIR, "last", "results.json")))}

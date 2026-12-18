@@ -80,6 +80,15 @@ again = rl.select(jobs, failed_from=run)
 check("--failed picks the failed and timed-out jobs of the last run", sorted((j.kind, j.name) for j in again) == [("tests", "sql_ddl"), ("ui", "mobile_ui")],
       [(j.kind, j.name) for j in again])
 
+print("browser tests")
+pin = [l.split("==")[1].strip() for l in open(os.path.join(rl.ROOT, "ci", "requirements-ui.txt")) if l.startswith("playwright==")][0]
+check("the browser tests use CI's pinned Playwright version", rl.PLAYWRIGHT_PIN == pin, (rl.PLAYWRIGHT_PIN, pin))
+ujobs = rl.build_jobs(plan, ("ui",), ui=("/opt/x/python", {"PYTHONPATH": "/opt/pw"}))
+u = [j for j in ujobs if j.name == "csp_ui"][0]
+check("...through the Python the runner prepared for them", "/opt/x/python scratch/verify_csp_ui.py" in u.cmd[-1], u.cmd)
+check("...with its environment", u.env.get("PYTHONPATH") == "/opt/pw", u.env.get("PYTHONPATH"))
+check("their screenshot folder exists", os.path.isdir(u.env["ARTIFACT_DIR"]), u.env["ARTIFACT_DIR"])
+
 print("gate")
 gjobs = rl.build_jobs(plan, rl.GATE_KINDS)
 check("the gate runs every kind but kind, supply chain included", {j.kind for j in gjobs} == {"static", "tests", "host", "ui", "supply"},
