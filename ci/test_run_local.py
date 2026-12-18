@@ -89,6 +89,15 @@ check("...through the Python the runner prepared for them", "/opt/x/python scrat
 check("...with its environment", u.env.get("PYTHONPATH") == "/opt/pw", u.env.get("PYTHONPATH"))
 check("their screenshot folder exists", os.path.isdir(u.env["ARTIFACT_DIR"]), u.env["ARTIFACT_DIR"])
 
+print("browser test limit")
+stamp2 = os.path.join(tmp, "stamps2"); open(stamp2, "w").close()
+w2 = lambda n: f"echo start {n} $(date +%s.%N) >> {stamp2}; sleep 1; echo end {n} $(date +%s.%N) >> {stamp2}"
+ui_job = lambda n: rl.Job(kind="ui", name=n, cmd=["bash", "-c", w2(n)], timeout=60)
+res = rl.run_jobs([ui_job("u1"), ui_job("u2"), job("t1", w2("t1"))], parallel=3, outdir=tmp, say=quiet, limits={"ui": 1})
+ev2 = {(l.split()[0], l.split()[1]): float(l.split()[2]) for l in open(stamp2)}
+check("at most `limits` browser tests run at once", not (ev2[("start", "u2")] < ev2[("end", "u1")] and ev2[("start", "u1")] < ev2[("end", "u2")]), ev2)
+check("...while other jobs still run beside them", ev2[("start", "t1")] < max(ev2[("end", "u1")], ev2[("end", "u2")]), ev2)
+
 print("gate")
 gjobs = rl.build_jobs(plan, rl.GATE_KINDS)
 check("the gate runs every kind but kind, supply chain included", {j.kind for j in gjobs} == {"static", "tests", "host", "ui", "supply"},

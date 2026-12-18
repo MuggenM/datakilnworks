@@ -8,6 +8,8 @@ browser tests, a few at a time. With --gate it is the check before main (below).
     ci/run_local.py --failed             again the jobs that failed or ran out of time in the last run
     ci/run_local.py --build              build the image first (needed after a Dockerfile / requirements / shim change)
     ci/run_local.py --list               show what would run, and what each job holds
+    ci/run_local.py -j 10 --ui-jobs 3    10 jobs at once, at most 3 of them browser tests (the default; their fixed waits time
+                                         out on a busy machine: 6 of 31 failed at 10 at once)
 
 The local gate (the default check before main; GitHub's CI runs only when asked):
     ci/run_local.py --gate [REF]         tests the COMMITTED tree of REF (default HEAD) in a clean checkout under ci/.local/gate-src:
@@ -109,8 +111,8 @@ def _stop(proc):
 
 
 def run_jobs(jobs, parallel, outdir, say=print, min_free_gb=0.0, mem_available=mem_available_gb, start_gap=0.0,
-             on_result: Optional[Callable] = None, stop_event: Optional[threading.Event] = None):
-    """Runs the jobs, at most `parallel` at once, never two that share a resource, a new one only while `min_free_gb` is free (or when
+             on_result: Optional[Callable] = None, stop_event: Optional[threading.Event] = None, limits: Optional[dict] = None):
+    """Runs the jobs, at most `parallel` at once and at most limits[kind] of one kind, never two that share a resource, a new one only while `min_free_gb` is free (or when
     none runs) and `start_gap` s after the previous start. Returns the results in the order the jobs finished."""
     os.makedirs(outdir, exist_ok=True)
     pending = list(jobs)
@@ -146,7 +148,11 @@ def run_jobs(jobs, parallel, outdir, say=print, min_free_gb=0.0, mem_available=m
             while pending and len(running) < parallel and time.time() - last_start >= start_gap:
                 if running and mem_available() < min_free_gb:
                     break
-                job = next((j for j in pending if not (j.resources & held)), None)
+                busy = {}
+                for j in running:
+                    busy[j.kind] = busy.get(j.kind, 0) + 1
+                job = next((j for j in pending if not (j.resources & held)
+                            and busy.get(j.kind, 0) < (limits or {}).get(j.kind, parallel)), None)
                 if job is None:
                     break
                 pending.remove(job)
@@ -400,6 +406,20 @@ def _git(*args, cwd=None):
 KIND_PATHS = ("deploy/helm/", "ci/kind-", "ci/smoke_api.py")
 
 
+def _remove_checkout(src):
+    """Removes the gate's checkout. With rootful Docker the test containers leave root-owned files in it (__pycache__, warehouses),
+    which only a container can delete."""
+    _git("worktree", "remove", "--force", src)
+    if os.path.exists(src):
+        subprocess.run(["rm", "-rf", src], capture_output=True)
+    if os.path.exists(src):
+        parent, name = os.path.split(src)
+        subprocess.run(["docker", "run", "--rm", "-v", f"{parent}:/w", "--entrypoint", "rm", IMAGE, "-rf", f"/w/{name}"],
+                       capture_output=True)
+    _git("worktree", "prune")
+    return not os.path.exists(src)
+
+
 # ----------------------------------------------------------------------------------------------------------------------- main
 def _fmt(sec):
     return f"{int(sec // 60)}m{int(sec % 60):02d}s"
@@ -428,6 +448,8 @@ def main(argv=None):
     ap.add_argument("--build", action="store_true", help=f"docker build -t {IMAGE} . first")
     ap.add_argument("--list", action="store_true")
     ap.add_argument("--min-free-gb", type=float, default=4.0)
+    ap.add_argument("--ui-jobs", type=int, default=3,
+                    help="at most this many browser tests at once (their fixed waits time out on a busy machine; default 3)")
     ap.add_argument("--gate", nargs="?", const="HEAD", metavar="REF",
                     help="test the COMMITTED tree of REF (default HEAD) in a clean checkout, every kind incl. supply chain; "
                          "a run continues where the last one for that tree stopped")
@@ -531,7 +553,7 @@ def _execute(jobs, a, network, gate=None):
 
     cancelled = False
     try:
-        run_jobs(jobs, a.jobs, run, say=say, min_free_gb=a.min_free_gb, start_gap=5.0, on_result=record)
+        run_jobs(jobs, a.jobs, run, say=say, min_free_gb=a.min_free_gb, start_gap=5.0, on_result=record, limits={"ui": a.ui_jobs})
     except KeyboardInterrupt:
         cancelled = True
     done = {(r["kind"], r["name"]) for r in rows}
@@ -587,10 +609,9 @@ def _gate(a, gdir):
         print("note: this change touches the Helm chart or the kind test, which only GitHub can run: "
               "gh workflow run ci.yml --ref <branch>")
     src = os.path.join(LOCAL_DIR, "gate-src")
-    _git("worktree", "remove", "--force", src)
-    if os.path.exists(src):
-        subprocess.run(["rm", "-rf", src])
-    _git("worktree", "prune")
+    if not _remove_checkout(src):
+        print(f"could not remove the previous checkout {src}")
+        return 2
     r = _git("worktree", "add", "--detach", src, sha)
     if r.returncode:
         print("could not check out", ref, r.stderr.strip())
@@ -616,7 +637,7 @@ def _gate(a, gdir):
         return _execute(jobs, a, network, gate=(gdir, key, all_jobs, ref))
     finally:
         ROOT = REPO
-        _git("worktree", "remove", "--force", src)
+        _remove_checkout(src)
 
 
 def _interrupt(signum, frame):

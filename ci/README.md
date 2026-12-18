@@ -41,6 +41,7 @@ ci/run_local.py --only ui -j 4     # one kind, four at a time
 ci/run_local.py --failed           # again what failed in the last run
 ci/run_local.py --build            # build the image first (after a Dockerfile / requirements / shim change)
 ci/run_local.py --list             # what would run and what each job holds
+ci/run_local.py -j 10 --ui-jobs 3  # a bigger machine: 10 at once, at most 3 browser tests among them (the default)
 ```
 
 - It tests the **working tree**: image tests mount `web/`, `docs/`, `model_runner/` and `pg_gateway/` (`CI_MOUNT_SOURCES=1`), the
@@ -57,6 +58,9 @@ ci/run_local.py --list             # what would run and what each job holds
   `--target` folder where Python has no venv module): this machine's own Playwright 1.60 made `notebook_editor_ui` fail about every
   other run. On a fresh Ubuntu machine Chromium also needs its system libraries once:
   `sudo ci/.local/ui-python/venv/bin/python -m playwright install-deps chromium`.
+  Without them it has few fonts, the page lays out differently and `dashboard_apps_ui`'s chart click misses.
+- At most `--ui-jobs` (3) browser tests run at once: their fixed waits time out on a busy machine (6 of 31 failed at `-j 10`).
+- With rootful Docker the test containers leave root-owned files in the gate's checkout; the runner removes it through a container.
 - Its own test: `python3 ci/test_run_local.py` (static job).
 
 The lists live in `ci/plan.json` (`tests` with optional extra pip packages, `ui`). Add a test there and it runs in its own job. A test script must exit
