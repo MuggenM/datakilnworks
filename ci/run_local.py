@@ -284,6 +284,7 @@ sys.exit(1 if bad else 0)'
 STEP="Every place that runs SQL is governed"; step "$STEP" /usr/bin/python3 scratch/test_governance_coverage.py
 STEP="The CI docker wrapper"; step "$STEP" ci/test_docker_retry.sh
 STEP="The local CI runner"; step "$STEP" python3 ci/test_run_local.py
+STEP="The remote gate command"; step "$STEP" python3 ci/test_gate_remote.py
 STEP="Shell scripts (shellcheck)"; step "$STEP" docker run --rm -v "$PWD:/mnt:ro" -w /mnt koalaman/shellcheck:stable -S error ci/*.sh ci/bin/docker ci/services/*.sh ci/services/seed/*.sh deploy/backup/*.sh
 STEP="Compose files"; step "$STEP" bash -c 'docker compose config -q && docker compose --profile proxy config -q && docker compose -f ci/services/docker-compose.yml $(docker compose -f ci/services/docker-compose.yml config --profiles | sed "s/^/--profile /") config -q'
 helm() { docker run --rm -v "$PWD:/apps" -w /apps alpine/helm:3 "$@"; }

@@ -210,8 +210,13 @@ try:
         page.click("[data-testid=menu-sessions]"); page.wait_for_selector("[data-testid=session-row]")
         rows = page.locator("[data-testid=session-row]").count()
         check("the dialog lists both browsers, this one marked", rows >= 2 and page.locator("[data-testid=session-current]:visible").count() == 1, rows)
-        page.once("dialog", lambda d: d.accept()); page.click("[data-testid=sessions-revoke-others]"); page.wait_for_timeout(1500)
-        check("'Sign out everywhere else' leaves only this browser", page.locator("[data-testid=session-row]").count() == 1)
+        page.once("dialog", lambda d: d.accept()); page.click("[data-testid=sessions-revoke-others]")
+        try:   # the list is reloaded after the revoke: wait for it, a fixed 1.5 s was too short on a busy machine
+            page.wait_for_function("() => document.querySelectorAll('[data-testid=session-row]').length === 1", timeout=20000)
+        except Exception:
+            pass
+        check("'Sign out everywhere else' leaves only this browser", page.locator("[data-testid=session-row]").count() == 1,
+              page.locator("[data-testid=session-row]").count())
         check("the other browser is signed out", ctx2.request.get(f"{BASE}/api/auth/me").json().get("authenticated") is False)
         check("this one is still signed in", ctx.request.get(f"{BASE}/api/auth/me").json().get("authenticated") is True)
         page.keyboard.press("Escape")

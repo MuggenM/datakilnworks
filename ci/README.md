@@ -32,6 +32,11 @@ ci/run_local.py --check HEAD       # exit 0 when that tree has passed
   have not passed (a flaky one, or after Ctrl+C), and `<tree>.passed` is written once every job has passed. A merge of development
   into main with nothing else has the same tree, so it counts as tested. A new commit is a new tree: everything runs again.
 - A merge to main (or a pull request to it) is safe when `ci/run_local.py --check <branch>` says it passed.
+- **On another machine** (more cores: ~20 minutes for all 157 jobs): `ci/gate_remote.py [branch]` gates what ORIGIN has (push
+  first; it refuses when your branch differs), on the SSH host in `--host`, `DKW_GATE_HOST` or `ci/.local/gate-host`. It clones the
+  repository there on the first run (`--dir`, default `~/datakilnworks-ci`), starts the gate detached and prints its output until
+  it ends (exit 0 = passed; Ctrl+C leaves it running). Also `--detach`, `--follow`, `--status`, `--check`. The records stay on
+  that machine. Default `-j 10` (at most 3 browser tests among them).
 - Not covered: the kind cluster test. When a change touches `deploy/helm/` or `ci/kind-*`, the gate says so: run CI on GitHub for it.
 
 ```bash
