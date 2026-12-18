@@ -108,6 +108,10 @@ try:
         check("no JavaScript errors (plain user)", not errs, errs)
         b.close()
 finally:
+    if FAIL or sys.exc_info()[0] is not None:   # the studio's side of a failure (a request the browser saw fail, for one)
+        print("--- the studio's log (last 60 lines) ---")
+        lg = sh("docker", "logs", "--tail", "60", "cpui")
+        print((lg.stdout + lg.stderr)[-8000:])
     if os.getenv("KEEP") != "1":
         sh("docker", "rm", "-f", "cpui")
 print()

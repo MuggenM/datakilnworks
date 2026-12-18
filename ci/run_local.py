@@ -8,6 +8,7 @@ browser tests, a few at a time. With --gate it is the check before main (below).
     ci/run_local.py --failed             again the jobs that failed or ran out of time in the last run
     ci/run_local.py --build              build the image first (needed after a Dockerfile / requirements / shim change)
     ci/run_local.py --list               show what would run, and what each job holds
+    ci/run_local.py --ui-retries 0       a failed browser test is not run again (default: once; a pass then is listed as flaky)
     ci/run_local.py -j 10 --ui-jobs 3    10 jobs at once, at most 3 of them browser tests (the default; their fixed waits time
                                          out on a busy machine: 6 of 31 failed at 10 at once)
 
@@ -75,6 +76,7 @@ class Result:
     seconds: float
     log: str
     fail_lines: list
+    attempts: int = 1
 
 
 # ----------------------------------------------------------------------------------------------------------------------- scheduler
@@ -111,9 +113,12 @@ def _stop(proc):
 
 
 def run_jobs(jobs, parallel, outdir, say=print, min_free_gb=0.0, mem_available=mem_available_gb, start_gap=0.0,
-             on_result: Optional[Callable] = None, stop_event: Optional[threading.Event] = None, limits: Optional[dict] = None):
+             on_result: Optional[Callable] = None, stop_event: Optional[threading.Event] = None, limits: Optional[dict] = None,
+             retry: Optional[dict] = None):
     """Runs the jobs, at most `parallel` at once and at most limits[kind] of one kind, never two that share a resource, a new one only while `min_free_gb` is free (or when
-    none runs) and `start_gap` s after the previous start. Returns the results in the order the jobs finished."""
+    none runs) and `start_gap` s after the previous start. A failed job of a kind in `retry` runs again, up to retry[kind] more
+    times (its earlier log kept as <key>.try<n>.log); its result says how many attempts it took. Returns the results in the order
+    the jobs finished."""
     os.makedirs(outdir, exist_ok=True)
     pending = list(jobs)
     running = {}            # Job -> (Popen, started, logfile)
@@ -121,12 +126,20 @@ def run_jobs(jobs, parallel, outdir, say=print, min_free_gb=0.0, mem_available=m
     results = []
     last_start = 0.0
     total = len(jobs)
+    tries = {}
 
     def finish(job, status):
         proc, started, logf = running.pop(job)
         logf.close()
         held.difference_update(job.resources)
-        r = Result(job, status, time.time() - started, logf.name, [] if status == "passed" else _fail_lines(logf.name))
+        n = tries.get(job, 0) + 1
+        tries[job] = n
+        if status == "failed" and n <= (retry or {}).get(job.kind, 0):
+            os.replace(logf.name, os.path.join(outdir, f"{job.key}.try{n}.log"))
+            say(None, job, f"retry {n}")
+            pending.insert(0, job)
+            return
+        r = Result(job, status, time.time() - started, logf.name, [] if status == "passed" else _fail_lines(logf.name), n)
         results.append(r)
         say(r, len(results), total)
         if on_result:
@@ -284,6 +297,7 @@ sys.exit(1 if bad else 0)'
 STEP="Every place that runs SQL is governed"; step "$STEP" /usr/bin/python3 scratch/test_governance_coverage.py
 STEP="The CI docker wrapper"; step "$STEP" ci/test_docker_retry.sh
 STEP="The local CI runner"; step "$STEP" python3 ci/test_run_local.py
+STEP="The remote gate command"; step "$STEP" python3 ci/test_gate_remote.py
 STEP="Shell scripts (shellcheck)"; step "$STEP" docker run --rm -v "$PWD:/mnt:ro" -w /mnt koalaman/shellcheck:stable -S error ci/*.sh ci/bin/docker ci/services/*.sh ci/services/seed/*.sh deploy/backup/*.sh
 STEP="Compose files"; step "$STEP" bash -c 'docker compose config -q && docker compose --profile proxy config -q && docker compose -f ci/services/docker-compose.yml $(docker compose -f ci/services/docker-compose.yml config --profiles | sed "s/^/--profile /") config -q'
 helm() { docker run --rm -v "$PWD:/apps" -w /apps alpine/helm:3 "$@"; }
@@ -448,6 +462,8 @@ def main(argv=None):
     ap.add_argument("--build", action="store_true", help=f"docker build -t {IMAGE} . first")
     ap.add_argument("--list", action="store_true")
     ap.add_argument("--min-free-gb", type=float, default=4.0)
+    ap.add_argument("--ui-retries", type=int, default=1,
+                    help="a failed browser test runs again this many times (default 1); one that passes then is listed as flaky")
     ap.add_argument("--ui-jobs", type=int, default=3,
                     help="at most this many browser tests at once (their fixed waits time out on a busy machine; default 3)")
     ap.add_argument("--gate", nargs="?", const="HEAD", metavar="REF",
@@ -536,7 +552,8 @@ def _execute(jobs, a, network, gate=None):
 
     def say(r, job_or_n, total):
         if r is None:
-            print(f"   start {job_or_n.kind} {job_or_n.name}", flush=True)
+            what = f"{total}: again" if isinstance(total, str) else "start"
+            print(f"   {what} {job_or_n.kind} {job_or_n.name}", flush=True)
             return
         mark = {"passed": "PASS", "failed": "FAIL", "timeout": "TIME", "cancelled": "STOP"}[r.status]
         print(f"[{job_or_n:>3}/{total}] {mark} {r.job.kind} {r.job.name} ({_fmt(r.seconds)})", flush=True)
@@ -547,13 +564,14 @@ def _execute(jobs, a, network, gate=None):
 
     def record(r):
         rows.append({"kind": r.job.kind, "name": r.job.name, "status": r.status, "seconds": round(r.seconds, 1),
-                     "log": os.path.relpath(r.log, REPO), "fail_lines": r.fail_lines})
+                     "log": os.path.relpath(r.log, REPO), "fail_lines": r.fail_lines, "attempts": r.attempts})
         with open(os.path.join(run, "results.json"), "w") as f:
             json.dump(rows, f, indent=1)
 
     cancelled = False
     try:
-        run_jobs(jobs, a.jobs, run, say=say, min_free_gb=a.min_free_gb, start_gap=5.0, on_result=record, limits={"ui": a.ui_jobs})
+        run_jobs(jobs, a.jobs, run, say=say, min_free_gb=a.min_free_gb, start_gap=5.0, on_result=record, limits={"ui": a.ui_jobs},
+                 retry={"ui": a.ui_retries})
     except KeyboardInterrupt:
         cancelled = True
     done = {(r["kind"], r["name"]) for r in rows}
@@ -566,6 +584,10 @@ def _execute(jobs, a, network, gate=None):
     lines = [f"{counts['passed']} passed, {counts['failed']} failed, {counts['timeout']} out of time, {counts['cancelled']} not run"
              f" in {_fmt(time.time() - started)}" + (" (stopped with Ctrl+C)" if cancelled else "")]
     lines += [f"  {r['status']:9} {r['kind']} {r['name']}  {r['log']}" for r in rows if r["status"] != "passed"]
+    flaky = [r for r in rows if r["status"] == "passed" and r.get("attempts", 1) > 1]
+    if flaky:
+        lines.append(f"passed on the second try ({len(flaky)}; the failed try's log is <name>.try1.log):")
+        lines += [f"  flaky     {r['kind']} {r['name']}  {r['log'].replace('.log', '.try1.log')}" for r in flaky]
     if any(r["status"] != "passed" for r in rows) and not gate:
         lines.append("again only these: ci/run_local.py --failed")
     if gate:

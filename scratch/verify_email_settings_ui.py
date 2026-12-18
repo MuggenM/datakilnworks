@@ -92,20 +92,35 @@ try:
         page.screenshot(path=f"{ART}/email_settings.png")
 
         print("refusals")
+        # every toast is recorded: one is shown for 2.6 s and the next one replaces it, so a busy machine could miss it on screen
+        page.evaluate("""() => { window.__toasts = []; Alpine.effect(() => { const m = Alpine.$data(document.body).toast.message;
+                                                                       if (m) window.__toasts.push(m); }); }""")
+        def toast(rx):
+            try:
+                page.wait_for_function("(rx) => (window.__toasts || []).some(m => new RegExp(rx).test(m))", arg=rx, timeout=30000)
+                return True
+            except Exception:
+                check(f"a toast matching {rx!r} appears", False, {"toasts": page.evaluate("() => window.__toasts"),
+                      "security": page.input_value("#emailSecurity"), "login": page.is_checked("#emailLogin"), "stored": stored()})
+                return False
         page.select_option("#emailSecurity", "none")
         page.locator("button[type=submit]:visible", has_text="Save").first.click()
-        page.wait_for_selector("text=/could not be saved.*unencrypted/", timeout=10000)
+        toast("could not be saved.*unencrypted")
         check("a login without encryption is refused with the reason", True)
         check("...the stored settings are unchanged", stored().get("security") == "ssl")
         page.select_option("#emailSecurity", "starttls")
         page.fill("textarea[x-model='emailConfig.ca_cert_pem']", "not a certificate")
         page.locator("button[type=submit]:visible", has_text="Save").first.click()
-        page.wait_for_selector("text=/could not be saved.*PEM/", timeout=10000)
+        toast("could not be saved.*PEM")
         check("a bad CA certificate is refused with the reason", stored().get("security") == "ssl")
         page.screenshot(path=f"{ART}/email_settings_refused.png")
         check("no JavaScript errors", not errors, errors)
         b.close()
 finally:
+    if FAIL or sys.exc_info()[0] is not None:   # the studio's side of a failure (a request the browser saw fail, for one)
+        print("--- the studio's log (last 60 lines) ---")
+        lg = sh("docker", "logs", "--tail", "60", "emui")
+        print((lg.stdout + lg.stderr)[-8000:])
     if os.getenv("KEEP") != "1":
         sh("docker", "rm", "-f", "emui")
 print()

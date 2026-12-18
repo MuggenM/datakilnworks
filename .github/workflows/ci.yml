@@ -39,6 +39,8 @@ jobs:
         run: ci/test_docker_retry.sh
       - name: The local CI runner (ci/run_local.py) schedules, limits and stops jobs as it should
         run: python ci/test_run_local.py
+      - name: The remote gate command (ci/gate_remote.py) picks its host, refuses unpushed or odd refs and sends a valid script
+        run: python ci/test_gate_remote.py
       - name: Shell scripts
         run: shellcheck -S error ci/*.sh ci/bin/docker ci/services/*.sh ci/services/seed/*.sh deploy/backup/*.sh
       - name: Docker Compose files are valid (default and proxy profile)

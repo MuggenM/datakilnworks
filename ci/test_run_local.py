@@ -98,6 +98,18 @@ ev2 = {(l.split()[0], l.split()[1]): float(l.split()[2]) for l in open(stamp2)}
 check("at most `limits` browser tests run at once", not (ev2[("start", "u2")] < ev2[("end", "u1")] and ev2[("start", "u1")] < ev2[("end", "u2")]), ev2)
 check("...while other jobs still run beside them", ev2[("start", "t1")] < max(ev2[("end", "u1")], ev2[("end", "u2")]), ev2)
 
+print("retry of browser tests")
+flag = os.path.join(tmp, "flaky-once")
+flaky = rl.Job(kind="ui", name="flaky", cmd=["bash", "-c", f"[ -f {flag} ] || {{ touch {flag}; echo '  [FAIL] x'; exit 1; }}"], timeout=60)
+broken = rl.Job(kind="ui", name="broken", cmd=["bash", "-c", "echo '  [FAIL] always'; exit 1"], timeout=60)
+plain = job("plain_fail", "exit 1")
+res = {r.job.name: r for r in rl.run_jobs([flaky, broken, plain], parallel=3, outdir=tmp, say=quiet, retry={"ui": 1})}
+check("a browser test that fails once and then passes is passed", res["flaky"].status == "passed", res["flaky"].status)
+check("...and marked as passed on the second try", res["flaky"].attempts == 2, res["flaky"].attempts)
+check("a browser test that fails twice is failed", res["broken"].status == "failed" and res["broken"].attempts == 2, (res["broken"].status, res["broken"].attempts))
+check("other kinds are not retried", res["plain_fail"].status == "failed" and res["plain_fail"].attempts == 1, res["plain_fail"].attempts)
+check("the first try's log is kept", os.path.exists(os.path.join(tmp, "ui_flaky.try1.log")))
+
 print("gate")
 gjobs = rl.build_jobs(plan, rl.GATE_KINDS)
 check("the gate runs every kind but kind, supply chain included", {j.kind for j in gjobs} == {"static", "tests", "host", "ui", "supply"},

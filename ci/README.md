@@ -32,6 +32,11 @@ ci/run_local.py --check HEAD       # exit 0 when that tree has passed
   have not passed (a flaky one, or after Ctrl+C), and `<tree>.passed` is written once every job has passed. A merge of development
   into main with nothing else has the same tree, so it counts as tested. A new commit is a new tree: everything runs again.
 - A merge to main (or a pull request to it) is safe when `ci/run_local.py --check <branch>` says it passed.
+- **On another machine** (more cores: ~20 minutes for all 157 jobs): `ci/gate_remote.py [branch]` gates what ORIGIN has (push
+  first; it refuses when your branch differs), on the SSH host in `--host`, `DKW_GATE_HOST` or `ci/.local/gate-host`. It clones the
+  repository there on the first run (`--dir`, default `~/datakilnworks-ci`), starts the gate detached and prints its output until
+  it ends (exit 0 = passed; Ctrl+C leaves it running). Also `--detach`, `--follow`, `--status`, `--check`. The records stay on
+  that machine. Default `-j 10` (at most 3 browser tests among them).
 - Not covered: the kind cluster test. When a change touches `deploy/helm/` or `ci/kind-*`, the gate says so: run CI on GitHub for it.
 
 ```bash
@@ -59,6 +64,9 @@ ci/run_local.py -j 10 --ui-jobs 3  # a bigger machine: 10 at once, at most 3 bro
   other run. On a fresh Ubuntu machine Chromium also needs its system libraries once:
   `sudo ci/.local/ui-python/venv/bin/python -m playwright install-deps chromium`.
   Without them it has few fonts, the page lays out differently and `dashboard_apps_ui`'s chart click misses.
+- A failed browser test runs once more (`--ui-retries`, default 1); one that passes then counts as passed but is listed under
+  "passed on the second try" with the failed try's log (`<name>.try1.log`). On a busy machine a few failed now and then with
+  `Failed to fetch` or an empty page, which a second run never showed; cause not found yet.
 - At most `--ui-jobs` (3) browser tests run at once: their fixed waits time out on a busy machine (6 of 31 failed at `-j 10`).
 - With rootful Docker the test containers leave root-owned files in the gate's checkout; the runner removes it through a container.
 - Its own test: `python3 ci/test_run_local.py` (static job).
