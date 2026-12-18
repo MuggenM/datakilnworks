@@ -11,6 +11,32 @@
 | **kind** | The Helm chart on a real Kubernetes cluster, see below | `ci/kind-smoke.sh` |
 | **Supply chain** (own workflow, `supply-chain.yml`; also weekly with a cache-less rebuild) | Known vulnerabilities in the built image: Python packages with pip-audit, OS and other packages with Trivy (HIGH/CRITICAL that have a fix). Fails on anything not listed, with a reason, in `ci/pip-audit-ignore.txt` / `ci/trivyignore`. Dependabot (`.github/dependabot.yml`) proposes the updates weekly | `ci/pip_audit.sh`, `ci/trivy_scan.sh` (env `IMAGE`, `DOCKER_NETWORK`, `DOCKER_SOCKET_PATH` for rootless Docker) |
 
+## Running the jobs on this machine (`ci/run_local.py`)
+
+`ci/run_local.py` runs the static checks, the tests in the image, the host tests and the browser tests of `ci/plan.json` here instead
+of on GitHub, a few at a time. GitHub stays the gate before main; this is for checking a change before pushing it.
+
+```bash
+ci/run_local.py                    # everything: static, tests, host, ui (hours, not GitHub's ~40 minutes)
+ci/run_local.py -k notebook -k csp # only the jobs whose name matches (regular expressions)
+ci/run_local.py --only ui -j 4     # one kind, four at a time
+ci/run_local.py --failed           # again what failed in the last run
+ci/run_local.py --build            # build the image first (after a Dockerfile / requirements / shim change)
+ci/run_local.py --list             # what would run and what each job holds
+```
+
+- It tests the **working tree**: image tests mount `web/`, `docs/`, `model_runner/` and `pg_gateway/` (`CI_MOUNT_SOURCES=1`), the
+  browser tests mount `web/` themselves. The image is `localspark-lakehouse-notebook` (the dev stack's tag); it warns when that image
+  is older than the Dockerfile, the requirements or the shim.
+- Two jobs that publish the same host port (six browser tests use 8117) or both use the services stack never run together; the
+  others run side by side (`-j`, default 3), a new one only while `--min-free-gb` (4) of memory is free or nothing else runs.
+- Time limits as on GitHub. A job past its limit, or every job on Ctrl+C, is stopped with its processes, its containers and
+  networks (the names its script spells out, new since the run began) and the services stack it held.
+- Logs: `ci/.local/<time>/` (git-ignored; `ci/.local/last`): one file per job, `results.json`, `summary.txt`, `versions.txt`.
+- Not run: the kind job (kind does not run on this dev machine), the supply-chain scans unless `--only supply`.
+- `DOCKER_NETWORK` defaults to `datakilnworks_default` when it exists (a plain `docker run` here has no internet); `UI_SLOW` as in CI.
+- Its own test: `python3 ci/test_run_local.py` (static job).
+
 The lists live in `ci/plan.json` (`tests` with optional extra pip packages, `ui`). Add a test there and it runs in its own job. A test script must exit
 non-zero on failure and must not need anything outside the container, except services of the stack below (named in the entry's
 `"services"`). Tests that need the Docker socket stay out of CI for now; each says how to run it in its docstring.
