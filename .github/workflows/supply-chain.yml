@@ -1,12 +1,9 @@
 # Known vulnerabilities in what the studio image ships: the Python packages (pip-audit) and the OS / other packages (Trivy).
-# Runs on every push and pull request and weekly, because new advisories appear without any change here. Fixes arrive as
+# Runs weekly, because new advisories appear without any change here (per change, `ci/run_local.py --gate` runs the same scans). Fixes arrive as
 # Dependabot pull requests (.github/dependabot.yml). Reproduce locally: ci/pip_audit.sh and ci/trivy_scan.sh, see ci/README.md.
 name: Supply chain
 
 on:
-  push:
-    branches: [development, main]
-  pull_request:
   schedule:
     - cron: "17 5 * * 1"
   workflow_dispatch:

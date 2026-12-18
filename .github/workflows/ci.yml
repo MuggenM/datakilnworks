@@ -2,10 +2,9 @@
 # on a real Kubernetes cluster (kind). The list of tests lives in ci/plan.json; every job can be reproduced locally, see ci/README.md.
 name: CI
 
+# Runs only when asked (Actions > CI > Run workflow, or `gh workflow run ci.yml --ref <branch>`): the default check before main
+# is the local gate, `ci/run_local.py --gate` (ci/README.md). The kind cluster test runs only here.
 on:
-  push:
-    branches: [development, main]
-  pull_request:
   workflow_dispatch:
 
 concurrency:

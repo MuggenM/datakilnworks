@@ -80,5 +80,29 @@ again = rl.select(jobs, failed_from=run)
 check("--failed picks the failed and timed-out jobs of the last run", sorted((j.kind, j.name) for j in again) == [("tests", "sql_ddl"), ("ui", "mobile_ui")],
       [(j.kind, j.name) for j in again])
 
+print("gate")
+gjobs = rl.build_jobs(plan, rl.GATE_KINDS)
+check("the gate runs every kind but kind, supply chain included", {j.kind for j in gjobs} == {"static", "tests", "host", "ui", "supply"},
+      {j.kind for j in gjobs})
+gdir = os.path.join(tmp, "gate"); sha = "a" * 40
+row = lambda j, st: {"kind": j.kind, "name": j.name, "status": st}
+half = len(gjobs) // 2
+check("an unknown commit has not passed", not rl.gate_passed(gdir, sha))
+ok = rl.gate_record(gdir, sha, [row(j, "passed") for j in gjobs[:half]] + [row(j, "failed") for j in gjobs[half:]], gjobs)
+check("a run with failures does not pass the gate", not ok and not rl.gate_passed(gdir, sha))
+pend = rl.gate_pending(gdir, sha, gjobs)
+check("...and only the jobs that did not pass are left", sorted(j.key for j in pend) == sorted(j.key for j in gjobs[half:]),
+      len(pend))
+ok = rl.gate_record(gdir, sha, [row(j, "passed") for j in pend], gjobs)
+check("once every job has passed for that commit, it passes the gate", ok and rl.gate_passed(gdir, sha))
+check("...and only that commit", not rl.gate_passed(gdir, "b" * 40))
+rl.gate_record(gdir, "c" * 40, [row(j, "passed") for j in gjobs[1:]], gjobs)
+check("a commit with one job never run has not passed", not rl.gate_passed(gdir, "c" * 40))
+
+print("GitHub")
+wf = open(os.path.join(rl.ROOT, ".github", "workflows", "ci.yml")).read()
+on = wf.split("\non:", 1)[1].split("\n\n", 1)[0]
+check("GitHub's CI runs only when asked (the local gate is the default)", "workflow_dispatch" in on and "push" not in on and "pull_request" not in on, on)
+
 print(f"\n{len(FAIL)} FAILED: {FAIL}" if FAIL else "\nALL PASSED")
 sys.exit(1 if FAIL else 0)
