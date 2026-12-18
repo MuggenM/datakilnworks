@@ -589,6 +589,9 @@
    "name": "notebook_editor_ui"
   },
   {
+   "name": "notebook_restart_ui"
+  },
+  {
    "name": "result_markdown_ui"
   },
   {

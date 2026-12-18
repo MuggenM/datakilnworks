@@ -24978,23 +24978,36 @@
             if (!res.ok) throw new Error(data.detail || 'Failed to add cell');
 
             if (this.workspaceFileDetail && data.cells) {
-              const prevRenderStates = {};
-              (this.workspaceFileDetail.cells || []).forEach(c => {
-                prevRenderStates[c.index] = c.is_rendered;
-              });
-              data.cells.forEach(c => {
-                if (c.type === 'markdown') {
-                  if (c.index === data.new_cell_index) {
-                    c.is_rendered = false;
-                  } else if (prevRenderStates[c.index] !== undefined) {
-                    c.is_rendered = prevRenderStates[c.index];
-                  } else {
-                    c.is_rendered = Boolean(c.source && c.source.trim().length > 0);
+              // The other cells keep what the page has: the server's copy lacks text typed since the last save (a cell is
+              // saved when it is left) and the outputs of a run that just finished. Taking it as it was made Shift+Enter in
+              // the last cell show the old text, save it over the typed line and drop the run's output. Fresh objects with the
+              // page's values (not the page's objects renumbered: the boxes are keyed by cell number).
+              const local = this.workspaceFileDetail.cells || [];
+              const cells = data.cells;
+              const added = data.new_cell_index;
+              if (added && cells.length === local.length + 1) {
+                cells.forEach(c => {
+                  if (c.index === added) { if (c.type === 'markdown') c.is_rendered = false; return; }
+                  const mine = local[c.index < added ? c.index - 1 : c.index - 2];
+                  if (!mine || mine.type !== c.type) return;
+                  for (const k of ['source', 'outputs', 'execution_count', 'last_duration_ms', 'is_rendered']) {
+                    if (mine[k] !== undefined) c[k] = mine[k];
                   }
-                }
-              });
-              this.workspaceFileDetail.cells = data.cells;
-              this.workspaceFileDetail.cell_count = data.cells.length;
+                });
+              } else {
+                // the notebook changed elsewhere as well: take the server's list as before
+                const prevRenderStates = {};
+                local.forEach(c => { prevRenderStates[c.index] = c.is_rendered; });
+                data.cells.forEach(c => {
+                  if (c.type === 'markdown') {
+                    if (c.index === data.new_cell_index) c.is_rendered = false;
+                    else if (prevRenderStates[c.index] !== undefined) c.is_rendered = prevRenderStates[c.index];
+                    else c.is_rendered = Boolean(c.source && c.source.trim().length > 0);
+                  }
+                });
+              }
+              this.workspaceFileDetail.cells = cells;
+              this.workspaceFileDetail.cell_count = cells.length;
               if (type === 'markdown' && data.new_cell_index) {
                 this.$nextTick(() => {
                   const targetCell = data.cells.find(c => c.index === data.new_cell_index);
