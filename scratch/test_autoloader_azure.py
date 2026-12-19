@@ -8,7 +8,7 @@ In CI it runs on the services stack: `CI_SERVICES=azure ci/run_test.sh autoloade
      localspark-lakehouse-notebook python /workspace/scratch/test_autoloader_azure.py
 `--skipApiVersionCheck` is required: a recent azure-storage-blob release sends an API version Azurite does not know yet, and
 every request is refused (`InvalidHeaderValue`) without the flag.
-Covers: mount resolution (explicit id, by-container match, first mount), discovery filters (hidden, .tmp/.part, _quarantine),
+Covers: mount resolution (explicit id, by-container match, no match refused), discovery filters (hidden, .tmp/.part, _quarantine),
 exactly-once via ETag, schema evolution (a new column), quarantine of a genuinely corrupt blob (verified server-side copy +
 delete, unlike GCS/S3 no bucket-scope quirk applies here), watch_enabled refused (inotify has nothing to watch on Azure),
 and the preview endpoint (web/autoloader_preview.py) reading a blob in place through DuckDB's azure extension.
@@ -148,7 +148,7 @@ try:
     r5 = autoloader.run_pipeline_cycle(p["id"])
     check("the quarantined blob is not retried on the next cycle", not any("d.parquet" in (d.get("file_path") or "") and d["status"] != "QUARANTINED" for d in r5.get("details", [])), r5)
 
-    # mount resolution: explicit id, by-container match, first mount
+    # mount resolution: explicit id, by-container match, no match refused
     other = make_container("otherbucket")
     put(other, "z.csv", "id\n1\n")
     mounts.save_mounts([mount("m_other", "otherbucket"), mount("m_landing", "landing")])
@@ -156,6 +156,11 @@ try:
     check("mount is chosen by container match when not given explicitly", conn["mount"] == "m_other")
     conn2 = az.resolve_connection({"source_volume_path": "azure://otherbucket/", "source_mount_id": "m_landing"})
     check("an explicit mount id wins even if it doesn't match the container (credentials/account may still work)", conn2["mount"] == "m_landing")
+    try:                                   # another mount's credentials are never sent to a container nobody chose them for
+        got = az.resolve_connection({"source_volume_path": "azure://unmounted/", "source_mount_id": ""})["mount"]
+    except az.AzureSourceError as e:
+        got = str(e)
+    check("a container no mount names, with no mount chosen, is refused (no first-mount fallback)", "unmounted" in got and got not in ("m_other", "m_landing"), got)
     try:
         az.resolve_connection({"source_volume_path": "azure://otherbucket/", "source_mount_id": "ghost"})
         ok = False

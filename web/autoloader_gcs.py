@@ -86,9 +86,13 @@ def resolve_connection(pipeline: Dict[str, Any]) -> Dict[str, Any]:
         if not mount:
             raise GcsSourceError(f"The storage mount '{wanted}' does not exist or is not a GCS mount.")
     else:
-        mount = next((m for m in gcs_mounts if (m.get("config") or {}).get("bucket") == bucket), None) or (gcs_mounts[0] if gcs_mounts else None)
+        # Only a mount for this very bucket: another mount's credentials are never sent to a bucket nobody chose them for.
+        mount = next((m for m in gcs_mounts if (m.get("config") or {}).get("bucket") == bucket), None)
         if not mount:
-            raise GcsSourceError("No GCS storage mount is configured. Add one under Storage Mounts first.")
+            if not gcs_mounts:
+                raise GcsSourceError("No GCS storage mount is configured. Add one under Storage Mounts first.")
+            raise GcsSourceError(f"No GCS storage mount is for the bucket '{bucket}'. Choose the mount whose credentials "
+                                 "should read it, or add a mount for that bucket under Storage Mounts.")
     cfg = dict(mount.get("config") or {})
     endpoint = (cfg.get("endpoint") or DEFAULT_ENDPOINT).strip() or DEFAULT_ENDPOINT
     use_ssl = bool(cfg.get("use_ssl", endpoint == DEFAULT_ENDPOINT))

@@ -102,9 +102,13 @@ def resolve_connection(pipeline: Dict[str, Any]) -> Dict[str, Any]:
         if not mount:
             raise AzureSourceError(f"The storage mount '{wanted}' does not exist or is not an Azure mount.")
     else:
-        mount = next((m for m in az_mounts if (m.get("config") or {}).get("container") == container), None) or (az_mounts[0] if az_mounts else None)
+        # Only a mount for this very container: another mount's credentials are never sent to a container nobody chose them for.
+        mount = next((m for m in az_mounts if (m.get("config") or {}).get("container") == container), None)
         if not mount:
-            raise AzureSourceError("No Azure storage mount is configured. Add one under Storage Mounts first.")
+            if not az_mounts:
+                raise AzureSourceError("No Azure storage mount is configured. Add one under Storage Mounts first.")
+            raise AzureSourceError(f"No Azure storage mount is for the container '{container}'. Choose the mount whose "
+                                   "credentials should read it, or add a mount for that container under Storage Mounts.")
     cfg = dict(mount.get("config") or {})
     return {"connection_string": _connection_string(cfg), "mount": mount.get("id")}
 

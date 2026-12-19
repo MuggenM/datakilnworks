@@ -85,9 +85,13 @@ def resolve_connection(pipeline: Dict[str, Any]) -> Dict[str, Any]:
         if not mount:
             raise S3SourceError(f"The storage mount '{wanted}' does not exist or is not an S3 mount.")
     else:
-        mount = next((m for m in s3_mounts if (m.get("config") or {}).get("bucket") == bucket), None) or (s3_mounts[0] if s3_mounts else None)
+        # Only a mount for this very bucket: another mount's credentials are never sent to a bucket nobody chose them for.
+        mount = next((m for m in s3_mounts if (m.get("config") or {}).get("bucket") == bucket), None)
         if not mount:
-            raise S3SourceError("No S3 storage mount is configured. Add one under Storage Mounts first.")
+            if not s3_mounts:
+                raise S3SourceError("No S3 storage mount is configured. Add one under Storage Mounts first.")
+            raise S3SourceError(f"No S3 storage mount is for the bucket '{bucket}'. Choose the mount whose credentials "
+                                "should read it, or add a mount for that bucket under Storage Mounts.")
     cfg = dict(mount.get("config") or {})
     endpoint = (cfg.get("endpoint") or "").strip()
     use_ssl = bool(cfg.get("use_ssl", False))
