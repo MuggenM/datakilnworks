@@ -307,7 +307,7 @@ docker compose up -d
 ### 19. ✨ Inline Copilot (<kbd>Ctrl+I</kbd>)
 * **Keyboard-First In-Editor Assistant**: Invoked via <kbd>Ctrl+I</kbd> / <kbd>Cmd+I</kbd> or the **✨ Copilot** button in the SQL Editor toolbar.
 * **Schema-Injected NL-to-SQL Synthesis**: Translates natural language requests into production-grade DuckDB SQL using active Lakehouse table definitions, column types, and editor context.
-* **Multi-Model Provider Negotiation**: Compatible with local LLMs (Ollama `qwen2.5-coder`, `llama3.2`, LM Studio), remote cloud APIs (OpenAI, Gemini, Claude), and the `ai_query` server for admins and power users. Without an LLM it says so and writes nothing: it never invents a query.
+* **Multi-Model Provider Negotiation**: Compatible with local LLMs (Ollama `qwen2.5-coder`, `llama3.2`, LM Studio), remote cloud APIs (OpenAI, Gemini, Claude), and the `ai_query` server for admins and power users. Without an LLM it says so and writes nothing: it never invents a query. With Ollama or LM Studio it waits up to `LLM_TIMEOUT_SECONDS` (300) and lets the model write `LLM_MAX_TOKENS` (4096) tokens, its thinking included: a model that thinks first, on a slow machine, needs both.
 * **Interactive Action Workflow**:
   - Monospace SQL preview block with syntax styling and plain English logic explanations.
   - One-click insertion options: **Insert at Caret** (<kbd>Enter</kbd>), **Replace Query** (<kbd>Shift+Enter</kbd>), and **Run Immediately** (<kbd>Ctrl+Enter</kbd>).

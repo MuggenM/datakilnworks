@@ -424,6 +424,30 @@ def extract_json_from_text(text: str) -> Dict[str, Any]:
 
     raise ValueError(f"Could not parse valid JSON or SQL from response: {text[:200]}")
 
+def _env_int(name: str, default: int, low: int, high: int) -> int:
+    try:
+        return max(low, min(high, int(os.environ.get(name, "") or default)))
+    except ValueError:
+        return default
+
+
+def llm_timeout() -> int:
+    """Seconds to wait for a local model's answer (LLM_TIMEOUT_SECONDS, default 300): a model that thinks before it answers,
+    on a slow machine, needs minutes (hand test N36: 60 s ran out while it was still thinking)."""
+    return _env_int("LLM_TIMEOUT_SECONDS", 300, 1, 3600)
+
+
+def llm_max_tokens() -> int:
+    """Tokens a local model may write, its thinking included (LLM_MAX_TOKENS, default 4096; 512 was used up by thinking alone)."""
+    return _env_int("LLM_MAX_TOKENS", 4096, 256, 65536)
+
+
+def _ran_out(content: str, stop_reason: Any) -> None:
+    if not (content or "").strip() and stop_reason == "length":
+        raise RuntimeError(f"The model used all of its {llm_max_tokens()} tokens (most likely thinking) before it wrote an answer. "
+                           "Raise LLM_MAX_TOKENS, or use a model without a thinking step.")
+
+
 def call_ollama(host: str, model: str, messages: List[Dict[str, str]]) -> Dict[str, Any]:
     url = f"{host.rstrip('/')}/api/chat"
     payload = {
@@ -432,14 +456,15 @@ def call_ollama(host: str, model: str, messages: List[Dict[str, str]]) -> Dict[s
         "stream": False,
         "options": {
             "temperature": 0.1,
-            "num_predict": 512
+            "num_predict": llm_max_tokens()
         }
     }
-    res = requests.post(url, json=payload, timeout=60)
+    res = requests.post(url, json=payload, timeout=llm_timeout())
     if res.status_code != 200:
         raise RuntimeError(f"Ollama error {res.status_code}: {res.text}")
     data = res.json()
     content = data.get("message", {}).get("content", "")
+    _ran_out(content, data.get("done_reason"))
     return extract_json_from_text(content)
 
 def call_lmstudio(host: str, model: str, messages: List[Dict[str, str]]) -> Dict[str, Any]:
@@ -448,16 +473,17 @@ def call_lmstudio(host: str, model: str, messages: List[Dict[str, str]]) -> Dict
         "model": model,
         "messages": messages,
         "temperature": 0.1,
-        "max_tokens": 512
+        "max_tokens": llm_max_tokens()
     }
-    res = requests.post(url, json=payload, timeout=60)
+    res = requests.post(url, json=payload, timeout=llm_timeout())
     if res.status_code != 200:
         raise RuntimeError(f"LM Studio error {res.status_code}: {res.text}")
     data = res.json()
     choices = data.get("choices", [])
     if not choices:
         raise RuntimeError(f"LM Studio returned empty choices: {res.text}")
-    content = choices[0].get("message", {}).get("content", "")
+    content = choices[0].get("message", {}).get("content", "") or ""
+    _ran_out(content, choices[0].get("finish_reason"))
     return extract_json_from_text(content)
 
 def call_openai(model: str, messages: List[Dict[str, str]]) -> Dict[str, Any]:
