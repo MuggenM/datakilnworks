@@ -207,7 +207,7 @@ def get_masked_llm_config() -> Dict[str, Any]:
         "local_openai_api_key_masked": mask_key(raw.get("local_openai_api_key")),
         "local_openai_api_key_set": bool(raw.get("local_openai_api_key")),
         "ai_query_models": list(raw.get("ai_query_models") or []),
-        "default_provider": raw.get("default_provider") or "auto",
+        "default_provider": (raw.get("default_provider") if raw.get("default_provider") not in (None, "", "heuristic") else "auto"),   # the rule-based engine is gone
         "default_model": raw.get("default_model") or "",
         "auto_load_models": raw.get("auto_load_models", True),
         "updated_at": raw.get("updated_at"),
