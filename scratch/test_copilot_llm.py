@@ -147,6 +147,60 @@ with mock.patch.object(genie, "get_available_providers", lambda: FAKE), \
 m = r.get("assistant_message") or {}
 check("a model that answers still gets its SQL run", m.get("sql") == "SELECT count(*) AS n FROM warehouse.dbo.orders" and (m.get("query_result") or {}).get("success"), r)
 
+print("slow thinking models (hand test N36: a reasoning model at 6 tokens/s hit the 60 s timeout and the 512-token limit)")
+import time as _time  # noqa: E402
+class Slow:
+    """Answers each POST after `delay` s with `reply` (an LM Studio / Ollama body), records every body."""
+    def __init__(self):
+        self.posts, self.delay, self.reply = [], 0, {}
+        me = self
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a): pass
+            def do_POST(self):
+                me.posts.append(json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}"))
+                _time.sleep(me.delay)
+                body = json.dumps(me.reply).encode()
+                try:
+                    self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+                except OSError:
+                    pass
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+slow = Slow()
+MSGS = [{"role": "user", "content": "count the orders"}]
+ANSWER = {"choices": [{"message": {"role": "assistant", "content": '{"sql": "SELECT 1", "explanation": "one"}'}, "finish_reason": "stop"}]}
+slow.reply = ANSWER
+genie.call_lmstudio(slow.url, "m", MSGS)
+check("LM Studio may write 4096 tokens by default (thinking + answer)", slow.posts[-1].get("max_tokens") == 4096, slow.posts[-1])
+check("the default wait for a model is 300 s", genie.llm_timeout() == 300, genie.llm_timeout())
+os.environ.update(LLM_MAX_TOKENS="1000", LLM_TIMEOUT_SECONDS="1")
+genie.call_lmstudio(slow.url, "m", MSGS)
+check("LLM_MAX_TOKENS sets the limit", slow.posts[-1].get("max_tokens") == 1000, slow.posts[-1])
+slow.delay = 2
+try:
+    genie.call_lmstudio(slow.url, "m", MSGS); err = ""
+except Exception as e:
+    err = str(e)
+check("LLM_TIMEOUT_SECONDS sets the wait", "timed out" in err.lower(), err)
+slow.delay = 0
+os.environ.pop("LLM_TIMEOUT_SECONDS"); os.environ.pop("LLM_MAX_TOKENS")
+slow.reply = {"choices": [{"message": {"role": "assistant", "content": "", "reasoning_content": "The user wants to count..."}, "finish_reason": "length"}]}
+try:
+    genie.call_lmstudio(slow.url, "m", MSGS); err = ""
+except Exception as e:
+    err = str(e)
+check("a model that ran out of tokens while thinking says so", "token" in err and "thinking" in err and "LLM_MAX_TOKENS" in err, err)
+slow.reply = {"message": {"role": "assistant", "content": ""}, "done_reason": "length"}
+try:
+    genie.call_ollama(slow.url, "m", MSGS); err = ""
+except Exception as e:
+    err = str(e)
+check("...for Ollama too", "token" in err and "LLM_MAX_TOKENS" in err, err)
+slow.reply = {"message": {"role": "assistant", "content": '{"sql": "SELECT 1"}'}, "done_reason": "stop"}
+genie.call_ollama(slow.url, "m", MSGS)
+check("Ollama may write 4096 tokens by default", (slow.posts[-1].get("options") or {}).get("num_predict") == 4096, slow.posts[-1])
+
 print()
 print("FAILED: " + ", ".join(FAIL) if FAIL else "ALL PASSED")
 os._exit(1 if FAIL else 0)

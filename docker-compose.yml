@@ -64,6 +64,9 @@ services:
       - PG_WIRE_MAX_ROWS=${PG_WIRE_MAX_ROWS:-1000000}
       - PG_WIRE_SESSIONS_PER_USER=${PG_WIRE_SESSIONS_PER_USER:-5}
       - PG_WIRE_TOKEN_MAX_DAYS=${PG_WIRE_TOKEN_MAX_DAYS:-365}
+      # Ask Data / SQL copilot with Ollama or LM Studio: seconds to wait, tokens the model may write (its thinking included).
+      - LLM_TIMEOUT_SECONDS=${LLM_TIMEOUT_SECONDS:-300}
+      - LLM_MAX_TOKENS=${LLM_MAX_TOKENS:-4096}
       # What the Access tokens dialog tells users to connect to (default: the gateway's certificate name, the published port).
       - PG_WIRE_PUBLIC_HOST=${PG_WIRE_PUBLIC_HOST:-}
       - PG_WIRE_PUBLIC_PORT=${PG_WIRE_PORT:-5433}
