@@ -289,13 +289,13 @@
       <!-- Page Header -->
       <h1 class="page-title">DataKilnWorks Lakehouse Platform</h1>
       <p class="page-subtitle">
-        The complete reference guide, architecture manual, and developer handbook for DataKilnWorks Studio: an open-source, air-gapped, zero-JVM Data Lakehouse and GenAI Operating System.
+        The complete reference guide, architecture manual, and developer handbook for DataKilnWorks Studio: an open-source, self-hosted, zero-JVM Data Lakehouse and GenAI Operating System.
       </p>
 
       <div class="page-meta">
         <div class="page-meta-item">
           <i class="ph ph-calendar"></i>
-          <span>Updated: September 2026</span>
+          <span>Updated: December 2026</span>
         </div>
         <div class="page-meta-item">
           <i class="ph ph-clock"></i>
@@ -327,7 +327,7 @@
           <div class="feature-card">
             <div class="feature-card-icon"><i class="ph ph-arrows-out-cardinal"></i></div>
             <div class="feature-card-title">Ray Distributed Actor Pools</div>
-            <div class="feature-card-desc">Sub-20 millisecond horizontal worker elasticity (0-16 workers), parallel Map-Reduce, and zero-copy Arrow memory via the Plasma Object Store.</div>
+            <div class="feature-card-desc">Sub-20 millisecond horizontal worker elasticity (0-16 workers), parallel Map-Reduce over a table's Parquet files.</div>
           </div>
           <div class="feature-card">
             <div class="feature-card-icon"><i class="ph ph-database"></i></div>
@@ -356,7 +356,7 @@
           </div>
           <pre><code>┌─────────────────────────────────────────────────────────────────────────────────────────┐
 │                           DATAKILNWORKS CLIENT INTERFACE (Port 8891)                    │
-│  FastAPI Web Application • Alpine.js Reactive State • Monaco Editor • ECharts • Phosphor│
+│  FastAPI Web Application • Alpine.js • Monaco Editor • ECharts • Chart.js • Phosphor    │
 │  ┌───────────────────┬───────────────────┬────────────────────┬──────────────────────┐  │
 │  │ Workspace (Users) │ Catalog & Volumes │ SQL Editor & BI    │ Ask Data (AI)        │  │
 │  │ Data Ingestion    │ Transformations   │ MLflow Tracing     │ Model Serving        │  │
@@ -365,11 +365,11 @@
                                              │ REST API (JSON) + Arrow IPC Stream
 ┌────────────────────────────────────────────▼────────────────────────────────────────────┐
 │                  COMPUTE LAYER: SQL WAREHOUSES & RAY DISTRIBUTED ENGINE                 │
-│  - Dynamic SQL Warehouses: Serverless Starter, Analytics Pro, ETL Heavy Batch           │
+│  - Dynamic SQL Warehouses: Serverless Starter, Analytics Pro, ETL & Maintenance         │
 │  - Ray Actor Cluster: DuckDB workers for parallel scans, 0 to 16 per warehouse      │
 │  - Parallel Scatter-Gather & Map-Reduce over Delta Lake Parquet partitions              │
-│  - Plasma Object Store: Zero-copy in-memory Arrow table passing across workers          │
-│  - In-Memory LRU Result Cache: Instant repeat query execution with TTL management       │
+│  - Ray object store: results passed back from the workers                               │
+│  - Dashboard result cache: 5 minutes, kept apart per set of masks and row filters       │
 └────────────────────────────────────────────┬────────────────────────────────────────────┘
                                              │ Sub-Millisecond In-Memory ATTACH
 ┌────────────────────────────────────────────▼────────────────────────────────────────────┐
@@ -387,7 +387,7 @@
           <li><strong>Zero JVM Overhead:</strong> By substituting the traditional JVM-heavy Apache Spark cluster with <em>DuckDB</em> and <em>SQLFrame</em>, memory consumption drops by 85%, eliminating garbage collection pauses, Java heap sizing, and slow cluster spin-up delays.</li>
           <li><strong>True Open Formats:</strong> All lakehouse tables are stored in <em>Delta Lake (Parquet + JSON transaction log)</em>. There are no proprietary lock-in formats (such as Snowflake micro-partitions), ensuring full external interoperability.</li>
           <li><strong>Workers on demand:</strong> <em>Ray</em> workers can be added or removed for each warehouse without restarting its container.</li>
-          <li><strong>Complete Air-Gapped Operation:</strong> The platform operates 100% offline with zero external cloud dependencies, making it suitable for defense, healthcare, proprietary IP, and strict data sovereignty environments.</li>
+          <li><strong>Self-hosted:</strong> data, accounts and queries stay on your own servers, and no cloud service is needed. Not fully offline, though: DuckDB downloads its extensions (such as <code>delta</code>) on first use, and the SQL and notebook editors load Monaco from cdnjs (without it they fall back to plain text boxes). On a network without internet access, provide both yourself.</li>
           <li><strong>Phones:</strong> on a screen narrower than 768 px (a phone held upright) the left menu becomes a drawer behind the <strong>menu button</strong> at the top left; it closes when you pick a view, tap beside it or press Escape. Dashboards and apps, Jobs, Alerts, Query History, Releases and the dialogs of the user menu, Settings and IAM fit the screen; wide tables scroll sideways in their own box. The editors (SQL editor, notebooks, an open job's graph, Transformations, Data Lineage) still work but say <em>Best used on a larger screen</em>. The layout follows the screen width, not the kind of device.</li>
         </ul>
 
@@ -536,7 +536,7 @@ ORDER BY total_compensation DESC;</code></pre>
             <button class="copy-btn"><i class="ph ph-copy"></i> Copy</button>
           </div>
           <pre><code class="language-sql">-- Query historical version by commit version number
-SELECT * FROM delta_table_version('warehouse.dbo.silver_employees', 2);
+SELECT * FROM delta_scan('/workspace/warehouse/dbo/silver_employees', version => 2);
 
 -- Compare changes between current snapshot and version 1
 SELECT 
@@ -545,7 +545,7 @@ SELECT
     prev.salary AS historical_salary,
     (curr.salary - prev.salary) AS salary_change
 FROM warehouse.dbo.silver_employees curr
-JOIN delta_table_version('warehouse.dbo.silver_employees', 1) prev
+JOIN delta_scan('/workspace/warehouse/dbo/silver_employees', version => 1) prev
     ON curr.employee_id = prev.employee_id
 WHERE curr.salary <> prev.salary;</code></pre>
         </div>
@@ -763,7 +763,7 @@ SELECT name, region FROM warehouse.hr.employees;
 
         <h3 id="lakeview-dashboards">BI Dashboards</h3>
         <p>
-          The <strong>Dashboards</strong> system delivers enterprise BI directly on top of Delta Lake tables. Powered by the high-performance Apache ECharts engine, Dashboards support 13+ native widget types:
+          The <strong>Dashboards</strong> system delivers enterprise BI directly on top of Delta Lake tables. Charts are drawn with Apache ECharts. A widget is one of 24 types (23 in the Add widget dialog, plus text blocks in apps):
         </p>
 
         <div class="table-wrapper">
@@ -778,17 +778,17 @@ SELECT name, region FROM warehouse.hr.employees;
             <tbody>
               <tr>
                 <td><strong>Standard Visuals</strong></td>
-                <td>Bar, Line, Area, Scatter, Pie, Donut</td>
+                <td>Bar, Line, Area, Scatter, Bubble, Mixed (bar + line), Waterfall, Pie / Donut</td>
                 <td>Multi-series stacking, interactive tooltips, custom color palettes, legends.</td>
               </tr>
               <tr>
                 <td><strong>Advanced Visuals</strong></td>
-                <td>Heatmap, Treemap, Radar, Funnel, Network/Graph</td>
+                <td>Heatmap, Treemap, Sunburst, Box plot, Radar, Funnel, Gauge, Gantt, Graph (network), Tree, World map</td>
                 <td>Hierarchical drilldowns, topological dependencies, density gradients.</td>
               </tr>
               <tr>
                 <td><strong>Tabular & Metrics</strong></td>
-                <td>Pivot Table, Big Number KPI Card, Data Grid</td>
+                <td>Pivot table, Big number (KPI), Big number with trendline, Data table, Text (apps)</td>
                 <td>Sparkline trendlines, conditional alert borders, currency/percentage formatting.</td>
               </tr>
             </tbody>
@@ -903,8 +903,8 @@ SELECT name, region FROM warehouse.hr.employees;
           </div>
           <div class="feature-card">
             <div class="feature-card-icon"><i class="ph ph-lock-key"></i></div>
-            <div class="feature-card-title">Local LLM (Zero Egress)</div>
-            <div class="feature-card-desc">Integrates natively with local Ollama or LM Studio models (e.g. <code>qwen2.5-coder</code>, <code>llama3.2</code>) with zero cloud data egress.</div>
+            <div class="feature-card-title">Models</div>
+            <div class="feature-card-desc">Local Ollama or LM Studio models (e.g. <code>qwen2.5-coder</code>, <code>llama3.2</code>), which send nothing outside your network, or OpenAI, Gemini or Anthropic once an administrator enters their key in Settings (the question, table names, columns and masked sample rows then go to that provider). Without any model a simple built-in rule parser answers: its SQL is a rough guess, so check it.</div>
           </div>
         </div>
 
@@ -1397,7 +1397,7 @@ LIMIT 50;</code></pre>
         <ul>
           <li><strong>Dynamic Actor Pools:</strong> DuckDB worker actors are spun up dynamically per warehouse.</li>
           <li><strong>Scaling:</strong> 0 to 16 workers per warehouse, without recreating the container.</li>
-          <li><strong>Plasma Object Store:</strong> Workers exchange Apache Arrow RecordBatches via shared memory with zero serialization overhead.</li>
+          <li><strong>Object store:</strong> workers hand their results back through Ray's own object store.</li>
           <li><strong>Processors:</strong> CI tests x86_64 only. ARM64 has not been tested.</li>
         </ul>
 
@@ -1498,7 +1498,7 @@ LIMIT 50;</code></pre>
 
         <h3 id="docker-local-install">Local Installation via Docker Compose</h3>
         <p>
-          Use the <code>docker-compose.yml</code> in the repository. First set <code>INIT_ADMIN_USERNAME</code> and <code>INIT_ADMIN_PASSWORD_HASH</code> in <code>.env</code> (see <code>.env.example</code>). It starts an initialisation step, the studio (port 8891), the supplier portal (port 8892), the notebook sandbox, the container controller and three compute nodes without published ports. Ray runs inside the studio. Put your own changes in an override file, for example:
+          Use the <code>docker-compose.yml</code> in the repository. First set <code>INIT_ADMIN_USERNAME</code> and <code>INIT_ADMIN_PASSWORD_HASH</code> in <code>.env</code> (see <code>.env.example</code>). It starts an initialisation step, the studio (port 8891), the supplier portal (port 8892), the notebook sandbox, the model runner (no network), the container controller and three compute nodes without published ports. Ray runs inside the studio. The Postgres gateway (<code>pg-gateway</code>) starts only with the profile <code>pg</code> (see <a href="#postgres-access">Postgres access</a>). Put your own changes in an override file, for example:
         </p>
 
         <div class="code-container">

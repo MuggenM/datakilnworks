@@ -27,11 +27,11 @@ Includes **Data Kiln Works**—a powerful data lakehouse web workbench with **Da
                          │ REST APIs (FastAPI)
 ┌────────────────────────▼─────────────────────────────────────────────────────────┐
 │  Compute Layer: Dynamic SQL Warehouses & Ray Distributed Compute Fabric           │
-│  - Named Compute Endpoints: Serverless Starter, Analytics Pro, ETL Batch, Custom │
+│  - Named Compute Endpoints: Serverless Starter, Analytics Pro, ETL & Maintenance │
 │  - Ray Distributed Compute Fabric: Dynamic DuckDBWorkerActor pools per Warehouse  │
 │  - Elastic Sub-Second Scaling ([-] N w [+]): Zero container rebuilds or restarts   │
 │  - Distributed Map-Reduce / Scatter-Gather: Parallel Delta Lake Parquet scanning  │
-│  - Zero-Copy Apache Arrow table merging via Plasma Object Store                   │
+│  - Arrow results of parallel scans merged in the studio (pyarrow)                 │
 │  - Kubernetes: Helm chart, tested on one-node kind (x86_64)                       │
 │  - Sizing T-Shirt Profiles: 2X-Small (1T/1GB) to 2X-Large (16T/32GB)             │
 │  - Vectorized C++ execution, zero JVM overhead, dynamic SET threads & max_memory │
@@ -66,6 +66,7 @@ docker compose up -d
 | :--- | :--- | :--- |
 | **Data Kiln Works** (the studio) | [http://localhost:8891](http://localhost:8891) | **Sign-in required.** A new warehouse has no accounts: set `INIT_ADMIN_USERNAME` and `INIT_ADMIN_PASSWORD_HASH` in `.env` before the first start (see `.env.example`); that admin chooses a new password at the first sign-in. |
 | **Supplier portal** | [http://localhost:8892](http://localhost:8892) | For invited suppliers only, with a passkey; studio accounts are refused (section 27c). `PORTAL=off` switches it off. |
+| **Postgres gateway** (optional) | `localhost:5433` (TLS) | psql, Python and DBeaver with a personal access token; off unless `PG_WIRE=on` and the profile `pg` (section 27d). |
 
 ---
 
@@ -80,7 +81,7 @@ docker compose up -d
 * **One-Click Transitions**: Jump immediately from ingestion into either the **Catalog Explorer** or the **Monaco SQL Editor**.
 
 ### 2. 📊 BI Dashboards
-* **Interactive Data Visualizations**: Built-in Chart.js charting engine rendering Bar charts, Line charts, Pie / Donut charts, and live tabular grids.
+* **Interactive Data Visualizations**: Apache ECharts draws 23 widget types (bar, line, area, scatter, bubble, mixed, waterfall, pie / donut, heatmap, treemap, sunburst, box plot, radar, funnel, gauge, Gantt, graph, tree, world map, KPI, KPI with trendline, data table, pivot table), plus text blocks in apps.
 * **KPI Number Cards**: Single-metric KPI tiles with currency / unit formatting, sub-millisecond query latency badges, and query hints.
 * **Live In-Process Query Execution**: Dashboards execute SQL queries directly against underlying Delta Lake tables via DuckDB's vectorized C++ engine, returning sub-10ms results without cluster startup delays.
 * **Dashboard Management**: Switch between multiple dashboards, create new dashboards, and delete dashboards.
@@ -97,7 +98,7 @@ docker compose up -d
 * **Universal Execution Tracking**: Automatically logs every SQL statement executed across the Monaco SQL Workbench, Dashboards, Data Ingestion, and notebooks (`%%sql`, `spark.sql()`, `conn.sql()`).
 * **Persistent SQLite WAL Backend**: High-performance SQLite engine (`warehouse/.metadata/history.db`) operating with Write-Ahead Logging (`WAL`) to prevent lock contention between concurrent readers and writers.
 * **Granular Audit Metrics**:
-  - `query_id`, `query_text`, `executed_at`, `duration_ms`, `rows_produced`, `status` (`SUCCESS` / `FAILED`), `error_message`, `client` (`SQL_EDITOR`, `NOTEBOOK`, `DASHBOARD`, `INGESTION`), and `user`.
+  - `query_id`, `query_text`, `executed_at`, `duration_ms`, `rows_produced`, `status` (`SUCCESS` / `FAILED`), `error_message`, `client` (`SQL_EDITOR`, `NOTEBOOK`, `NOTEBOOK_SANDBOX`, `DASHBOARD`, `INGESTION`, `POSTGRES_WIRE`, ...), and `user`.
 * **Search & Multi-Dimensional Filtering**:
   - Filter by execution status (`SUCCESS` vs `FAILED`).
   - Filter by execution source (`SQL Editor`, `Notebook`, `Dashboard`, `Ingestion`).
@@ -117,6 +118,8 @@ docker compose up -d
   - **Delta Compaction & Vacuum (`optimize`)**: Native `dt.optimize.compact()` bin-packing and `dt.vacuum()` storage cleanup on Delta tables.
   - **Headless Notebook Execution (`notebook`)**: Headless `.ipynb` notebook runs via `papermill` with parameter injection and output recording.
   - **File Ingestion (`ingest`)**: Automated CSV/Parquet/JSON file ingestion to target Delta tables.
+  - **dbt (`dbt`)**: a dbt command on the project (admins and power users).
+  - **Supplier portal copies (`materialize`)**: only in the jobs the portal manages itself; never added by hand.
 * **Topological DAG Scheduling**: Automatic dependency resolution and cycle detection executing tasks in deterministic order.
 * **Dual Execution Triggers**:
   - **Manual Run ("Run Now")**: Immediate on-demand pipeline execution directly from the studio UI.
@@ -137,7 +140,7 @@ docker compose up -d
   - **Local LM Studio**: Auto-detects local host LM Studio instances (e.g. `http://localhost:1234`), enumerates loaded VRAM models with `⚡ (Loaded)` prioritization, and generates zero-latency local queries via OpenAI-compatible endpoints with 100% data privacy.
   - **Local Ollama**: Auto-detects local host Ollama instances (`qwen2.5-coder:latest`, `llama3.2:3b`, `deepseek-r1:latest`, `qwen3.6:latest`, etc.) with zero cloud data egress.
   - **Cloud LLMs**: Optional API support for OpenAI (`gpt-4o-mini`), Google Gemini (`gemini-1.5-flash`), and Anthropic Claude.
-  - **Instant Rule-Based Heuristics**: Built-in offline fallback parser ensuring zero-latency responses for common queries even when models are offline.
+  - **Rule-based fallback**: without any model a simple built-in parser answers. Its SQL is a rough guess: check it before relying on a result.
 * **Persistent Multi-Turn Conversations**: Preserves chat threads and execution history across sessions in `warehouse/.metadata/genie_chats.json`.
 
 ### 6. 🗄️ Catalogs (Multi-Catalog Lakehouses)
@@ -217,7 +220,7 @@ docker compose up -d
   - **Persistent Stateful Kernel Sessions**: Built-in `IPython` / `ipykernel` runner maintains live in-memory state across cell executions (variables, DataFrames, and imports persist from cell to cell).
   - **Pre-loaded notebook globals**: Native access to `spark` (SQLFrame session), `conn` (duckrun Delta session), `kiln` (`dbutils` is an older name that still works; `kiln.fs` ls / head / put / cp / mv / rm / mkdirs; `/Volumes/<catalog>/<schema>/<volume>/...` paths work there and in `spark.read`; in admin notebooks also in `df.write.csv` / `parquet` / `json`), `display()` (rich DataTables & HTML previews), and `%sql` / `%%sql` magics.
   - **Sequential "▶ Run All"**: Execute all cells in order with a single click, with live execution spinners and cumulative runtime tracking.
-  - **Editable Cells**: Live in-browser code editor with auto-growing textarea, code syntax formatting, auto-saving, and quick cell management (`+ Code`, `+ Text`, `Delete Cell`, `Copy Source`).
+  - **Editable Cells**: A Monaco code editor per cell (Python, `%sql` cells as SQL, Markdown while editing a text cell; a plain text box when Monaco cannot load), auto-saving, and quick cell management (`+ Code`, `+ Text`, `Delete Cell`, `Copy Source`).
   - **Rich Multi-MIME Outputs**: Live output rendering for stdout/stderr console streams, interactive HTML tables, Matplotlib/Seaborn charts (`image/png`), and formatted tracebacks with ANSI code stripping.
   - **Automatic Disk Persistence**: Updates `.ipynb` files on the host filesystem immediately with captured outputs, execution counters (`In [N]:`), and user edits.
   - **Kernel Management**: Live status indicator (`● Kernel: Idle`, `● Kernel: Busy`, `○ Kernel: Stopped`), one-click **Restart Kernel**, and **Clear Outputs**.
@@ -282,7 +285,7 @@ docker compose up -d
 ### 17. 📊 Interactive Dashboard Parameters & Cross-Filtering
 * **Global Parameters Toolbar**: Top filter ribbon on Dashboards featuring dynamic category dropdowns (`department`, `sector`, `category`), quick date range presets (`All Time`, `Last 7D`, `Last 30D`, `YTD`), and instant filter reset.
 * **Dynamic Warehouse Discovery**: Dropdowns automatically query distinct dimension values from underlying Delta Lake warehouse tables without manual configuration.
-* **Interactive Chart Cross-Filtering**: Direct click-to-filter on Chart.js visualizations (bar charts, pie charts, donut charts). Clicking any segment automatically applies the clicked dimension as an active filter across all widgets on the dashboard.
+* **Interactive Chart Cross-Filtering**: Direct click-to-filter on chart widgets (bar charts, pie charts, donut charts). Clicking any segment automatically applies the clicked dimension as an active filter across all widgets on the dashboard.
 * **Active Filter Pills & Reset**: Visual badge displaying active cross-filtered dimensions with 1-click dismissal (`×`) and a global **Reset Filters** action.
 * **Safe Parameter Substitution**: Backend SQL parameter compiler supports `:param` and `{{param}}` syntax with parameterized sanitization and null-safe execution (`(:param IS NULL OR col = :param)`).
 
@@ -304,7 +307,7 @@ docker compose up -d
 ### 19. ✨ Inline Copilot (<kbd>Ctrl+I</kbd>)
 * **Keyboard-First In-Editor Assistant**: Invoked via <kbd>Ctrl+I</kbd> / <kbd>Cmd+I</kbd> or the **✨ Copilot** button in the SQL Editor toolbar.
 * **Schema-Injected NL-to-SQL Synthesis**: Translates natural language requests into production-grade DuckDB SQL using active Lakehouse table definitions, column types, and editor context.
-* **Multi-Model Provider Negotiation**: Compatible with local LLMs (Ollama `qwen2.5-coder`, `llama3.2`, LM Studio), remote cloud APIs (OpenAI, Gemini, Claude), and an intelligent offline heuristic rule engine.
+* **Multi-Model Provider Negotiation**: Compatible with local LLMs (Ollama `qwen2.5-coder`, `llama3.2`, LM Studio), remote cloud APIs (OpenAI, Gemini, Claude), and the `ai_query` server for admins and power users. Without an LLM it says so and writes nothing: it never invents a query.
 * **Interactive Action Workflow**:
   - Monospace SQL preview block with syntax styling and plain English logic explanations.
   - One-click insertion options: **Insert at Caret** (<kbd>Enter</kbd>), **Replace Query** (<kbd>Shift+Enter</kbd>), and **Run Immediately** (<kbd>Ctrl+Enter</kbd>).
@@ -321,7 +324,7 @@ docker compose up -d
 * **Interactive Mount Manager**:
   - Dedicated **Mount** modal in the catalog toolbar with multi-database tab configuration.
   - Live connection testing (`POST /api/mounts/test`) validating credentials and discovering remote tables/files before mounting.
-  - Active mount registry management (`warehouse/.metadata/mounts.json`) with auto-attachment across all SQL warehouse sessions.
+  - Active mount registry management (`warehouse/.metadata/storage_mounts.json`, credentials encrypted) with auto-attachment across all SQL warehouse sessions.
 * **Monaco SQL & Copilot Autocomplete**: Tables and columns from external mounts are automatically indexed into Monaco Editor context-aware autocomplete and Copilot prompts for seamless cross-database joins (`SELECT * FROM warehouse.dbo.silver_employees e JOIN pg_local.public.demo_data p ON e.id = p.id`).
 
 ### 21. 🤖 MLflow Model Registry & Local Scoring
@@ -393,7 +396,7 @@ By sizing worker pods to the lowest common denominator, **Kubernetes' default sc
 1. **Zero Node-Affinity Complexity**: You do not need custom node-selector rules or separate deployments per machine type. A single `Deployment` or `KubeRay` manifest scales seamlessly across all nodes.
 2. **Superior Memory Isolation & Fault Tolerance**: If an intense analytical query exhausts memory in one DuckDB actor, only that single 4 GB pod restarts, without impacting the rest of the node.
 3. **Vectorized Thread Efficiency**: Multiple smaller DuckDB instances (each with 2 dedicated threads) process morsels with lower thread synchronization overhead than a single monolithic 16-thread DuckDB process.
-4. **Plasma Object Store Scalability**: Ray pools the Plasma memory of all distributed pods into one unified, shared-memory Arrow object store across the cluster.
+4. **Shared object store**: results travel back through Ray's own object store, so no extra transport is needed between the pods.
 
 ##### 3. Kubernetes Configuration & Manifests
 To deploy Data Kiln Works with Ray on Kubernetes:
@@ -448,7 +451,7 @@ spec:
 ### 23. 🔐 Enterprise Authentication Frameworks (LDAP, OIDC, SAML 2.0 & RBAC)
 * **Centralized Identity & Access Management (IAM)**:
   - Configure corporate identity providers under **Platform Settings > Authentication**.
-  - Passwords hashed with salted `PBKDF2-HMAC-SHA256` with JWT cookie sessions (`dbx_session`).
+  - Passwords hashed with salted `PBKDF2-HMAC-SHA256` with server-side sessions in an HttpOnly cookie (`localspark_session`).
   - **Env-var-driven bootstrap, not hardcoded credentials**: a brand-new, empty warehouse volume seeds no accounts on its own. It reads a single admin account from `INIT_ADMIN_USERNAME` / `INIT_ADMIN_PASSWORD_HASH` / `INIT_ADMIN_DISPLAY_NAME` (the hash is generated with `python -m web.auth hash-password`, so a plaintext password never needs to touch `.env` or a config file), and refuses to start if none is configured — there would be no way to log in. This only ever runs once, against a genuinely empty `users` table; an already-seeded warehouse (including every existing deployment) is completely unaffected regardless of what these variables are set to. The bootstrap admin (and any account whose password an admin resets on their behalf) is forced to change that password on first login — enforced server-side, not just hidden in the UI, so a direct API call can't skip it.
 * **LDAP & Active Directory Integration** (`web/ldap_auth.py`; real bind/search/sync, not a stub):
   - Login for an unknown or LDAP-provisioned username does a real service-account bind, searches for the user (username filter-escaped against LDAP injection), then re-binds *as that user's DN* with the password given — the actual credential check, so a directory-side password change or account lock takes effect on the next login, never a cached hash.
@@ -460,7 +463,7 @@ spec:
 * **Passkeys and security keys (WebAuthn)** (`web/webauthn_auth.py`, `webauthn` package): register fingerprint / face / hardware-key credentials (password-confirmed), use them as the **second factor** after the password or for **passwordless sign-in** (user verification required, so it is multi-factor by itself). Counts for the two-factor policy, checks origin, RP id, signature and the signature counter (clone detection), single-use server-side challenges; not for OIDC/SAML accounts. **Passkey-only accounts** (local or LDAP; no password; an administrator issues a single-use, expiring, hashed enrolment link; user-verified first passkey; passkey re-confirmation; the last passkey cannot be removed); autofill sign-in in the username field; an administrator's **attestation policy** (accept any / record the model / require a verified, optionally approved model against pasted trust roots), including a **per-role hardware requirement** (e.g. mandatory hardware security keys for administrators) even when the policy stays lenient for everyone else. A **FIDO Metadata Service cache** (`web/fido_mds.py`) adds the model's real name, certification status and, importantly, whether the FIDO Alliance has revoked it -- a revoked model is refused at registration unconditionally. `WEBAUTHN_RP_ID`, `WEBAUTHN_ORIGINS`, `WEBAUTHN_PASSWORDLESS`.
   - Self-service from the user menu → *Two-factor authentication*: scan a QR code (rendered in the browser; the secret never goes to a third party), confirm with a first code, and receive 10 single-use backup codes, shown once.
   - Applies to password sign-ins (local and LDAP accounts). Login becomes two steps: the password returns only a 5-minute token that is *not* a session; `POST /api/auth/login/mfa` with a code (or backup code) issues the session. OIDC accounts are excluded, since their identity provider owns the second factor.
-  - Codes are single-use (replay-protected), accepted ±1 step for clock drift, and 5 wrong codes lock the second factor for 5 minutes. The secret is encrypted at rest (key in `warehouse/.metadata/mfa.key`, mode 0600), backup codes are stored as HMACs, and no user endpoint returns either.
+  - Codes are single-use (replay-protected), accepted ±1 step for clock drift, and 5 wrong codes lock the second factor for 5 minutes. The secret is encrypted at rest (key `mfa.key` in the secrets folder `DKW_SECRETS_DIR`, mode 0600), backup codes are stored as HMACs, and no user endpoint returns either.
   - Turning MFA off or regenerating backup codes needs a current code (plus the password for local accounts), so a stolen session alone can't remove it. An administrator can switch off another user's MFA from Users & IAM when a device is lost.
   - **SCIM 2.0 provisioning** (`web/scim.py`, `/scim/v2/Users|Groups`, Users & IAM > Provisioning (SCIM)) for Entra ID / Okta: create/update/deactivate/delete users and groups mapped onto local ones. Bearer tokens (shown once, SHA-256 hashed, revocable, expiring), off by default. **SCIM only sees and changes what it created** (`users.scim_managed`, groups with source `scim`): local accounts, the admin, LDAP users and hand-made groups are invisible (404) and collisions are refused (409). Users are created for the chosen sign-in provider (OIDC or SAML) and OIDC/SAML logins no longer change their role or name. Roles = default role, optional `roles` attribute and IdP-group-to-role mapping, **capped by a max role (default power_user)** so a compromised token cannot mint admins. Filters (`eq ne co sw ew pr and or not`), paging, Entra and Okta PATCH dialects, soft delete + restore on re-provision, immutable userName, groups with SCIM-owned members only (manual members untouched), audit `SCIM_*`. Tests: `scratch/test_scim.py`, `scratch/verify_scim_ui.py`.
   - **IP allowlist** (`web/ip_allowlist.py`, `_ip_allowlist_gate` middleware; Users & IAM > Network access): per-deployment CIDR rules (IPv4/IPv6, mapped addresses normalised) in mode off / monitor / enforce, applied to every request before anything else (UI, login, SSO callbacks, /docs). **Trusted-proxy setting**: `X-Forwarded-For` is read only when the TCP peer is a declared proxy (setting or `TRUSTED_PROXIES`), from the right, skipping proxies, first other hop = client; untrusted peers are judged by themselves, garbage fails closed, `/0` refused. Loopback without forwarding headers and the sandbox's `/api/sandbox/*` calls always pass. Lock-out guards (a change that blocks the acting admin under the new proxy settings is refused, empty enforce refused), `IP_ALLOWLIST_OVERRIDE=off` break-glass, in-memory activity list, audit `IP_ALLOWLIST_UPDATE`. The studio now starts with `uvicorn --no-proxy-headers`. **Per-user / per-role network policies** on top: restrict one account, or every account of a role, to chosen address ranges, independently of the global list's own mode; a user's own policy wins over their role's, and it only ever applies once a session exists (a blocked account can still see why and sign out). Tests: `scratch/test_ip_allowlist.py`, `scratch/test_network_policy.py`, `scratch/verify_ip_allowlist_ui.py`.
@@ -617,7 +620,7 @@ spec:
 ## 🧪 Interactive Notebook Verification
 
 Open [`notebooks/sample_lakehouse_pipeline.ipynb`](notebooks/sample_lakehouse_pipeline.ipynb) in the Studio Workspace:
-1. **PySpark DataFrame Transformations**: Create PySpark DataFrames, apply window functions (`dense_rank`), and view rich tables with `display()`.
+1. **PySpark-style DataFrame Transformations**: Create DataFrames with the PySpark API (SQLFrame on DuckDB, no PySpark or JVM), apply window functions (`dense_rank`), and view rich tables with `display()`.
 2. **Delta Lake Materialization**: Materialize DataFrames to Delta tables via `conn.sql("CREATE OR REPLACE TABLE silver_employees AS SELECT * FROM transformed_df")`.
 3. **Inspect Delta Logs**: Run `kiln.fs.ls("dbfs:/silver_employees")` to inspect Parquet data and `_delta_log/` transaction files.
 4. **Interactive SQL**: Run SQL analytics with `%%sql`.
