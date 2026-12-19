@@ -121,6 +121,32 @@ fake.status = 500
 r = gen(ADMIN)
 check("a failing server is an error, never a fallback query", r.get("success") is False and not r.get("sql") and "500" in (r.get("error") or ""), r)
 
+print("Ask Data never invents a query either")
+from unittest import mock  # noqa: E402
+ask = lambda **kw: ADMIN.post("/api/genie/ask", json={"prompt": "show the top 5 earners by salary", **kw}).json()
+def no_sql(r):
+    m = r.get("assistant_message") or {}
+    return not m.get("sql") and not (m.get("query_result") or {}).get("success")
+cfg = ADMIN.get("/api/genie/config").json()
+check("Ask Data lists no rule-based engine", not any(p.get("id") == "heuristic" for p in cfg.get("providers", [])) and cfg.get("default_provider") != "heuristic", cfg)
+r = ask()
+check("without a model Ask Data answers with no SQL", no_sql(r), r)
+check("...and says that no model is available", "No language model" in (r.get("assistant_message") or {}).get("content", ""), r)
+r = ask(provider="heuristic")
+check("asking for the old rule-based engine gives no SQL either", no_sql(r), r)
+FAKE = {"providers": [{"id": "ollama", "name": "fake", "available": True, "models": ["m"]}], "default_provider": "ollama", "default_model": "m",
+        "ollama_host": "http://127.0.0.1:9", "ollama_models": ["m"]}
+def boom(*a, **k): raise RuntimeError("connection refused by the fake model")
+with mock.patch.object(genie, "get_available_providers", lambda: FAKE), mock.patch.object(genie, "call_ollama", boom):
+    r = ask(provider="ollama", model="m")
+check("a failing model gives no SQL, never a fallback query", no_sql(r), r)
+check("...and names the model's error", "connection refused by the fake model" in (r.get("assistant_message") or {}).get("content", ""), r)
+with mock.patch.object(genie, "get_available_providers", lambda: FAKE), \
+     mock.patch.object(genie, "call_ollama", lambda *a, **k: {"sql": "SELECT count(*) AS n FROM warehouse.dbo.orders", "explanation": "Counts orders."}):
+    r = ask(provider="ollama", model="m")
+m = r.get("assistant_message") or {}
+check("a model that answers still gets its SQL run", m.get("sql") == "SELECT count(*) AS n FROM warehouse.dbo.orders" and (m.get("query_result") or {}).get("success"), r)
+
 print()
 print("FAILED: " + ", ".join(FAIL) if FAIL else "ALL PASSED")
 os._exit(1 if FAIL else 0)

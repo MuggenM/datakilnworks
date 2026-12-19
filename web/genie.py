@@ -1,7 +1,8 @@
 """
 Genie: conversational text-to-SQL for the lakehouse.
 Provides natural language querying over local Delta Lakehouse tables using
-local Ollama models, remote LLM APIs (Gemini/OpenAI/Anthropic), or smart heuristics.
+local Ollama models or remote LLM APIs (Gemini/OpenAI/Anthropic). Without a model it answers that none is available:
+it never invents a query (the rule-based engine that guessed one was removed, like the copilot's).
 """
 
 import os
@@ -103,8 +104,8 @@ def get_available_providers() -> Dict[str, Any]:
     gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
 
     providers = []
-    default_provider = "heuristic"
-    default_model = "builtin-heuristic"
+    default_provider = ""          # no model: Ask Data says so, it never guesses a query
+    default_model = ""
 
     # 1. Ollama (Local)
     if ollama_host and ollama_models:
@@ -135,7 +136,7 @@ def get_available_providers() -> Dict[str, Any]:
             "loaded_models": lmstudio_loaded
         })
         # If no default set yet or if user prefers LM Studio
-        if default_provider == "heuristic":
+        if not default_provider:
             default_provider = "lmstudio"
             default_model = lmstudio_loaded[0] if lmstudio_loaded else lmstudio_models[0]
 
@@ -147,7 +148,7 @@ def get_available_providers() -> Dict[str, Any]:
             "available": True,
             "models": ["gpt-4o-mini", "gpt-4o"]
         })
-        if default_provider == "heuristic":
+        if not default_provider:
             default_provider = "openai"
             default_model = "gpt-4o-mini"
 
@@ -166,14 +167,6 @@ def get_available_providers() -> Dict[str, Any]:
             "available": True,
             "models": ["claude-3-5-sonnet-20241022", "claude-3-haiku-20240307"]
         })
-
-    # Always provide Heuristic rule-based fallback
-    providers.append({
-        "id": "heuristic",
-        "name": "Local Rule-Based Parser (Offline Fallback)",
-        "available": True,
-        "models": ["builtin-heuristic"]
-    })
 
     # Check if a custom default provider has been configured in platform settings
     try:
@@ -545,105 +538,6 @@ def call_anthropic(model: str, messages: List[Dict[str, str]]) -> Dict[str, Any]
     text = "".join([block.get("text", "") for block in data.get("content", [])])
     return extract_json_from_text(text)
 
-def call_heuristic_fallback(user_prompt: str, schema_info: Dict[str, Any]) -> Dict[str, Any]:
-    """
-    High-accuracy rule-based natural language SQL generator.
-    Provides instant, zero-latency responses for common exploration patterns,
-    ensuring 100% offline reliability.
-    """
-    p = user_prompt.lower()
-    tables = [t["table_name"] for t in schema_info.get("tables", [])]
-
-    # Pattern 1: Employees / Salary / Department
-    if any(k in p for k in ["employee", "salary", "department", "earner", "earn", "paid"]):
-        if any(k in p for k in ["top", "highest", "best paid", "max"]):
-            limit_m = re.search(r"\b(\d+)\b", p)
-            limit = int(limit_m.group(1)) if limit_m else 5
-            return {
-                "sql": f"SELECT full_name, department, salary, hire_date, rank FROM warehouse.dbo.silver_employees ORDER BY salary DESC LIMIT {limit};",
-                "explanation": f"Retrieves the top {limit} highest paid employees sorted by salary descending.",
-                "suggested_visualization": "bar",
-                "x_axis": "full_name",
-                "y_axis": "salary"
-            }
-        elif any(k in p for k in ["avg", "average", "by department", "department"]):
-            return {
-                "sql": "SELECT department, count(*) as employee_count, round(avg(salary), 2) as avg_salary, round(sum(salary), 2) as total_payroll FROM warehouse.dbo.silver_employees GROUP BY department ORDER BY avg_salary DESC;",
-                "explanation": "Calculates the employee headcount, average salary, and total payroll grouped by department.",
-                "suggested_visualization": "bar",
-                "x_axis": "department",
-                "y_axis": "avg_salary"
-            }
-        else:
-            return {
-                "sql": "SELECT department, count(*) as employee_count FROM warehouse.dbo.silver_employees GROUP BY department ORDER BY employee_count DESC;",
-                "explanation": "Groups employees by department to show the distribution of team sizes.",
-                "suggested_visualization": "pie",
-                "x_axis": "department",
-                "y_axis": "employee_count"
-            }
-
-    # Pattern 2: NYSE Tickers / Stock Market / Sector
-    if any(k in p for k in ["nyse", "ticker", "stock", "market", "sector", "cap"]):
-        if "sector" in p:
-            return {
-                "sql": "SELECT sector, count(*) as ticker_count, round(avg(market_cap_billions), 2) as avg_market_cap_b, round(sum(market_cap_billions), 2) as total_market_cap_b FROM nyse_tickers GROUP BY sector ORDER BY total_market_cap_b DESC;",
-                "explanation": "Aggregates NYSE listed companies by sector, showing total and average market capitalization in billions.",
-                "suggested_visualization": "bar",
-                "x_axis": "sector",
-                "y_axis": "total_market_cap_b"
-            }
-        else:
-            return {
-                "sql": "SELECT symbol, company_name, sector, price, market_cap_billions, pe_ratio FROM nyse_tickers ORDER BY market_cap_billions DESC LIMIT 10;",
-                "explanation": "Lists the top 10 largest publicly traded companies on NYSE by market capitalization.",
-                "suggested_visualization": "bar",
-                "x_axis": "symbol",
-                "y_axis": "market_cap_billions"
-            }
-
-    # Pattern 3: Products / Inventory / Valuation
-    if any(k in p for k in ["product", "inventory", "stock", "price", "valuation"]):
-        return {
-            "sql": "SELECT category, count(*) as product_count, round(avg(price), 2) as avg_price, round(sum(price * stock_quantity), 2) as inventory_valuation FROM dim_products GROUP BY category ORDER BY inventory_valuation DESC;",
-            "explanation": "Breaks down catalog products by category, calculating inventory valuation and average product price.",
-            "suggested_visualization": "bar",
-            "x_axis": "category",
-            "y_axis": "inventory_valuation"
-        }
-
-    # Pattern 4: Customers / Sales / Revenue
-    if any(k in p for k in ["customer", "spend", "revenue", "country", "churn"]):
-        return {
-            "sql": "SELECT country, count(*) as customer_count, round(avg(total_spend), 2) as avg_spend, round(sum(total_spend), 2) as total_revenue FROM dim_customers GROUP BY country ORDER BY total_revenue DESC LIMIT 10;",
-            "explanation": "Summarizes customer metrics and total sales revenue across top countries.",
-            "suggested_visualization": "pie",
-            "x_axis": "country",
-            "y_axis": "total_revenue"
-        }
-
-    # Pattern 5: Telemetry / IoT / Sensors / Anomaly
-    if any(k in p for k in ["sensor", "temp", "telemetry", "iot", "anomaly", "alert"]):
-        return {
-            "sql": "SELECT sensor_type, count(*) as total_readings, round(avg(temp_c), 2) as avg_temp_c, round(max(temp_c), 2) as max_temp_c, sum(case when alert_status != 'NORMAL' then 1 else 0 end) as alert_count FROM silver_telemetry GROUP BY sensor_type ORDER BY alert_count DESC;",
-            "explanation": "Analyzes sensor telemetry readings and highlights temperature anomalies and critical alert counts.",
-            "suggested_visualization": "bar",
-            "x_axis": "sensor_type",
-            "y_axis": "alert_count"
-        }
-
-    # Generic Fallback: Pick the first available table
-    target_table = tables[0] if tables else "warehouse.dbo.silver_employees"
-    return {
-        "sql": f"SELECT * FROM {target_table} LIMIT 20;",
-        "explanation": f"Displays a 20-row sample from the '{target_table}' table for data exploration.",
-        "suggested_visualization": "table",
-        "x_axis": "",
-        "y_axis": ""
-    }
-
-# ==================== QUERY EXECUTION & LOGGING ====================
-
 def execute_genie_sql(sql: str, conn=None, principal=None) -> Dict[str, Any]:
     """
     Executes generated SQL in DuckDB and formats results for table & chart rendering.
@@ -735,7 +629,7 @@ def ask_genie(
     Main conversational pipeline:
     1. Loads chat session history.
     2. Extracts Unity Catalog schema context.
-    3. Calls LLM (or heuristic fallback) with schema context.
+    3. Calls the LLM with schema context (no model or a failed call: no SQL, the reason instead).
     4. Executes generated SQL query.
     5. Appends user & assistant messages to chat session and returns response.
     """
@@ -790,67 +684,41 @@ def ask_genie(
     generation_error = None
     gen_start = time.perf_counter()
 
-    if chosen_provider == "ollama" and config.get("ollama_host"):
-        try:
-            generated_plan = call_ollama(config["ollama_host"], chosen_model, llm_messages)
-        except Exception as e:
-            logger.warning(f"Ollama call failed ({e}); falling back to heuristic engine.")
-            generation_error = str(e)
-            generated_plan = call_heuristic_fallback(user_prompt, schema_info)
-            chosen_provider = "heuristic (fallback)"
-
-    elif chosen_provider == "lmstudio" and config.get("lmstudio_host"):
-        try:
-            generated_plan = call_lmstudio(config["lmstudio_host"], chosen_model, llm_messages)
-        except Exception as e:
-            logger.warning(f"LM Studio call failed ({e}); falling back to heuristic engine.")
-            generation_error = str(e)
-            generated_plan = call_heuristic_fallback(user_prompt, schema_info)
-            chosen_provider = "heuristic (fallback)"
-
-    elif chosen_provider == "openai":
-        try:
-            generated_plan = call_openai(chosen_model, llm_messages)
-        except Exception as e:
-            logger.warning(f"OpenAI call failed ({e}); falling back to heuristic engine.")
-            generation_error = str(e)
-            generated_plan = call_heuristic_fallback(user_prompt, schema_info)
-            chosen_provider = "heuristic (fallback)"
-
-    elif chosen_provider == "gemini":
-        try:
-            generated_plan = call_gemini(chosen_model, llm_messages)
-        except Exception as e:
-            logger.warning(f"Gemini call failed ({e}); falling back to heuristic engine.")
-            generation_error = str(e)
-            generated_plan = call_heuristic_fallback(user_prompt, schema_info)
-            chosen_provider = "heuristic (fallback)"
-
-    elif chosen_provider == "anthropic":
-        try:
-            generated_plan = call_anthropic(chosen_model, llm_messages)
-        except Exception as e:
-            logger.warning(f"Anthropic call failed ({e}); falling back to heuristic engine.")
-            generation_error = str(e)
-            generated_plan = call_heuristic_fallback(user_prompt, schema_info)
-            chosen_provider = "heuristic (fallback)"
-
+    callers = {
+        "ollama": (lambda msgs: call_ollama(config["ollama_host"], chosen_model, msgs)) if config.get("ollama_host") else None,
+        "lmstudio": (lambda msgs: call_lmstudio(config["lmstudio_host"], chosen_model, msgs)) if config.get("lmstudio_host") else None,
+        "openai": lambda msgs: call_openai(chosen_model, msgs),
+        "gemini": lambda msgs: call_gemini(chosen_model, msgs),
+        "anthropic": lambda msgs: call_anthropic(chosen_model, msgs),
+    }
+    call_model = callers.get(chosen_provider)
+    if call_model is None:
+        generation_error = ("No language model is available for Ask Data. An administrator can set up Ollama, LM Studio or a "
+                            "cloud provider in Settings > AI & LLM Endpoints.")
     else:
-        generated_plan = call_heuristic_fallback(user_prompt, schema_info)
+        try:
+            generated_plan = call_model(llm_messages)
+        except Exception as e:
+            logger.warning(f"Ask Data: {chosen_provider} call failed ({e}); no query is made up in its place.")
+            generation_error = f"The model could not answer ({chosen_provider}): {e}"
+        else:
+            if not (generated_plan or {}).get("sql", "").strip():
+                generation_error = "The model gave no SQL for this question. Try rephrasing it."
 
     gen_duration_sec = round(time.perf_counter() - gen_start, 2)
 
-    sql_query = generated_plan.get("sql", "").strip()
-    explanation = generated_plan.get("explanation", "Query generated based on schema analysis.")
+    generated_plan = generated_plan or {}
+    sql_query = "" if generation_error else generated_plan.get("sql", "").strip()
+    explanation = generation_error or generated_plan.get("explanation", "Query generated based on schema analysis.")
     vis_type = generated_plan.get("suggested_visualization", "table")
     x_col = generated_plan.get("x_axis", "")
     y_col = generated_plan.get("y_axis", "")
 
     # Execute query
-    exec_result = execute_genie_sql(sql_query, principal=principal)
+    exec_result = execute_genie_sql(sql_query, principal=principal) if sql_query else None
 
     # If first query fails and we were using an LLM, attempt 1 quick self-correction
-    if not exec_result["success"] and chosen_provider in ["ollama", "lmstudio", "openai", "gemini", "anthropic"]:
+    if exec_result and not exec_result["success"] and chosen_provider in ["ollama", "lmstudio", "openai", "gemini", "anthropic"]:
         try:
             fix_messages = list(llm_messages)
             fix_messages.append({"role": "assistant", "content": json.dumps({"sql": sql_query})})
@@ -879,7 +747,7 @@ def ask_genie(
     # Auto-infer visualization if missing
     if vis_type not in ["bar", "line", "pie", "table"]:
         vis_type = "table"
-    if exec_result["success"] and len(exec_result["columns"]) >= 2 and not x_col:
+    if exec_result and exec_result["success"] and len(exec_result["columns"]) >= 2 and not x_col:
         x_col = exec_result["columns"][0]["name"]
         y_col = exec_result["columns"][1]["name"]
 
