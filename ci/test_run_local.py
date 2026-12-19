@@ -129,6 +129,29 @@ check("...and only that commit", not rl.gate_passed(gdir, "b" * 40))
 rl.gate_record(gdir, "c" * 40, [row(j, "passed") for j in gjobs[1:]], gjobs)
 check("a commit with one job never run has not passed", not rl.gate_passed(gdir, "c" * 40))
 
+print("cluster test (kind)")
+kb = os.path.join(tmp, "kindbin"); os.makedirs(kb)
+for t in ("kind", "kubectl", "helm"):
+    p = os.path.join(kb, t); open(p, "w").write("#!/bin/sh\n"); os.chmod(p, 0o755)
+check("the cluster test runs where kind, kubectl and helm are found and Docker is not rootless",
+      rl.kind_path(search=[kb], rootless=False) is not None)
+check("...the folder that holds them comes first on its PATH", (rl.kind_path(search=[kb], rootless=False) or "").split(os.pathsep)[0] == kb)
+check("...not with rootless Docker (kind cannot run there)", rl.kind_path(search=[kb], rootless=True) is None)
+os.remove(os.path.join(kb, "helm"))
+check("...not when one of the three is missing", rl.kind_path(search=[kb], rootless=False) is None)
+kjobs = rl.build_jobs(plan, ("kind",), kind_path="/k/bin" + os.pathsep + "/usr/bin")
+check("one cluster job", [(j.kind, j.name) for j in kjobs] == [("kind", "cluster_smoke")], [(j.kind, j.name) for j in kjobs])
+kj = kjobs[0] if kjobs else rl.Job("kind", "none", [])
+check("...runs ci/kind-smoke.sh with the image the gate built", kj.cmd[-1:] == ["ci/kind-smoke.sh"] and kj.env.get("IMAGE") == rl.IMAGE, (kj.cmd, kj.env.get("IMAGE")))
+kp = kj.env.get("PATH", "").split(os.pathsep)
+check("...finds the tools through its PATH (after the docker retry wrapper ci/bin, like every job)",
+      kp[:2] == [os.path.join(rl.ROOT, "ci", "bin"), "/k/bin"], kp[:3])
+check("...has GitHub's 40-minute limit", kj.timeout == 40 * 60, kj.timeout)
+check("...holds its port-forward port and its cluster", {"port:18891", "kind:dkw-smoke"} <= set(kj.resources), kj.resources)
+check("...and removes its cluster when stopped", kj.cleanup is rl._kind_cleanup)
+check("no cluster job without the tools", rl.build_jobs(plan, ("kind",), kind_path=None) == [])
+check("the gate includes the cluster test where it can run", "kind" in rl.gate_kinds("/k/bin") and "kind" not in rl.gate_kinds(None))
+
 print("GitHub")
 wf = open(os.path.join(rl.ROOT, ".github", "workflows", "ci.yml")).read()
 on = wf.split("\non:", 1)[1].split("\n\n", 1)[0]

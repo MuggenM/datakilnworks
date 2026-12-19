@@ -4,7 +4,7 @@ browser tests, a few at a time. With --gate it is the check before main (below).
 
     ci/run_local.py                      everything (static, tests, host, ui)
     ci/run_local.py -k notebook -k csp   only jobs whose name matches one of the patterns (regular expressions)
-    ci/run_local.py --only ui            only one kind (static, tests, host, ui, supply; comma-separated)
+    ci/run_local.py --only ui            only one kind (static, tests, host, ui, supply, kind; comma-separated)
     ci/run_local.py --failed             again the jobs that failed or ran out of time in the last run
     ci/run_local.py --build              build the image first (needed after a Dockerfile / requirements / shim change)
     ci/run_local.py --list               show what would run, and what each job holds
@@ -14,7 +14,8 @@ browser tests, a few at a time. With --gate it is the check before main (below).
 
 The local gate (the default check before main; GitHub's CI runs only when asked):
     ci/run_local.py --gate [REF]         tests the COMMITTED tree of REF (default HEAD) in a clean checkout under ci/.local/gate-src:
-                                         builds the image from it, then every job incl. the supply-chain scans. Results are kept per
+                                         builds the image from it, then every job incl. the supply-chain scans and, where kind
+                                         can run, the cluster test (ci/kind-smoke.sh). Results are kept per
                                          git tree, so running it again for the same tree runs only the jobs that have not passed yet,
                                          and a merge commit with the same tree (development into main) counts as tested.
     ci/run_local.py --check REF          exit 0 when the tree of REF has passed the gate
@@ -26,8 +27,9 @@ What differs from GitHub:
 - Jobs run side by side (--jobs, default 3), but two jobs that publish the same host port, or that both use the test services stack
   (ci/services, project dkwci), never run at the same time. A new job starts only while --min-free-gb (default 4) of memory is free
   (or when nothing else runs), and at most one every 5 s.
-- Not run: the kind cluster test (kind does not run on this machine: rootless Docker; run it on GitHub when the Helm chart or
-  ci/kind-* change: gh workflow run ci.yml --ref <branch>), and the supply-chain scans unless --only supply or --gate.
+- The cluster test (ci/kind-smoke.sh, kind = a throwaway Kubernetes cluster in Docker) runs with --only kind or --gate, only where
+  kind, kubectl and helm are found (PATH or ~/.local/bin) and Docker is not rootless (kind cannot run on rootless Docker); elsewhere
+  the gate notes a Helm chart change instead. The supply-chain scans run with --only supply or --gate.
 - A job that runs past its limit (as on GitHub: 15 / 25 / 30 min), or every running job on Ctrl+C, is stopped with everything it
   started: its process group, its containers and networks (the names its script spells out that did not exist when the run began),
   and the services stack when it held it.
@@ -49,7 +51,9 @@ GATE_KINDS = DEFAULT_KINDS + ("supply",)
 PLAYWRIGHT_PIN = next((l.split("==")[1].strip() for l in open(os.path.join(ROOT, "ci", "requirements-ui.txt"))
                        if l.startswith("playwright==")), "")
 LOCAL_DIR = os.environ.get("DKW_LOCAL_CI_DIR") or os.path.join(ROOT, "ci", ".local")   # logs and gate records (never the gate's checkout)
-TIMEOUTS = {"static": 15 * 60, "tests": 25 * 60, "host": 25 * 60, "ui": 30 * 60, "supply": 30 * 60}
+TIMEOUTS = {"static": 15 * 60, "tests": 25 * 60, "host": 25 * 60, "ui": 30 * 60, "supply": 30 * 60, "kind": 40 * 60}
+KIND_TOOLS = ("kind", "kubectl", "helm")
+KIND_CLUSTER = "dkw-smoke"            # ci/kind-smoke.sh's default cluster name
 BASE_PORT_UI_STUDIO = "8117"          # scratch/_ui_studio.py's default port
 
 
@@ -318,7 +322,37 @@ exit $rc
 """
 
 
-def build_jobs(plan, kinds=DEFAULT_KINDS, network=None, ui=("/usr/bin/python3", {})):
+def kind_path(search=None, rootless=None):
+    """PATH for the cluster test (ci/kind-smoke.sh) when it can run here, else None: kind, kubectl and helm must be found (also in
+    ~/.local/bin, which a non-interactive ssh session does not have on its PATH) and Docker must not be rootless (kind cannot run there)."""
+    if search is None:
+        search = [os.path.expanduser("~/.local/bin")] + os.environ.get("PATH", "").split(os.pathsep)
+    if rootless is None:
+        info = subprocess.run(["docker", "info", "--format", "{{.SecurityOptions}}"], capture_output=True, text=True)
+        rootless = info.returncode != 0 or "rootless" in info.stdout
+    if rootless:
+        return None
+    dirs = []
+    for tool in KIND_TOOLS:
+        d = next((d for d in search if d and os.access(os.path.join(d, tool), os.X_OK)), None)
+        if d is None:
+            return None
+        if d not in dirs:
+            dirs.append(d)
+    return os.pathsep.join(dirs + [p for p in os.environ.get("PATH", "").split(os.pathsep) if p not in dirs])
+
+
+def gate_kinds(kpath):
+    return GATE_KINDS + (("kind",) if kpath else ())
+
+
+def _kind_cleanup(job):
+    """A stopped cluster test: delete its kind cluster (its node is a container) and the port-forward it started."""
+    subprocess.run(["kind", "delete", "cluster", "--name", KIND_CLUSTER], env=job.env, capture_output=True)
+    subprocess.run(["pkill", "-f", "kubectl port-forward -n dkw svc/dkw 18891"], capture_output=True)
+
+
+def build_jobs(plan, kinds=DEFAULT_KINDS, network=None, ui=("/usr/bin/python3", {}), kind_path=None):
     jobs = []
     base_env = {"PATH": os.path.join(ROOT, "ci", "bin") + os.pathsep + os.environ.get("PATH", ""), "CI_IMAGE": IMAGE,
                 "PYTHONUNBUFFERED": "1", "NODE_OPTIONS": "--dns-result-order=ipv4first"}
@@ -365,6 +399,10 @@ def build_jobs(plan, kinds=DEFAULT_KINDS, network=None, ui=("/usr/bin/python3", 
         extra = {"IMAGE": IMAGE, **net, **({"DOCKER_SOCKET_PATH": sock} if os.path.exists(sock) else {})}
         jobs.append(Job("supply", "pip_audit", ["ci/pip_audit.sh"], dict(base_env, **extra), frozenset(), TIMEOUTS["supply"]))
         jobs.append(Job("supply", "trivy_scan", ["ci/trivy_scan.sh"], dict(base_env, **extra), frozenset(), TIMEOUTS["supply"]))
+    if "kind" in kinds and kind_path:
+        env = dict(base_env, PATH=os.path.join(ROOT, "ci", "bin") + os.pathsep + kind_path, IMAGE=IMAGE, CLUSTER=KIND_CLUSTER)
+        jobs.append(Job("kind", "cluster_smoke", ["bash", "ci/kind-smoke.sh"], env, frozenset({"port:18891", f"kind:{KIND_CLUSTER}"}),
+                        TIMEOUTS["kind"], _kind_cleanup))
     return jobs
 
 
@@ -457,7 +495,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
     ap.add_argument("-j", "--jobs", type=int, default=3)
     ap.add_argument("-k", dest="patterns", action="append", help="regular expression on the job name (repeatable)")
-    ap.add_argument("--only", help="kinds, comma-separated: static, tests, host, ui, supply")
+    ap.add_argument("--only", help="kinds, comma-separated: static, tests, host, ui, supply, kind")
     ap.add_argument("--failed", action="store_true", help="the jobs that did not pass in the last run")
     ap.add_argument("--build", action="store_true", help=f"docker build -t {IMAGE} . first")
     ap.add_argument("--list", action="store_true")
@@ -483,7 +521,7 @@ def main(argv=None):
         return _gate(a, gdir)
 
     kinds = tuple(k.strip() for k in a.only.split(",")) if a.only else DEFAULT_KINDS
-    unknown = set(kinds) - set(DEFAULT_KINDS) - {"supply"}
+    unknown = set(kinds) - set(DEFAULT_KINDS) - {"supply", "kind"}
     if unknown:
         ap.error(f"unknown kind(s): {', '.join(sorted(unknown))}")
     network = os.environ.get("DOCKER_NETWORK")
@@ -493,7 +531,10 @@ def main(argv=None):
     local = LOCAL_DIR
     last = os.path.join(local, "last")
     ui = prepare_ui_python() if "ui" in kinds and not a.list else ("/usr/bin/python3", {})
-    jobs = build_jobs(plan, kinds, network, ui)
+    kpath = kind_path() if "kind" in kinds else None
+    if "kind" in kinds and not kpath:
+        print("the cluster test needs kind, kubectl and helm (PATH or ~/.local/bin) and Docker that is not rootless: not run here")
+    jobs = build_jobs(plan, kinds, network, ui, kind_path=kpath)
     if a.failed and not os.path.exists(os.path.join(last, "results.json")):
         ap.error("no earlier run (ci/.local/last/results.json)")
     jobs = select(jobs, a.patterns, last if a.failed else None)
@@ -507,8 +548,8 @@ def main(argv=None):
     if a.list:
         for j in jobs:
             print(f"{j.kind:7} {j.name:40} {' '.join(sorted(j.resources))}")
-        print(f"{len(jobs)} job(s)" + ("" if "supply" in kinds else "; not run locally: kind (ci/kind-smoke.sh needs a machine where kind runs), "
-                                       "supply chain (--only supply)"))
+        print(f"{len(jobs)} job(s)" + ("" if "supply" in kinds else "; not run unless asked: the cluster test (--only kind) and the "
+                                       "supply chain (--only supply); --gate runs both (the cluster test where kind can run)"))
         return 0
     if not jobs:
         print("nothing selected")
@@ -616,7 +657,8 @@ def _gate(a, gdir):
         return 0
     if a.list:
         plan = json.loads(_git("show", f"{sha}:ci/plan.json").stdout)
-        pend = select(gate_pending(gdir, key, build_jobs(plan, GATE_KINDS)), a.patterns)
+        kp = kind_path()
+        pend = select(gate_pending(gdir, key, build_jobs(plan, gate_kinds(kp), kind_path=kp)), a.patterns)
         for j in pend:
             print(f"{j.kind:7} {j.name}")
         print(f"gate for {label}: {len(pend)} job(s) still to pass")
@@ -626,10 +668,12 @@ def _gate(a, gdir):
     if os.path.exists(os.path.join(ROOT, "ci", "services", "out", ".lock")):
         print("the test services stack (dkwci) is already up: stop it with ci/services/down.sh first")
         return 2
+    kpath = kind_path()
     base = _git("merge-base", "origin/main", sha).stdout.strip()
-    if base and any(p.startswith(KIND_PATHS) for p in _git("diff", "--name-only", base, sha).stdout.split()):
-        print("note: this change touches the Helm chart or the kind test, which only GitHub can run: "
-              "gh workflow run ci.yml --ref <branch>")
+    if not kpath and base and any(p.startswith(KIND_PATHS) for p in _git("diff", "--name-only", base, sha).stdout.split()):
+        print("note: this change touches the Helm chart or the cluster test, which cannot run on this machine (kind, kubectl and helm "
+              "are needed, and Docker that is not rootless): run the gate where it can (ci/gate_remote.py) or GitHub's CI "
+              "(gh workflow run ci.yml --ref <branch>)")
     src = os.path.join(LOCAL_DIR, "gate-src")
     if not _remove_checkout(src):
         print(f"could not remove the previous checkout {src}")
@@ -648,7 +692,7 @@ def _gate(a, gdir):
         if network is None and subprocess.run(["docker", "network", "inspect", "datakilnworks_default"], capture_output=True).returncode == 0:
             network = "datakilnworks_default"
         plan = json.load(open(os.path.join(src, "ci", "plan.json")))
-        all_jobs = build_jobs(plan, GATE_KINDS, network, prepare_ui_python())
+        all_jobs = build_jobs(plan, gate_kinds(kpath), network, prepare_ui_python(), kind_path=kpath)
         jobs = select(gate_pending(gdir, key, all_jobs), a.patterns)
         try:
             took = {(r["kind"], r["name"]): r["seconds"] for r in json.load(open(os.path.join(LOCAL_DIR, "last", "results.json")))}
