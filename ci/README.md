@@ -37,7 +37,9 @@ ci/run_local.py --check HEAD       # exit 0 when that tree has passed
   repository there on the first run (`--dir`, default `~/datakilnworks-ci`), starts the gate detached and prints its output until
   it ends (exit 0 = passed; Ctrl+C leaves it running). Also `--detach`, `--follow`, `--status`, `--check`. The records stay on
   that machine. Default `-j 10` (at most 3 browser tests among them).
-- Not covered: the kind cluster test. When a change touches `deploy/helm/` or `ci/kind-*`, the gate says so: run CI on GitHub for it.
+- The kind cluster test (`ci/kind-smoke.sh`) is part of the gate where it can run: `kind`, `kubectl` and `helm` found (PATH or `~/.local/bin`)
+  and Docker that is not rootless (the second machine has them). Elsewhere a change to `deploy/helm/` or `ci/kind-*` gets a note: gate it with
+  `ci/gate_remote.py`, or run GitHub's CI.
 
 ```bash
 ci/run_local.py                    # everything: static, tests, host, ui (hours, not GitHub's ~40 minutes)
@@ -57,7 +59,8 @@ ci/run_local.py -j 10 --ui-jobs 3  # a bigger machine: 10 at once, at most 3 bro
 - Time limits as on GitHub. A job past its limit, or every job on Ctrl+C, is stopped with its processes, its containers and
   networks (the names its script spells out, new since the run began) and the services stack it held.
 - Logs: `ci/.local/<time>/` (git-ignored; `ci/.local/last`): one file per job, `results.json`, `summary.txt`, `versions.txt`.
-- Not run: the kind job (kind does not run on this dev machine), the supply-chain scans unless `--only supply` or `--gate`.
+- Not run unless asked: the kind job (`--only kind`, or `--gate`; only where kind can run: not on rootless Docker), the supply-chain scans
+  (`--only supply` or `--gate`).
 - `DOCKER_NETWORK` defaults to `datakilnworks_default` when it exists (a plain `docker run` here has no internet); `UI_SLOW` as in CI.
 - Browser tests use CI's pinned Playwright (`ci/requirements-ui.txt`), set up once in `ci/.local/ui-python` (a venv, or a
   `--target` folder where Python has no venv module): this machine's own Playwright 1.60 made `notebook_editor_ui` fail about every
@@ -139,7 +142,8 @@ Creates a kind cluster, loads the image, installs `deploy/helm/datakilnworks` wi
 On failure it prints the pods, events and logs. Needs docker, kind, kubectl, helm and python3; `IMAGE=<tag>` tests another image, `KEEP_CLUSTER=1` keeps the
 cluster, `USE_CURRENT_CONTEXT=1 IMAGE_LOADER=<cmd>` uses another cluster (k3s, minikube, ...).
 
-**Status of this test:** it passed on a real kind cluster on GitHub Actions on its first run (September 2026), so the chart has been installed, signed in to, queried, restarted, upgraded and uninstalled on a real cluster there. It cannot be run on the machine it was written on (rootless Docker without cgroup delegation, exhausted inotify limit), so it was never run locally; the HTTP part (`ci/smoke_api.py`) was also run against real containers laid out like the chart. It covers one replica on a single-node kind cluster, not a multi-node or multi-zone setup.
+**Status of this test:** it passed on a real kind cluster on GitHub Actions on its first run (September 2026), so the chart has been installed, signed in to, queried, restarted, upgraded and uninstalled on a real cluster there. It cannot be run on the machine it was written on (rootless Docker without cgroup delegation, exhausted inotify limit); since 2026-12-19 it runs in the
+local gate on the second machine (kind v0.33.0, kubectl v1.38.0, helm v4.3.3 in `~/.local/bin`, checksums checked; all checks passed there); the HTTP part (`ci/smoke_api.py`) was also run against real containers laid out like the chart. It covers one replica on a single-node kind cluster, not a multi-node or multi-zone setup.
 
 
 **A real S3 server in tests:** `scratch/garage_up.sh` boots a throwaway single-node Deuxfleurs Garage and prints its endpoint and a generated access key, used
