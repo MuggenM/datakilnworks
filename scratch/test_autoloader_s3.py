@@ -192,7 +192,7 @@ def main():
         r = autoloader.run_pipeline_cycle(pdead["id"])
         check("an unreachable endpoint at listing time is a pipeline error", "Could not list" in r.get("error", "") and autoloader.get_pipeline(pdead["id"])["status"] == "ERROR", r)
         mounts.save_mounts([mount()])
-        pnb = autoloader.create_pipeline({"name": "nobucket", "source_volume_path": "s3://no-such-bucket/x/", "file_pattern": "*.csv", "target_table": "t_nb"})
+        pnb = autoloader.create_pipeline({"name": "nobucket", "source_volume_path": "s3://no-such-bucket/x/", "file_pattern": "*.csv", "target_table": "t_nb", "source_mount_id": "m1"})
         r = autoloader.run_pipeline_cycle(pnb["id"])
         check("a missing bucket says so", "bucket does not exist" in r.get("error", ""), r)
         check("I/O-looking errors are told apart from malformed data", autoloader._looks_like_remote_io_error(Exception("IO Error: HTTP GET error 403")) and not autoloader._looks_like_remote_io_error(Exception("Invalid Input Error: CSV Error on Line: 1")))
@@ -201,6 +201,14 @@ def main():
         mounts.save_mounts([mount("other", bucket="elsewhere"), mount("m_landing", bucket=BUCKET)])
         check("a mount whose bucket matches is preferred", autoloader_s3.resolve_connection({"source_volume_path": f"s3://{BUCKET}/x/"})["mount"] == "m_landing")
         check("an explicit source_mount_id wins", autoloader_s3.resolve_connection({"source_volume_path": f"s3://{BUCKET}/x/", "source_mount_id": "other"})["mount"] == "other")
+        try:                                       # another mount's credentials are never sent to a bucket nobody chose them for
+            got = autoloader_s3.resolve_connection({"source_volume_path": "s3://unmounted/x/"})["mount"]
+        except autoloader_s3.S3SourceError as e:
+            got = str(e)
+        check("a bucket no mount names, with no mount chosen, is refused (no first-mount fallback)", "unmounted" in got and "mount" in got.lower() and got not in ("other", "m_landing"), got)
+        pum = autoloader.create_pipeline({"name": "unmounted", "source_volume_path": "s3://unmounted/x/", "file_pattern": "*.csv", "target_table": "t_um"})
+        r = autoloader.run_pipeline_cycle(pum["id"])
+        check("...and a pipeline on it reports that, naming the bucket", "unmounted" in r.get("error", ""), r)
         from web import lineage
         check("the lineage node id for an S3 source", autoloader._volume_lineage_id(f"s3://{BUCKET}/in/") == f"volume:s3://{BUCKET}/in")
         check("sync_pipeline_lineage does not choke on an S3 source", autoloader.sync_pipeline_lineage(p) is None)

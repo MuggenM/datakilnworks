@@ -8,7 +8,7 @@ services stack's Garage: `CI_SERVICES=s3 ci/run_test.sh autoloader_gcs`. By hand
   docker run --rm --network <the network garage_up.sh used> -e TEST_S3_ENDPOINT="$GARAGE_ENDPOINT" -e TEST_S3_ACCESS_KEY="$GARAGE_KEY_ID" \
      -e TEST_S3_SECRET_KEY="$GARAGE_SECRET_KEY" -v $PWD/web:/workspace/web -v $PWD/scratch:/workspace/scratch \
      localspark-lakehouse-notebook python /workspace/scratch/test_autoloader_gcs.py
-Covers: mount resolution (explicit id, by-bucket match, first mount), discovery filters (hidden, .tmp/.part, _quarantine),
+Covers: mount resolution (explicit id, by-bucket match, no match refused), discovery filters (hidden, .tmp/.part, _quarantine),
 exactly-once via ETag, schema evolution (a new column), quarantine of a genuinely corrupt object, watch_enabled refused
 (inotify has nothing to watch on GCS), the DuckDB ENDPOINT/SCOPE quirk documented in autoloader_gcs.py (a bucket-scoped
 `gcs` secret honours a custom ENDPOINT; an unscoped one silently talks to real Google instead), and the preview endpoint.
@@ -144,7 +144,7 @@ try:
     r5 = autoloader.run_pipeline_cycle(p["id"])
     check("the quarantined object is not retried on the next cycle", r5.get("files_ingested") == 0 and r5.get("files_quarantined") == 0, r5)
 
-    # mount resolution: explicit id, by-bucket match, first mount
+    # mount resolution: explicit id, by-bucket match, no match refused
     make_bucket("otherbucket")
     put("otherbucket", "z.csv", "id\n1\n")
     mounts.save_mounts([mount("m_other", "otherbucket"), mount("m_landing", "landing")])
@@ -152,6 +152,11 @@ try:
     check("mount is chosen by bucket match when not given explicitly", conn["mount"] == "m_other")
     conn2 = gcs.resolve_connection({"source_volume_path": "gcs://otherbucket/", "source_mount_id": "m_landing"})
     check("an explicit mount id wins even if it doesn't match the bucket (credentials may still work)", conn2["mount"] == "m_landing")
+    try:                                   # another mount's credentials are never sent to a bucket nobody chose them for
+        got = gcs.resolve_connection({"source_volume_path": "gcs://unmounted/", "source_mount_id": ""})["mount"]
+    except gcs.GcsSourceError as e:
+        got = str(e)
+    check("a bucket no mount names, with no mount chosen, is refused (no first-mount fallback)", "unmounted" in got and got not in ("m_other", "m_landing"), got)
     try:
         gcs.resolve_connection({"source_volume_path": "gcs://otherbucket/", "source_mount_id": "ghost"})
         ok = False

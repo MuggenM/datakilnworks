@@ -12854,7 +12854,7 @@
         <div x-show="pipelineRemoteKind()" class="space-y-1.5">
           <label class="block text-slate-400 font-medium mb-1 uppercase text-[10px]">Storage Mount (endpoint &amp; credentials)</label>
           <select x-model="newPipelineForm.source_mount_id" class="w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-3 py-2 text-slate-900 dark:text-white font-medium focus:outline-none focus:border-dbx-orange">
-            <option value="" x-text="'Automatic (a ' + pipelineRemoteKind().toUpperCase() + ' mount for this bucket/container, else the first one)'"></option>
+            <option value="" x-text="'Automatic (the ' + pipelineRemoteKind().toUpperCase() + ' mount for this bucket/container)'"></option>
             <template x-for="m in mountsList.filter(x => (x.type || '').toLowerCase() === pipelineRemoteKind())" :key="m.id">
               <option :value="m.id" x-text="(m.name || m.catalog_name || m.id) + ' (' + ((m.config && (m.config.endpoint || m.config.container)) || pipelineRemoteKind()) + ')'"></option>
             </template>
