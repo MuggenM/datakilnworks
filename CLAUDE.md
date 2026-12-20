@@ -409,7 +409,21 @@ docker compose exec datakilnworks-studio python scratch/test_sql_native_inferenc
 - **Predictions are the model's own or an error** (`serving.score_model`, `PredictionError` = 422; the SQL functions in `ai_sql.py` raise,
   so the query fails: never return a placeholder such as 0.0 or "UNKNOWN"). Every input the model names must be in every record (nothing is
   filled in, text never becomes NaN), a probability only comes from `predict_proba`, no probability = no confidence or alert level, and a
-  model file must belong to the version. `DEMO_VERSIONS` (exact name + run id, only
+  model file must belong to the version. **Notebooks** (design `docs/superpowers/specs/2026-12-20-model-functions-in-notebooks-design.md`):
+  `web/kernel_model_functions.py` (self-contained, no `web.*` import) registers the seven functions as Arrow UDFs (no parameter types: a
+  STRUCT or text; DuckDB leaves NULL rows out) on the kernel's connection, local kernels as startup file `02_dkw_models.py`
+  (`kernel_launch`, env `DKW_KERNEL_MODEL_FUNCTIONS`), sandboxed ones from `sandbox/shim.py` (mounted at `/opt/runner`); each 2,048-row
+  vector is ONE `POST /api/kernel/model-functions` (kernel API token, `PATH_PREFIXES` `/api/kernel/`, allowed from the sandbox's address;
+  at most 5,000 calls) = `ai_sql.apply(function, calls)`, the SQL editor's rules with one `score_model` per model; the seven scalar
+  functions go through `apply` too. **sqlglot reads `predict(...)` as BigQuery's ML.PREDICT** and wrote it back as `PREDICT(MODEL ...)`
+  (DuckDB: "Type with name MODEL does not exist"), so every rewritten query with predict() failed (a masked user, a sandboxed query sent
+  to the studio, any `spark.sql` in a notebook: SQLFrame rewrites every query): `plain_predict_in_sqlglot()` in the kernel file (the
+  studio calls it from `web/sqlglot_compat.py`, imported by `web/governance/__init__.py`) writes it back as a plain call in every
+  generator but BigQuery's. **sqlglot 30 caches each generator's dispatch table at first use** (`sqlglot.generator._DISPATCH_CACHE`):
+  a change to `TRANSFORMS` after a dialect's first query is silently ignored, so the function changes every loaded generator class and
+  clears that cache (both shims make their SQLFrame session before the model functions load). `spark.sql` is Spark SQL: features are
+  `named_struct(...)` there, `{...}` only in `%sql` / `conn.sql`. Test:
+  `scratch/test_model_functions_notebooks.py`, section 2b of `test_notebook_sandbox.py`. `DEMO_VERSIONS` (exact name + run id, only
   without a model file) are the two sample formulas: `demo: true` in answers, `DEMO: ` in SQL texts, refused by `predict_score` /
   `ai_score`. Never match a model by words in its name. Test: `scratch/test_honest_predictions.py`.
   **Users' own models run only in the model runner** (`model_runner/`, compose service `model-runner`; design

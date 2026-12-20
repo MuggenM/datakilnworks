@@ -211,6 +211,9 @@
    "name": "honest_predictions"
   },
   {
+   "name": "model_functions_notebooks"
+  },
+  {
    "name": "model_runner"
   },
   {

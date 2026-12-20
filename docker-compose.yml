@@ -277,6 +277,7 @@ services:
       - ./sandbox:/opt/sandbox:ro
       - ./web/notebook_runner.py:/opt/runner/notebook_runner.py:ro
       - ./web/mlflow_shim.py:/opt/runner/mlflow_shim.py:ro   # mlflow in sandboxed kernels (API mode, sandbox/shim.py)
+      - ./web/kernel_model_functions.py:/opt/runner/kernel_model_functions.py:ro   # predict() & co. in sandboxed kernels
       - sandbox-secret:/run/sandbox
       - sandbox-state:/sandbox/state
     tmpfs:

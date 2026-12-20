@@ -159,6 +159,23 @@ def main():
         out, _ = bob.run("print('masking notice shown')\nconn.sql('select email from hr.employees').df()")
         check("the kernel says masking applies", True)
 
+        print("\n2b. Model functions in the sandboxed kernel (scored by the studio, web/kernel_model_functions.py)")
+        F = "{'tenure_years': 0.5, 'salary': 40000, 'satisfaction_score': 0.2, 'overtime_hours': 20}"
+        out, _ = bob.run(f"print(conn.sql(\"select predict('employee_turnover_predictor', {F}) p\").fetchall())")
+        check("predict() on plain values (runs in the kernel, scored by the studio)", "DEMO: " in out and "Error" not in out, out)
+        out, _ = bob.run("spark.createDataFrame([(0.5, 40000, 0.2, 20), (9.0, 90000, 0.9, 0)], "
+                         "['tenure_years', 'salary', 'satisfaction_score', 'overtime_hours']).createOrReplaceTempView('people')\n"
+                         "print(conn.sql(\"select predict('employee_turnover_predictor', {'tenure_years': tenure_years, 'salary': salary, "
+                         "'satisfaction_score': satisfaction_score, 'overtime_hours': overtime_hours}) p from people\").fetchall())")
+        check("predict() on a DataFrame", out.count("DEMO: ") == 2 and "Error" not in out, out)
+        out, _ = bob.run("print(spark.sql(\"select predict('employee_turnover_predictor', named_struct('tenure_years', 0.5, 'salary', 40000, "
+                         "'satisfaction_score', 0.2, 'overtime_hours', 20)) as p\").collect())")
+        check("predict() in spark.sql (Spark SQL: named_struct; SQLFrame rewrites the query with sqlglot)", "DEMO: " in out and "Error" not in out, out)
+        out, _ = bob.run(f"print(conn.sql(\"select predict('employee_turnover_predictor', {F}) p from hr.employees\").fetchall())")
+        check("predict() in a query on a warehouse table only (sent to the studio)", out.count("DEMO: ") == 3 and "Error" not in out, out)
+        out, _ = bob.run("print(conn.sql(\"select predict('employee_turnover_predictor', {'tenure_years': 0.5})\").fetchall())")
+        check("a missing input fails with the SQL editor's text", "No prediction from 'employee_turnover_predictor'" in out, out)
+
         print("\n3. The sandbox holds no data or secrets")
         out, _ = bob.run("import os\nprint('WH', os.listdir('/workspace/warehouse'), os.listdir('/workspace/notebooks'))")
         check("the warehouse and notebooks folders in the sandbox are empty (nothing is mounted)", "WH [] []" in out, out)

@@ -27,7 +27,7 @@ logger = logging.getLogger("localspark.kernel_api_token")
 
 AUDIENCE = "dkw-kernel-api"
 TOKEN_NAME = ".dkw_api_token"
-PATH_PREFIXES = ("/api/2.0/mlflow/",)
+PATH_PREFIXES = ("/api/2.0/mlflow/", "/api/kernel/")   # MLflow, and the model functions of notebooks
 ROLES = ("admin", "power_user", "user")
 
 

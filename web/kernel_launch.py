@@ -7,7 +7,7 @@ group: the warehouse data group only) and execve()s ipykernel with a clean, allo
 /proc/self/environ of the kernel holds only that environment, not the studio's (which carries tokens).
 
 argv: kernel_launch.py <connection_file>
-env:  DKW_KERNEL_UID, DKW_KERNEL_GID, DKW_KERNEL_HOME, DKW_KERNEL_SHIM, DKW_KERNEL_HISTORY_HOOK (from the kernelspec)
+env:  DKW_KERNEL_UID, DKW_KERNEL_GID, DKW_KERNEL_HOME, DKW_KERNEL_SHIM, DKW_KERNEL_HISTORY_HOOK, DKW_KERNEL_MODEL_FUNCTIONS (from the kernelspec)
 """
 
 import os
@@ -75,7 +75,8 @@ ipy_fd = _subdir(home_fd, ".ipython")
 prof_fd = _subdir(ipy_fd, "profile_default")
 startup_fd = _subdir(prof_fd, "startup")
 for src, name in ((os.environ.get("DKW_KERNEL_SHIM", ""), "00_dkw_shim.py"),
-                  (os.environ.get("DKW_KERNEL_HISTORY_HOOK", ""), "01_dkw_history.py")):
+                  (os.environ.get("DKW_KERNEL_HISTORY_HOOK", ""), "01_dkw_history.py"),
+                  (os.environ.get("DKW_KERNEL_MODEL_FUNCTIONS", ""), "02_dkw_models.py")):     # predict() & co. (web/kernel_model_functions.py)
     if src and os.path.isfile(src):
         with open(src, "rb") as f:
             _write_file(startup_fd, name, f.read(), 0o600)

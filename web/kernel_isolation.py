@@ -41,6 +41,7 @@ HOME_ROOT = os.getenv("NOTEBOOK_KERNEL_HOME_ROOT", "/var/lib/dkw-kernels")
 KERNELSPEC_ROOT = os.getenv("NOTEBOOK_KERNELSPEC_ROOT", os.path.join(sys.prefix, "share", "jupyter", "kernels"))
 LAUNCHER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "kernel_launch.py")
 HISTORY_HOOK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "kernel_history_hook.py")
+MODEL_FUNCTIONS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "kernel_model_functions.py")
 SHIM = os.getenv("NOTEBOOK_KERNEL_SHIM", "/root/.ipython/profile_default/startup/00_dkw_shim.py")
 DATA_GID = int(os.getenv("NOTEBOOK_KERNEL_DATA_GID", "20000"))
 PORTAL_UID = 29998                  # user and group of the supplier portal's container (docker-compose.yml, Helm chart): never a notebook user's
@@ -130,7 +131,8 @@ def kernelspec_for(owner: str) -> str:
         "display_name": f"Python 3 (Data Kiln Works, uid {uid})",
         "language": "python",
         "env": {"DKW_KERNEL_UID": str(uid), "DKW_KERNEL_GID": str(DATA_GID), "DKW_KERNEL_HOME": home_for(uid),
-                "DKW_KERNEL_SHIM": SHIM, "DKW_KERNEL_HISTORY_HOOK": HISTORY_HOOK, "DKW_KERNEL_DUCKDB_EXT": EXT_SHARED,
+                "DKW_KERNEL_SHIM": SHIM, "DKW_KERNEL_HISTORY_HOOK": HISTORY_HOOK, "DKW_KERNEL_MODEL_FUNCTIONS": MODEL_FUNCTIONS,
+                "DKW_KERNEL_DUCKDB_EXT": EXT_SHARED,
                 "DKW_KERNEL_API_URL": _api_url()},
     }
     path = os.path.join(spec_dir, "kernel.json")

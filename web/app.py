@@ -251,14 +251,14 @@ app.include_router(portal_admin_module.router)            # /api/portal/* : audi
 @app.middleware("http")
 async def _sandbox_isolation(request: Request, call_next):
     """
-    Kernels in the notebook sandbox may only call /api/sandbox/* and /api/2.0/mlflow/* (with the kernel API token: MLflow routes
-    only, web/kernel_api_token.py). Without this, a credential-less request from a kernel
+    Kernels in the notebook sandbox may only call /api/sandbox/*, /api/2.0/mlflow/* and /api/kernel/* (the last two with the kernel
+    API token: MLflow routes and the notebook model functions only, web/kernel_api_token.py). Without this, a credential-less request from a kernel
     would be the local admin in the default single-user mode and could read unmasked data through any other route.
     """
     path = request.url.path
-    if not (path.startswith("/api/sandbox/") or path.startswith("/api/2.0/mlflow/")) \
+    if not (path.startswith("/api/sandbox/") or path.startswith("/api/2.0/mlflow/") or path.startswith("/api/kernel/")) \
             and sandbox_client.is_sandbox_peer(request.client.host if request.client else None):
-        return JSONResponse(status_code=403, content={"detail": "Notebook sandboxes may only use /api/sandbox/* and the MLflow API."})
+        return JSONResponse(status_code=403, content={"detail": "Notebook sandboxes may only use /api/sandbox/*, the MLflow API and the model functions."})
     return await call_next(request)
 
 
@@ -9737,6 +9737,31 @@ async def configure_model_serving_endpoint(name: str, payload: Dict[str, Any], c
     except Exception as e:
         logger.error(f"Error configuring model serving: {e}")
         raise HTTPException(status_code=400, detail=str(e))
+
+
+MODEL_FUNCTION_MAX_CALLS = 5000
+
+
+@app.post("/api/kernel/model-functions")
+async def kernel_model_functions_endpoint(request: Request, payload: Dict[str, Any]):
+    """predict() & co. for notebooks: one DuckDB vector of (model, features) calls, scored with the SQL editor's own rules
+    (web/ai_sql.apply), one scoring call per model. Any signed-in user, like the SQL editor; a kernel's API token reaches it too
+    (web/kernel_api_token.PATH_PREFIXES), from a local or a sandboxed kernel (web/kernel_model_functions.py)."""
+    await get_current_user(request)
+    from web import ai_sql
+    function, calls = payload.get("function"), payload.get("calls")
+    if function not in ai_sql.FUNCTIONS:
+        raise HTTPException(status_code=400, detail=f"unknown model function {str(function)[:40]!r}")
+    if not isinstance(calls, list) or any(not isinstance(c, list) or len(c) != 2 for c in calls):
+        raise HTTPException(status_code=400, detail="calls must be a list of [model, features] pairs")
+    if len(calls) > MODEL_FUNCTION_MAX_CALLS:
+        raise HTTPException(status_code=400, detail=f"at most {MODEL_FUNCTION_MAX_CALLS} calls per request")
+    try:
+        return {"values": await asyncio.to_thread(ai_sql.apply, function, [tuple(c) for c in calls])}
+    except HTTPException:
+        raise
+    except Exception as e:          # the SQL editor's own text: a missing input, an unknown model, a demo refusal
+        raise HTTPException(status_code=422, detail=str(e))
 
 
 @app.post("/api/models/{name}/score")

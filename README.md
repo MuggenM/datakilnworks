@@ -332,6 +332,10 @@ docker compose up -d
 * **A prediction or an error**: predictions come from the chosen model version, never from a substitute. Your own scikit-learn, XGBoost
   and LightGBM models run only in the `model-runner` container (no network, no data, no keys, one process and user per model file),
   because loading a model file runs its code. Missing inputs are never filled in, and a failed prediction stops a SQL query. The two sample models are demo formulas and are labelled as such.
+* **Model functions in notebooks too**: `predict()`, `predict_score()`, `ai_predict()`, `ai_score()`, `ai_classify()`, `ai_explain()` and
+  `ai_query()` with a registered model work in `%sql` and `spark.sql(...)` in every notebook, on warehouse tables, DataFrames and plain
+  values, with the SQL editor's answers and errors. The studio scores them, a batch of rows per call (`ai_query` with an LLM stays in the SQL editor).
+  `%sql` is DuckDB SQL (features as `{'income': income}`); `spark.sql(...)` is Spark SQL (`named_struct('income', income)`).
 * **`ai_query` with a local LLM**: `ai_query('<model>', <text>)` in the SQL editor asks a local OpenAI-compatible server (an IP address on a
   private network, NetBird or this machine; never a cloud key), for admins and power users only, with only the models an admin allowed,
   at most 100 calls and 120 s per query (`AI_QUERY_MAX_CALLS`, `AI_QUERY_TIMEOUT`). Masks and row filters apply before a value is sent.
