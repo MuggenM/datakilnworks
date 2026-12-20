@@ -589,6 +589,24 @@ def _load_mlflow():
     return module
 
 
+def _load_model_functions():
+    """web/kernel_model_functions.py (mounted read-only, DKW_MODEL_FUNCTIONS): predict() and the other model functions on this
+    kernel's connection, scored by the studio (POST /api/kernel/model-functions) as this kernel's user, a vector of rows per call.
+    A query sent whole to the studio uses the studio's own functions."""
+    path = os.environ.get("DKW_MODEL_FUNCTIONS", "")
+    if not path or not os.path.isfile(path) or not os.environ.get("DKW_KERNEL_API_URL"):
+        return
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("dkw_model_functions", path)
+    module = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(module)
+        module.register(_local)
+    except Exception as exc:
+        print(f"⚠️ Model functions (predict() & co.) are not available in this notebook: {exc}")
+
+
+_load_model_functions()
 _mlflow = _load_mlflow()
 if _mlflow is not None and ipy is not None:
     ipy.user_ns.update({"mlflow": _mlflow, "MlflowClient": _mlflow.MlflowClient})

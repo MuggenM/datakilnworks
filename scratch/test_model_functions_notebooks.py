@@ -91,6 +91,14 @@ try:
     check("FUNCTIONS names the seven with their types", ai_sql.FUNCTIONS == {"predict": "VARCHAR", "predict_score": "DOUBLE", "ai_predict": "VARCHAR",
           "ai_score": "DOUBLE", "ai_classify": "VARCHAR", "ai_explain": "VARCHAR", "ai_query": "VARCHAR"}, getattr(ai_sql, "FUNCTIONS", None))
 
+    print("SQL the studio rewrites keeps predict() (sqlglot read it as BigQuery's ML.PREDICT and wrote PREDICT(MODEL ...))")
+    import sqlglot  # noqa: E402
+    import web.governance  # noqa: E402,F401
+    for src, want in (("select predict('m', {'a': 1}) from t", "SELECT PREDICT('m', {'a': 1}) FROM t"),
+                      ("select predict(m, x) as p from t where predict(m, x) = '1'", "SELECT PREDICT(m, x) AS p FROM t WHERE PREDICT(m, x) = '1'")):
+        got = sqlglot.parse_one(src, read="duckdb").sql("duckdb")
+        check(f"rewritten predict() stays a plain call: {want}", got == want, got)
+
     print("the route")
     post = lambda body, cl=C, **kw: cl.post("/api/kernel/model-functions", json=body, **kw)
     r = post({"function": "predict", "calls": [["clf", R1], ["clf", R2], [None, R1]]})

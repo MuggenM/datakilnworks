@@ -48,6 +48,7 @@ MAX_KERNELS = int(os.getenv("SANDBOX_MAX_KERNELS", "32"))
 IDLE_SECONDS = int(os.getenv("SANDBOX_IDLE_SECONDS", "3600"))
 GATEWAY_URL = os.getenv("SANDBOX_GATEWAY_URL", "http://datakilnworks-studio:8000").rstrip("/")
 MLFLOW_SHIM = os.getenv("SANDBOX_MLFLOW_SHIM", "/opt/runner/mlflow_shim.py")   # web/mlflow_shim.py, mounted read-only
+MODEL_FUNCTIONS = os.getenv("SANDBOX_MODEL_FUNCTIONS", "/opt/runner/kernel_model_functions.py")   # web/kernel_model_functions.py, read-only
 MAX_ROWS = os.getenv("SANDBOX_MAX_ROWS", "1000000")
 
 logger = logging.getLogger("sandbox")
@@ -185,7 +186,7 @@ class SandboxKernel(KernelSession):
             "MPLCONFIGDIR": os.path.join(self.home, ".mpl"), "IPYTHONDIR": os.path.join(self.home, ".ipython"),
             "SANDBOX_UID": str(self.uid), "SANDBOX_SHIM": os.path.join(HERE, "shim.py"),
             "DKW_GATEWAY_URL": GATEWAY_URL, "DKW_TOKEN_FILE": os.path.join(TOKENS, str(self.uid)), "DKW_MAX_ROWS": MAX_ROWS,
-            "DKW_KERNEL_API_URL": GATEWAY_URL, "DKW_MLFLOW_SHIM": MLFLOW_SHIM,
+            "DKW_KERNEL_API_URL": GATEWAY_URL, "DKW_MLFLOW_SHIM": MLFLOW_SHIM, "DKW_MODEL_FUNCTIONS": MODEL_FUNCTIONS,
             "PYTHONUNBUFFERED": "1",
         }
         return {"env": env}

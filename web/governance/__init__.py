@@ -8,3 +8,5 @@ Modules
   classify     column-name heuristics that suggest tags
   routes       FastAPI router mounted under /api/governance
 """
+
+from web import sqlglot_compat  # noqa: E402,F401  (predict() survives a rewrite: see the module)

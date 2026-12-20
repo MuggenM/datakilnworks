@@ -48,6 +48,9 @@ EXTRA_SANDBOX_MOUNTS=()
 if [ -f "$ROOT/web/mlflow_shim.py" ]; then
   EXTRA_SANDBOX_MOUNTS+=(-v "$ROOT/web/mlflow_shim.py:/opt/runner/mlflow_shim.py:ro")
 fi
+if [ -f "$ROOT/web/kernel_model_functions.py" ]; then
+  EXTRA_SANDBOX_MOUNTS+=(-v "$ROOT/web/kernel_model_functions.py:/opt/runner/kernel_model_functions.py:ro")
+fi
 
 docker run -d --name "${P}_sandbox" --network "${P}_net" --network-alias notebook-sandbox --dns-search . \
   -e SANDBOX_GATEWAY_URL=http://datakilnworks-studio:8000 -e SANDBOX_MAX_ROWS="${SANDBOX_MAX_ROWS:-1000000}" \
