@@ -316,7 +316,9 @@ def extract_schema_context(conn=None, can_read=None) -> Dict[str, Any]:
             if tbl_name.startswith("__") or tbl_name.startswith("sqlite_") or (can_read is not None and not can_read(cat_name, schema_name, tbl_name)):
                 continue
 
-            full_ident = f"{cat_name}.{schema_name}.{tbl_name}" if cat_name != "warehouse" else tbl_name
+            # Always catalog.schema.table: the prompt asks for full names, and a bare name for the default catalog's tables made
+            # models conclude there was no `warehouse` catalog and hid the schema (warehouse.dbt tables are not in dbo).
+            full_ident = f"{cat_name}.{schema_name}.{tbl_name}"
             columns = [{"name": cname, "type": ctype, "nullable": True} for cname, ctype in zip(col_names, col_types)]
             col_defs = ", ".join([f"{c['name']} {c['type']}" for c in columns])
 

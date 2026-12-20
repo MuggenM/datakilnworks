@@ -97,6 +97,10 @@ path, body = fake.posts[-1] if fake.posts else ("", {})
 check("...the request went to the configured server with the allowed model", path == "/v1/chat/completions" and body.get("model") == "small-model", (path, body.get("model")))
 msgs = body.get("messages") or [{}]
 check("...the schema (table orders, its columns) is in the system prompt", msgs[0].get("role") == "system" and "orders" in msgs[0].get("content", "") and "amount" in msgs[0].get("content", ""), msgs[0].get("content", "")[:300])
+check("...the table is named in full, catalog and schema included (a bare name made models think there was no warehouse catalog)",
+      "Table: warehouse.dbo.orders (" in msgs[0].get("content", ""), msgs[0].get("content", "")[:300])
+check("...and Ask Data's table list names it in full too", any(t.get("name") == "warehouse.dbo.orders" for t in ADMIN.get("/api/genie/config").json().get("tables", [])),
+      ADMIN.get("/api/genie/config").json().get("tables"))
 check("...no demo table is named in the prompt", "silver_employees" not in json.dumps(body) and "nyse_tickers" not in json.dumps(body))
 check("...the question is the user's message", msgs[-1].get("role") == "user" and "count the rows of the table orders" in msgs[-1].get("content", ""), msgs[-1])
 fake.content = "Here you go:\n```sql\nSELECT count(*) FROM orders\n```"
