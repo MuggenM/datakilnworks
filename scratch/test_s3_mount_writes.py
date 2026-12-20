@@ -75,6 +75,18 @@ check("an INSERT after another sync works too", st == 200 and j.get("success"), 
 st, j = sql("CREATE TABLE landing.dbo.nope AS SELECT 1 AS x")
 check("the read-only mount refuses a CREATE", not j.get("success") and not s3.list_objects_v2(Bucket=RO).get("Contents"), j)
 
+print("a mount's views stay in its own catalog")
+import io, pyarrow as pa, pyarrow.parquet as pq  # noqa: E402
+buf = io.BytesIO(); pq.write_table(pa.table({"k": [1, 2]}), buf)
+s3.put_object(Bucket=RW, Key="loose_file.parquet", Body=buf.getvalue())
+mount_rw = [m for m in mounts.load_mounts() if m["id"] == "m_rw"][0]
+check("the mount's views are registered again", mounts.attach_mount_to_duckdb(conn, mount_rw, force_reconnect=True))
+leaked = conn.con.execute("SELECT schema_name, view_name FROM duckdb_views() WHERE database_name = 'warehouse' AND view_name LIKE 'lake%'").fetchall()
+check("no shortcut view of the mount in the default catalog (warehouse.dbo.lake_<table> was open to every user's listings, the mount was not)",
+      not leaked, leaked)
+st, j = sql("SELECT count(*) AS c FROM lake.dbo.rustfs_test")
+check("the mount's own table still reads", st == 200 and j.get("success") and (j.get("rows") or [{}])[0].get("c") == 11, j)
+
 print("a catalog that was really deleted still goes")
 check("the extra warehouse catalog was attached", "gone" in conn._catalogs, list(conn._catalogs))
 warehouses.save_catalogs([c for c in warehouses.load_catalogs() if c["id"] != "gone"])
