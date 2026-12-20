@@ -101,6 +101,10 @@ check("...the table is named in full, catalog and schema included (a bare name m
       "Table: warehouse.dbo.orders (" in msgs[0].get("content", ""), msgs[0].get("content", "")[:300])
 check("...and Ask Data's table list names it in full too", any(t.get("name") == "warehouse.dbo.orders" for t in ADMIN.get("/api/genie/config").json().get("tables", [])),
       ADMIN.get("/api/genie/config").json().get("tables"))
+sp = msgs[0].get("content", "")
+check("...it says where DuckDB lists the tables (information_schema.tables with table_catalog / table_schema / table_name; duckdb_tables() "
+      "shows no lakehouse table, they are views) and that row counts need COUNT(*)",
+      all(w in sp for w in ("information_schema.tables", "table_catalog", "table_schema", "table_name", "VIEW", "COUNT(*)")) and "duckdb_tables" not in sp, sp[-700:])
 check("...no demo table is named in the prompt", "silver_employees" not in json.dumps(body) and "nyse_tickers" not in json.dumps(body))
 check("...the question is the user's message", msgs[-1].get("role") == "user" and "count the rows of the table orders" in msgs[-1].get("content", ""), msgs[-1])
 fake.content = "Here you go:\n```sql\nSELECT count(*) FROM orders\n```"
