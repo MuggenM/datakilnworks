@@ -89,6 +89,33 @@ check("...through the Python the runner prepared for them", "/opt/x/python scrat
 check("...with its environment", u.env.get("PYTHONPATH") == "/opt/pw", u.env.get("PYTHONPATH"))
 check("their screenshot folder exists", os.path.isdir(u.env["ARTIFACT_DIR"]), u.env["ARTIFACT_DIR"])
 
+print("browser tests in their own network namespace")
+# Chromium aborts every request in flight (net::ERR_NETWORK_CHANGED, "Failed to fetch" in the page) when the machine's interfaces
+# change, and other jobs start containers and networks all the time: the gate's flaky browser tests (2026-12-20).
+PREFIX = ["pasta-like", "--"]
+njobs = rl.build_jobs(plan, ("ui",), ui=("/opt/x/python", {}), netns=PREFIX)
+n = [j for j in njobs if j.name == "csp_ui"][0]
+check("with isolation a browser job runs inside the wrapper", n.cmd[:len(PREFIX)] == PREFIX and n.cmd[len(PREFIX):] == u.cmd, n.cmd)
+check("...every browser job", all(j.cmd[:len(PREFIX)] == PREFIX for j in njobs), [j.name for j in njobs if j.cmd[:len(PREFIX)] != PREFIX])
+check("...and only browser jobs", all(j.cmd[:len(PREFIX)] != PREFIX for j in rl.build_jobs(plan, ("tests", "host", "static"), netns=PREFIX)))
+check("without isolation the command is unchanged", u.cmd[0] == "bash", u.cmd)
+os.environ["DKW_UI_NETNS"] = "off"
+check("DKW_UI_NETNS=off switches it off", rl.netns_prefix() is None)
+del os.environ["DKW_UI_NETNS"]
+real = rl.netns_prefix()
+if real is None:
+    print("  [SKIP] pasta is not available or refused here: the real namespace is not tried")
+else:
+    import http.server, threading as _th
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler)
+    _th.Thread(target=srv.serve_forever, daemon=True).start()
+    port = srv.server_port
+    probe = ("test \"$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6)\" = 1 || { echo '  [FAIL] ipv6 is on'; exit 1; }; "
+             "for i in $(seq 1 30); do curl -sf -o /dev/null http://localhost:%d/ && exit 0; sleep 0.2; done; echo '  [FAIL] localhost unreachable'; exit 1" % port)
+    res = rl.run_jobs([rl.Job(kind="ui", name="ns", cmd=real + ["bash", "-c", probe], timeout=60)], parallel=1, outdir=tmp, say=quiet)
+    check("a wrapped job runs with IPv6 off and reaches a server on the host's localhost", res[0].status == "passed", open(res[0].log).read()[-300:])
+    srv.shutdown()
+
 print("browser test limit")
 stamp2 = os.path.join(tmp, "stamps2"); open(stamp2, "w").close()
 w2 = lambda n: f"echo start {n} $(date +%s.%N) >> {stamp2}; sleep 1; echo end {n} $(date +%s.%N) >> {stamp2}"
