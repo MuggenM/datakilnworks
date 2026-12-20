@@ -39,7 +39,7 @@ folder where Python has no venv module); an older Playwright here lost the page'
 Logs go to ci/.local/<time>/ (git-ignored; ci/.local/last points to the newest): one file per job, results.json, summary.txt.
 Environment: DOCKER_NETWORK (default datakilnworks_default when that network exists: a plain `docker run` here has no internet),
 UI_SLOW (scales the browser scripts' fixed waits; unset = 1), CI_IMAGE (default localspark-lakehouse-notebook)."""
-import argparse, json, os, re, shlex, signal, subprocess, sys, threading, time
+import argparse, json, os, re, shlex, shutil, signal, subprocess, sys, threading, time
 from dataclasses import dataclass, field
 from typing import Callable, List, Optional
 
@@ -352,7 +352,28 @@ def _kind_cleanup(job):
     subprocess.run(["pkill", "-f", "kubectl port-forward -n dkw svc/dkw 18891"], capture_output=True)
 
 
-def build_jobs(plan, kinds=DEFAULT_KINDS, network=None, ui=("/usr/bin/python3", {}), kind_path=None):
+# Browser tests run in their own network namespace: Chromium aborts every request in flight (net::ERR_NETWORK_CHANGED, "Failed to
+# fetch" in the page) whenever the machine's interfaces change, and the other jobs start containers and networks all the time (found
+# 2026-12-20: 321 of 840 requests failed in a burst loop while containers started; 0 inside the namespace). pasta gives the test its
+# own namespace with the host's listening ports forwarded to its localhost (-T auto: picked up within a second as studios start);
+# IPv4 only, and IPv6 switched off before the test starts, or the kernel's link-local address on pasta's own interface is one more
+# change a second later (and `localhost` would go to ::1, where the studios do not listen). DKW_UI_NETNS=off: run them as before.
+NETNS_IPV6_OFF = 'sysctl -qw net.ipv6.conf.all.disable_ipv6=1 net.ipv6.conf.default.disable_ipv6=1 && exec "$@"'
+
+
+def netns_prefix():
+    """The command prefix that runs a browser job in its own network namespace, or None (no pasta, refused, DKW_UI_NETNS=off)."""
+    if os.environ.get("DKW_UI_NETNS", "").lower() in ("off", "0", "no", "false") or not shutil.which("pasta"):
+        return None
+    prefix = ["pasta", "--quiet", "--config-net", "--ipv4-only", "-T", "auto", "--", "sh", "-c", NETNS_IPV6_OFF, "netns"]
+    try:
+        ok = subprocess.run(prefix + ["true"], capture_output=True, timeout=30).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        ok = False
+    return prefix if ok else None
+
+
+def build_jobs(plan, kinds=DEFAULT_KINDS, network=None, ui=("/usr/bin/python3", {}), kind_path=None, netns=None):
     jobs = []
     base_env = {"PATH": os.path.join(ROOT, "ci", "bin") + os.pathsep + os.environ.get("PATH", ""), "CI_IMAGE": IMAGE,
                 "PYTHONUNBUFFERED": "1", "NODE_OPTIONS": "--dns-result-order=ipv4first"}
@@ -393,7 +414,7 @@ def build_jobs(plan, kinds=DEFAULT_KINDS, network=None, ui=("/usr/bin/python3", 
             else:
                 env.update(net)
                 cmd = ["bash", "-c", body]
-            jobs.append(Job("ui", name, cmd, env, frozenset(res), TIMEOUTS["ui"], _cleanup, _literals(src)))
+            jobs.append(Job("ui", name, list(netns or []) + cmd, env, frozenset(res), TIMEOUTS["ui"], _cleanup, _literals(src)))
     if "supply" in kinds:
         sock = f"/run/user/{os.getuid()}/docker.sock"
         extra = {"IMAGE": IMAGE, **net, **({"DOCKER_SOCKET_PATH": sock} if os.path.exists(sock) else {})}
@@ -534,7 +555,12 @@ def main(argv=None):
     kpath = kind_path() if "kind" in kinds else None
     if "kind" in kinds and not kpath:
         print("the cluster test needs kind, kubectl and helm (PATH or ~/.local/bin) and Docker that is not rootless: not run here")
-    jobs = build_jobs(plan, kinds, network, ui, kind_path=kpath)
+    netns = netns_prefix() if "ui" in kinds and not a.list else None
+    if "ui" in kinds and not a.list:
+        print("browser tests: own network namespace (pasta)" if netns else
+              "browser tests: NOT in their own network namespace (no working pasta, or DKW_UI_NETNS=off): other jobs' containers can "
+              "abort their requests (Failed to fetch)")
+    jobs = build_jobs(plan, kinds, network, ui, kind_path=kpath, netns=netns)
     if a.failed and not os.path.exists(os.path.join(last, "results.json")):
         ap.error("no earlier run (ci/.local/last/results.json)")
     jobs = select(jobs, a.patterns, last if a.failed else None)
@@ -692,7 +718,11 @@ def _gate(a, gdir):
         if network is None and subprocess.run(["docker", "network", "inspect", "datakilnworks_default"], capture_output=True).returncode == 0:
             network = "datakilnworks_default"
         plan = json.load(open(os.path.join(src, "ci", "plan.json")))
-        all_jobs = build_jobs(plan, gate_kinds(kpath), network, prepare_ui_python(), kind_path=kpath)
+        netns = netns_prefix()
+        print("browser tests: own network namespace (pasta)" if netns else
+              "browser tests: NOT in their own network namespace (no working pasta, or DKW_UI_NETNS=off): other jobs' containers can "
+              "abort their requests (Failed to fetch)")
+        all_jobs = build_jobs(plan, gate_kinds(kpath), network, prepare_ui_python(), kind_path=kpath, netns=netns)
         jobs = select(gate_pending(gdir, key, all_jobs), a.patterns)
         try:
             took = {(r["kind"], r["name"]): r["seconds"] for r in json.load(open(os.path.join(LOCAL_DIR, "last", "results.json")))}
