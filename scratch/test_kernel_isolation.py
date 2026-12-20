@@ -198,6 +198,9 @@ with open(old_shim, "w") as f:
 alice.restart(timeout=30)
 out, errs, _ = run(alice, "import os; print(sorted(os.listdir(os.path.expanduser('~/.ipython/profile_default/startup'))))")
 check("the old shim name is removed from the kernel's startup folder", "00_databricks_shim.py" not in out and "00_dkw_shim.py" in out, out + str(errs)[:300])
+check("the model functions are a startup file of the kernel (02_dkw_models.py, after the shim)", "02_dkw_models.py" in out, out)
+out, errs, _ = run(alice, "print(duckrun_conn.con.execute(\"SELECT typeof(predict('m', NULL::VARCHAR)), typeof(predict_score('m', NULL::VARCHAR))\").fetchall())")
+check("...and predict() / predict_score() exist on the notebook's connection", "[('VARCHAR', 'DOUBLE')]" in out, out + str(errs)[:300])
 
 # a planted symlink in alice's home does not redirect root's writes
 target = os.path.join(ROOT, "victim")

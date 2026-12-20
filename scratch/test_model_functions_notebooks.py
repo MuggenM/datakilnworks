@@ -123,6 +123,68 @@ try:
 finally:
     serving.score_model = _real_score
 
+print("in a kernel: web/kernel_model_functions.py against a live studio")
+import datetime, decimal, importlib.util, threading, time  # noqa: E402
+import duckdb, requests, uvicorn  # noqa: E402
+PORT = 18000 + os.getpid() % 1000
+server = uvicorn.Server(uvicorn.Config(app_module.app, host="127.0.0.1", port=PORT, log_level="warning"))
+threading.Thread(target=server.run, daemon=True).start()
+for _ in range(100):
+    try:
+        if requests.get(f"http://127.0.0.1:{PORT}/healthz", timeout=1).ok: break
+    except requests.RequestException: pass
+    time.sleep(0.2)
+HOME = f"{TMP}/kernelhome"; os.makedirs(HOME)
+with open(f"{HOME}/.dkw_api_token", "w") as fh: fh.write(kernel_api_token.mint("admin"))
+os.environ.update(HOME=HOME, DKW_KERNEL_API_URL=f"http://127.0.0.1:{PORT}")
+spec = importlib.util.spec_from_file_location("kmf", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "web", "kernel_model_functions.py"))
+kmf = importlib.util.module_from_spec(spec); spec.loader.exec_module(kmf)
+k = duckdb.connect(); kmf.register(k)
+seen = []
+_real_apply = ai_sql.apply
+def _recording(function, calls):
+    seen.append((function, list(calls))); return _real_apply(function, calls)
+ai_sql.apply = _recording
+def q(sql):
+    try: return True, k.execute(sql).fetchall()
+    except Exception as e: return False, str(e)
+try:
+    check("predict on plain values", q("SELECT predict('clf', {'a': 11.0, 'b': 1.0})") == (True, [("1",)]), q("SELECT predict('clf', {'a': 11.0, 'b': 1.0})"))
+    ok, rows = q("SELECT predict_score('clf', {'a': 11.0, 'b': 1.0})")
+    check("predict_score is a DOUBLE with the studio's value", ok and isinstance(rows[0][0], float) and abs(rows[0][0] - ai_sql.predict_score_scalar("clf", R1)) < 1e-9, rows)
+    seen.clear()
+    ok, rows = q("SELECT predict('clf', {'a': (i % 13)::DOUBLE, 'b': (i % 2)::DOUBLE}) AS p FROM range(5000) t(i) ORDER BY i")
+    want = _real_apply("predict", [("clf", {"a": float(i % 13), "b": float(i % 2)}) for i in range(5000)])
+    check("5,000 rows of a STRUCT column: the studio's values, in order", ok and [r[0] for r in rows] == want, (ok, str(rows)[:200]))
+    check("...in a few batches, never one call per row", 1 <= len(seen) <= 5 and sum(len(c) for _, c in seen) == 5000, [len(c) for _, c in seen])
+    seen.clear()
+    ok, rows = q("SELECT predict('clf', {'a': 11.0::DECIMAL(10,2), 'b': 1.0, 'd': DATE '2026-01-02', 't': TIMESTAMP '2026-01-02 03:04:05'})")
+    sent = seen[0][1][0][1] if seen else {}
+    check("a DECIMAL arrives as a number, a DATE and a TIMESTAMP as ISO text", isinstance(sent.get("a"), float) and sent.get("d") == "2026-01-02"
+          and str(sent.get("t", "")).startswith("2026-01-02T03:04:05"), (sent, rows))
+    ok, rows = q("SELECT m, predict_score(m, {'a': 11.0, 'b': 1.0}) FROM (VALUES ('clf'), ('reg'), ('clf')) v(m)")
+    check("a model-name column: each row by its own model", ok and [r[1] for r in rows] == [ai_sql.predict_score_scalar(m, R1) for m in ("clf", "reg", "clf")], rows)
+    ok, rows = q("SELECT predict(m, f) FROM (VALUES ('clf', {'a': 11.0, 'b': 1.0}), (NULL, {'a': 1.0, 'b': 1.0}), ('clf', NULL)) v(m, f)")
+    check("NULL model or features give NULL, the other rows are scored", ok and [r[0] for r in rows] == ["1", None, None], rows)
+    seen.clear()
+    check("...and a vector of NULLs calls nothing", q("SELECT predict(NULL::VARCHAR, NULL::VARCHAR)") == (True, [(None,)]) and seen == [], seen)
+    df = pd.DataFrame({"a": [11.0, 0.0], "b": [1.0, 1.0]})
+    k.register("df_view", df)
+    ok, rows = q("SELECT predict('clf', {'a': a, 'b': b}) FROM df_view")
+    check("a DataFrame is scored", ok and [r[0] for r in rows] == ["1", "0"], rows)
+    ok, rows = q("SELECT predict('clf', '{\"a\": 11.0, \"b\": 1.0}')")
+    check("features as JSON text", ok and rows == [("1",)], rows)
+    ok, msg = q("SELECT predict('clf', {'a': 11.0})")
+    check("a missing input fails the query with the SQL editor's text", not ok and err(ai_sql.predict_scalar, "clf", {"a": 11.0}) in msg, msg)
+    ok, msg = q("SELECT ai_query('summarise this text', 'x')")
+    check("ai_query never calls an LLM from a notebook", not ok and "does not call an LLM" in msg, msg)
+    for f, typ in ai_sql.FUNCTIONS.items():
+        ok, rows = q(f"SELECT typeof({f}('employee_turnover_predictor', NULL::VARCHAR))")
+        check(f"{f} exists in the kernel as {typ}", ok and rows == [(typ,)], rows)
+finally:
+    ai_sql.apply = _real_apply
+    server.should_exit = True
+
 stop_runner()
 print()
 print("FAILED: " + ", ".join(FAIL) if FAIL else "ALL PASSED")
