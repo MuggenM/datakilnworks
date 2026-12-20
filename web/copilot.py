@@ -220,16 +220,9 @@ def get_autocomplete_metadata(conn=None) -> Dict[str, Any]:
 
 # ==================== INLINE COPILOT (Ctrl+I) ====================
 
-LOCAL_PROVIDER = "local"
-LLM_ROLES = ("admin", "power_user")       # the same people as ai_query with an LLM
+from web.genie import LOCAL_PROVIDER, LLM_ROLES, local_provider  # noqa: E402  (one rule for the copilot and Ask Data)
 NO_LLM = ("No LLM is set up for the SQL copilot. An administrator can set up the local server under Settings > LLM "
           "(ai_query, for administrators and power users) or an Ollama / LM Studio server.")
-
-
-def _local_config() -> Dict[str, Any]:
-    from web import llm_settings
-    cfg = llm_settings.load_llm_config()
-    return {"base": (cfg.get("local_openai_base_url") or "").strip(), "models": list(cfg.get("ai_query_models") or [])}
 
 
 def providers_for(user: Optional[Dict[str, Any]]) -> Dict[str, Any]:
@@ -240,9 +233,9 @@ def providers_for(user: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     providers = [{k: v for k, v in p.items() if k != "host"} for p in info.get("providers", []) if p.get("id") != "heuristic"]
     default_provider = info.get("default_provider") if info.get("default_provider") != "heuristic" else ""
     default_model = info.get("default_model") if default_provider else ""
-    local = _local_config()
-    if (user or {}).get("role") in LLM_ROLES and local["base"] and local["models"]:
-        providers.insert(0, {"id": LOCAL_PROVIDER, "name": "Local server (ai_query)", "available": True, "models": local["models"]})
+    local = local_provider(user)
+    if local:
+        providers.insert(0, local)
         default_provider, default_model = LOCAL_PROVIDER, local["models"][0]
     return {"providers": providers, "default_provider": default_provider, "default_model": default_model}
 

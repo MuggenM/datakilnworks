@@ -140,6 +140,7 @@ docker compose up -d
   - **Local LM Studio**: Auto-detects local host LM Studio instances (e.g. `http://localhost:1234`), enumerates loaded VRAM models with `⚡ (Loaded)` prioritization, and generates zero-latency local queries via OpenAI-compatible endpoints with 100% data privacy.
   - **Local Ollama**: Auto-detects local host Ollama instances (`qwen2.5-coder:latest`, `llama3.2:3b`, `deepseek-r1:latest`, `qwen3.6:latest`, etc.) with zero cloud data egress.
   - **Cloud LLMs**: Optional API support for OpenAI (`gpt-4o-mini`), Google Gemini (`gemini-1.5-flash`), and Anthropic Claude.
+  - **The ai_query server**: for administrators and power users, the local OpenAI-compatible server set up under Settings > LLM (its allowed models only, as for `ai_query` and the SQL copilot); it is then their default.
   - **No model, no query**: without a model, or when the model fails or gives no SQL, Ask Data says why and runs nothing. It never makes up a query.
 * **Persistent Multi-Turn Conversations**: Preserves chat threads and execution history across sessions in `warehouse/.metadata/genie_chats.json`.
 

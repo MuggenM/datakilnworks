@@ -25,7 +25,7 @@ def check(n, c, d=""):
 
 
 class Fake:
-    """An OpenAI-compatible server: answers `content` (or HTTP `status`) and records every POST body."""
+    """An OpenAI-compatible server: answers `content` (a list = one item per call, in order) or HTTP `status`, records every POST body."""
     def __init__(self):
         self.posts, self.content, self.status = [], "", 200
         fake = self
@@ -36,7 +36,8 @@ class Fake:
                 self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
             def do_POST(self):
                 fake.posts.append((self.path, json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")))
-                body = json.dumps({"choices": [{"message": {"role": "assistant", "content": fake.content}}]} if fake.status == 200 else {"error": "x"}).encode()
+                content = fake.content.pop(0) if isinstance(fake.content, list) else fake.content
+                body = json.dumps({"choices": [{"message": {"role": "assistant", "content": content}}]} if fake.status == 200 else {"error": "x"}).encode()
                 self.send_response(fake.status); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), H)
         self.url = f"http://127.0.0.1:{self.server.server_port}/v1"
@@ -131,16 +132,16 @@ check("a failing server is an error, never a fallback query", r.get("success") i
 
 print("Ask Data never invents a query either")
 from unittest import mock  # noqa: E402
-ask = lambda **kw: ADMIN.post("/api/genie/ask", json={"prompt": "show the top 5 earners by salary", **kw}).json()
+ask = lambda cl=ADMIN, **kw: cl.post("/api/genie/ask", json={"prompt": "show the top 5 earners by salary", **kw}).json()
 def no_sql(r):
     m = r.get("assistant_message") or {}
     return not m.get("sql") and not (m.get("query_result") or {}).get("success")
 cfg = ADMIN.get("/api/genie/config").json()
 check("Ask Data lists no rule-based engine", not any(p.get("id") == "heuristic" for p in cfg.get("providers", [])) and cfg.get("default_provider") != "heuristic", cfg)
-r = ask()
-check("without a model Ask Data answers with no SQL", no_sql(r), r)
+r = ask(USER)
+check("without a model Ask Data answers with no SQL (a plain user: the local server is not theirs)", no_sql(r), r)
 check("...and says that no model is available", "No language model" in (r.get("assistant_message") or {}).get("content", ""), r)
-r = ask(provider="heuristic")
+r = ask(USER, provider="heuristic")
 check("asking for the old rule-based engine gives no SQL either", no_sql(r), r)
 FAKE = {"providers": [{"id": "ollama", "name": "fake", "available": True, "models": ["m"]}], "default_provider": "ollama", "default_model": "m",
         "ollama_host": "http://127.0.0.1:9", "ollama_models": ["m"]}
@@ -165,6 +166,53 @@ check("Ask Data's instructions point catalogue questions at information_schema.t
 check("...ask for full catalog.schema.table names and no longer show a bare table name as the example",
       "catalog.schema.table" in gp and "SELECT * FROM silver_employees" not in gp and "Table: warehouse.dbo.orders (" in gp, gp[-900:])
 check("a model that answers still gets its SQL run", m.get("sql") == "SELECT count(*) AS n FROM warehouse.dbo.orders" and (m.get("query_result") or {}).get("success"), r)
+
+print("Ask Data on the local server (ai_query), like the copilot")
+fake.status, n = 200, len(fake.posts)
+cfg = ADMIN.get("/api/genie/config").json()
+local = [p for p in cfg.get("providers", []) if p.get("id") == "local"]
+check("an admin's Ask Data offers the ai_query server with its allowed models", local and local[0].get("models") == ["small-model", "big-model"], cfg.get("providers"))
+check("...as the default", cfg.get("default_provider") == "local" and cfg.get("default_model") == "small-model", (cfg.get("default_provider"), cfg.get("default_model")))
+check("...without sending its address to the browser", fake.url not in json.dumps(cfg) and "127.0.0.1:%d" % fake.server.server_port not in json.dumps(cfg))
+check("a power user's offers it too", any(p.get("id") == "local" for p in POWER.get("/api/genie/config").json().get("providers", [])))
+check("a plain user's does not", not any(p.get("id") == "local" for p in USER.get("/api/genie/config").json().get("providers", [])))
+fake.content = json.dumps({"sql": "SELECT count(*) AS n FROM warehouse.dbo.orders", "explanation": "Counts orders.", "suggested_visualization": "table"})
+r = ask(prompt="how many orders are there")
+m = r.get("assistant_message") or {}
+check("an admin's question is answered by the local server by default", m.get("provider") == "local" and m.get("model") == "small-model", (m.get("provider"), m.get("model")))
+check("...its SQL is run", m.get("sql") == "SELECT count(*) AS n FROM warehouse.dbo.orders" and (m.get("query_result") or {}).get("success"), m)
+path, body = fake.posts[-1] if len(fake.posts) > n else ("", {})
+msgs = body.get("messages") or [{}]
+check("...the call went to the configured server with the allowed model", path == "/v1/chat/completions" and body.get("model") == "small-model", (path, body.get("model")))
+check("...with Ask Data's instructions as the system message", msgs[0].get("role") == "system" and "information_schema.tables" in msgs[0].get("content", "")
+      and "Table: warehouse.dbo.orders (" in msgs[0].get("content", ""), msgs[0].get("content", "")[:300])
+check("...and the question as the last message", msgs[-1] == {"role": "user", "content": "how many orders are there"}, msgs[-1])
+fake.content = json.dumps({"sql": "SELECT sum(amount) AS total FROM warehouse.dbo.orders", "explanation": "Sums them."})
+r2 = ask(prompt="and what is their total amount", chat_id=r.get("chat_id"), provider="local", model="big-model")
+msgs = (fake.posts[-1][1].get("messages") or []) if fake.posts else []
+check("a follow-up in the same chat sends the earlier turn too (question, then the answer's SQL), then the new question",
+      [x.get("role") for x in msgs] == ["system", "user", "assistant", "user"] and msgs[1].get("content") == "how many orders are there"
+      and "SELECT count(*) AS n FROM warehouse.dbo.orders" in msgs[2].get("content", "") and msgs[3].get("content") == "and what is their total amount",
+      [(x.get("role"), x.get("content", "")[:60]) for x in msgs])
+check("...with the model chosen", fake.posts[-1][1].get("model") == "big-model" and (r2.get("assistant_message") or {}).get("model") == "big-model", fake.posts[-1][1].get("model"))
+n = len(fake.posts)
+fake.content = [json.dumps({"sql": "SELECT count(*) FROM warehouse.dbo.no_such_table", "explanation": "x"}),
+                json.dumps({"sql": "SELECT count(*) AS n FROM warehouse.dbo.orders", "explanation": "Counts orders."})]
+m = ask(prompt="how many orders").get("assistant_message") or {}
+check("a query that fails is sent back to the local server once to be fixed", len(fake.posts) - n == 2 and "no_such_table" in json.dumps(fake.posts[-1][1].get("messages", [])[-1]), len(fake.posts) - n)
+check("...and the fixed query is run", m.get("sql") == "SELECT count(*) AS n FROM warehouse.dbo.orders" and (m.get("query_result") or {}).get("success") and "Auto-corrected" in m.get("content", ""), m)
+n = len(fake.posts)
+fake.content = json.dumps({"sql": "SELECT 1", "explanation": "x"})
+m = ask(USER, provider="local", model="small-model").get("assistant_message") or {}
+check("a plain user cannot use the local server from Ask Data", not m.get("sql") and "administrators and power users" in m.get("content", ""), m)
+check("...and nothing reached the server", len(fake.posts) == n, len(fake.posts) - n)
+fake.content = "I would rather not."
+m = ask().get("assistant_message") or {}
+check("an answer without SQL from the local server gives no SQL", not m.get("sql") and not (m.get("query_result") or {}).get("success"), m)
+fake.status = 500
+m = ask().get("assistant_message") or {}
+check("a failing local server gives no SQL and says why", not m.get("sql") and "could not answer (local)" in m.get("content", ""), m)
+fake.status = 200
 
 print("slow thinking models (hand test N36: a reasoning model at 6 tokens/s hit the 60 s timeout and the 512-token limit)")
 import time as _time  # noqa: E402

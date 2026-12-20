@@ -94,6 +94,46 @@ def detect_lmstudio() -> Tuple[Optional[str], List[str], List[str]]:
             continue
     return None, [], []
 
+LOCAL_PROVIDER = "local"
+LLM_ROLES = ("admin", "power_user")       # the same people as ai_query with an LLM
+
+
+def local_provider(user: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The ai_query server (Settings > LLM: a local OpenAI-compatible server and its allowed models) as a provider, for administrators
+    and power users only; None for anyone else or when it is not set up. Never carries the server's address."""
+    if (user or {}).get("role") not in LLM_ROLES:
+        return None
+    from web import llm_settings
+    cfg = llm_settings.load_llm_config()
+    models = list(cfg.get("ai_query_models") or [])
+    if not ((cfg.get("local_openai_base_url") or "").strip() and models):
+        return None
+    return {"id": LOCAL_PROVIDER, "name": "Local server (ai_query)", "available": True, "models": models}
+
+
+def providers_for_user(user: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """get_available_providers() plus, for administrators and power users, the ai_query server, which is then the default."""
+    info = get_available_providers()
+    local = local_provider(user)
+    if local:
+        info["providers"] = [local] + list(info.get("providers") or [])
+        info["default_provider"], info["default_model"] = LOCAL_PROVIDER, local["models"][0]
+    return info
+
+
+def call_local(model: str, messages: List[Dict[str, str]], budget=None) -> Dict[str, Any]:
+    """Ask Data through the ai_query server: `messages` = system, earlier turns, question (the shape call_ollama gets). The same
+    address checks, allowed models, no proxy and no redirect as ai_query (web/ai_llm.py)."""
+    from web import ai_llm
+    system = messages[0]["content"] if messages and messages[0].get("role") == "system" else None
+    rest = messages[1:] if system is not None else list(messages)
+    try:
+        answer = ai_llm.chat(model, rest[-1]["content"], budget or ai_llm.new_budget(), system=system, history=rest[:-1])
+    except ai_llm.AiQueryError as e:
+        raise RuntimeError(str(e))
+    return extract_json_from_text(answer or "")
+
+
 def get_available_providers() -> Dict[str, Any]:
     """Returns detected LLM providers and configuration status."""
     ollama_host, ollama_models = detect_ollama()
@@ -673,8 +713,8 @@ def ask_genie(
     schema_info = extract_schema_context(can_read=table_reader(principal))
     sys_prompt = GENIE_SYSTEM_PROMPT.format(schema_summary=schema_info["schema_summary"])
 
-    # Determine provider and model
-    config = get_available_providers()
+    # Determine provider and model (the ai_query server only for administrators and power users)
+    config = providers_for_user(principal)
     chosen_provider = provider or config["default_provider"]
 
     if provider:
@@ -715,7 +755,10 @@ def ask_genie(
     generation_error = None
     gen_start = time.perf_counter()
 
+    from web import ai_llm
+    local_budget = ai_llm.new_budget()      # one budget for the question and its one self-correction
     callers = {
+        "local": lambda msgs: call_local(chosen_model, msgs, local_budget),
         "ollama": (lambda msgs: call_ollama(config["ollama_host"], chosen_model, msgs)) if config.get("ollama_host") else None,
         "lmstudio": (lambda msgs: call_lmstudio(config["lmstudio_host"], chosen_model, msgs)) if config.get("lmstudio_host") else None,
         "openai": lambda msgs: call_openai(chosen_model, msgs),
@@ -723,9 +766,13 @@ def ask_genie(
         "anthropic": lambda msgs: call_anthropic(chosen_model, msgs),
     }
     call_model = callers.get(chosen_provider)
-    if call_model is None:
-        generation_error = ("No language model is available for Ask Data. An administrator can set up Ollama, LM Studio or a "
-                            "cloud provider in Settings > AI & LLM Endpoints.")
+    if chosen_provider == LOCAL_PROVIDER and not any(p.get("id") == LOCAL_PROVIDER for p in config.get("providers", [])):
+        call_model = None
+        generation_error = ("The local LLM server (ai_query) is for administrators and power users." if
+                            (principal or {}).get("role") not in LLM_ROLES else "The local LLM server (ai_query) is not set up.")
+    elif call_model is None:
+        generation_error = ("No language model is available for Ask Data. An administrator can set up Ollama, LM Studio, a "
+                            "cloud provider or (for administrators and power users) the local ai_query server in Settings.")
     else:
         try:
             generated_plan = call_model(llm_messages)
@@ -749,7 +796,7 @@ def ask_genie(
     exec_result = execute_genie_sql(sql_query, principal=principal) if sql_query else None
 
     # If first query fails and we were using an LLM, attempt 1 quick self-correction
-    if exec_result and not exec_result["success"] and chosen_provider in ["ollama", "lmstudio", "openai", "gemini", "anthropic"]:
+    if exec_result and not exec_result["success"] and call_model is not None:
         try:
             fix_messages = list(llm_messages)
             fix_messages.append({"role": "assistant", "content": json.dumps({"sql": sql_query})})
@@ -757,16 +804,7 @@ def ask_genie(
                 "role": "user",
                 "content": f"The query failed with DuckDB error: {exec_result['error']}. Please fix the SQL statement and return JSON."
             })
-            if chosen_provider == "ollama":
-                fixed_plan = call_ollama(config["ollama_host"], chosen_model, fix_messages)
-            elif chosen_provider == "lmstudio":
-                fixed_plan = call_lmstudio(config["lmstudio_host"], chosen_model, fix_messages)
-            elif chosen_provider == "openai":
-                fixed_plan = call_openai(chosen_model, fix_messages)
-            elif chosen_provider == "gemini":
-                fixed_plan = call_gemini(chosen_model, fix_messages)
-            else:
-                fixed_plan = call_anthropic(chosen_model, fix_messages)
+            fixed_plan = call_model(fix_messages)
 
             if fixed_plan.get("sql"):
                 sql_query = fixed_plan["sql"]
