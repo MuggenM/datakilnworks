@@ -7761,8 +7761,10 @@ class CreateChatPayload(BaseModel):
 @app.get("/api/genie/config")
 async def genie_config_endpoint(request: Request):
     from web.permissions import table_reader
-    can_read = table_reader(await resolve_principal(request))
-    config = await asyncio.to_thread(get_available_providers)   # probes Ollama / LM Studio over HTTP: off the event loop
+    principal = await resolve_principal(request)
+    can_read = table_reader(principal)
+    from web.genie import providers_for_user   # + the ai_query server for administrators and power users
+    config = await asyncio.to_thread(providers_for_user, principal)   # probes Ollama / LM Studio over HTTP: off the event loop
     schema_info = await asyncio.to_thread(extract_schema_context, None, can_read)  # its own read-only connection, never the shared one
     config["tables"] = [
         {

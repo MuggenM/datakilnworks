@@ -14,6 +14,7 @@ from typing import Dict, Optional, Tuple
 import requests
 
 MAX_INPUT_CHARS = 8000
+MAX_HISTORY = 8                  # Ask Data sends its last four turns (a question and an answer each)
 MAX_SYSTEM_CHARS = 24000         # the SQL copilot's schema summary
 MAX_ANSWER_BYTES = 32 * 1024
 CALL_TIMEOUT = 60.0
@@ -57,9 +58,11 @@ def new_budget() -> Budget:
     return Budget(max_calls(), time.monotonic() + timeout_seconds())
 
 
-def chat(model: str, text: Optional[str], budget: Budget, system: Optional[str] = None) -> Optional[str]:
-    """The model's answer to `text`, None for a NULL text, or AiQueryError. `system` (the SQL copilot's instructions and schema)
-    goes first as a system message."""
+def chat(model: str, text: Optional[str], budget: Budget, system: Optional[str] = None,
+         history: Optional[list] = None) -> Optional[str]:
+    """The model's answer to `text`, None for a NULL text, or AiQueryError. `system` (the SQL copilot's or Ask Data's instructions and
+    schema) goes first as a system message, then `history` (Ask Data's earlier turns: user / assistant messages, at most
+    MAX_HISTORY of them, each cut like `text`)."""
     from web import llm_settings
 
     cfg = llm_settings.load_llm_config()
@@ -77,7 +80,9 @@ def chat(model: str, text: Optional[str], budget: Budget, system: Optional[str] 
     text = str(text)[:MAX_INPUT_CHARS]
 
     system = str(system)[:MAX_SYSTEM_CHARS] if system else None
-    key = (model, text) if system is None else (model, system + "\0" + text)
+    turns = [{"role": m["role"], "content": str(m.get("content") or "")[:MAX_INPUT_CHARS]}
+             for m in (history or [])[-MAX_HISTORY:] if isinstance(m, dict) and m.get("role") in ("user", "assistant")]
+    key = (model, text) if system is None and not turns else (model, (system or "") + "\0" + json.dumps(turns) + "\0" + text)
     with budget.lock:
         if budget.cancelled:
             raise AiQueryError("the query was cancelled")
@@ -96,7 +101,7 @@ def chat(model: str, text: Optional[str], budget: Budget, system: Optional[str] 
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     wait = min(CALL_TIMEOUT, left)
-    messages = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": text}]
+    messages = ([{"role": "system", "content": system}] if system else []) + turns + [{"role": "user", "content": text}]
     body = {"model": model, "messages": messages, "stream": False}
     try:
         answer = _post(f"{base}/chat/completions", body, headers, wait, budget)
