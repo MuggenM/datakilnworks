@@ -312,7 +312,10 @@ Rules:
    If the request names a table that is not listed, say so in the explanation and do not invent one.
 2. Write valid DuckDB SQL.
 3. When editing the current query, keep what the user did not ask to change.
-4. Answer with ONLY a JSON object, no markdown fence: {{"sql": "...", "explanation": "one sentence", "tables_used": ["catalog.schema.table"]}}
+4. For questions about the catalogue itself (which catalogs, schemas or tables exist), query information_schema.tables: its
+   columns are table_catalog, table_schema, table_name and table_type (lakehouse tables are of type 'VIEW'), and
+   information_schema.columns for columns. It holds no row counts: count rows with COUNT(*) per table.
+5. Answer with ONLY a JSON object, no markdown fence: {{"sql": "...", "explanation": "one sentence", "tables_used": ["catalog.schema.table"]}}
 """
     user_message = f"{prompt.strip()}{context_text}"
     messages = [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_message}]
