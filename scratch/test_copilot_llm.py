@@ -153,6 +153,17 @@ with mock.patch.object(genie, "get_available_providers", lambda: FAKE), \
      mock.patch.object(genie, "call_ollama", lambda *a, **k: {"sql": "SELECT count(*) AS n FROM warehouse.dbo.orders", "explanation": "Counts orders."}):
     r = ask(provider="ollama", model="m")
 m = r.get("assistant_message") or {}
+seen_msgs = []
+def record(host, model, msgs):
+    seen_msgs.append(msgs)
+    return {"sql": "SELECT 1 AS x", "explanation": "one"}
+with mock.patch.object(genie, "get_available_providers", lambda: FAKE), mock.patch.object(genie, "call_ollama", record):
+    ask(provider="ollama", model="m")
+gp = (seen_msgs[0][0].get("content", "") if seen_msgs else "")
+check("Ask Data's instructions point catalogue questions at information_schema.tables and row counts at COUNT(*), like the copilot's",
+      all(w in gp for w in ("information_schema.tables", "table_catalog", "table_schema", "table_name", "VIEW")) and "COUNT(*) per table" in gp, gp[-900:])
+check("...ask for full catalog.schema.table names and no longer show a bare table name as the example",
+      "catalog.schema.table" in gp and "SELECT * FROM silver_employees" not in gp and "Table: warehouse.dbo.orders (" in gp, gp[-900:])
 check("a model that answers still gets its SQL run", m.get("sql") == "SELECT count(*) AS n FROM warehouse.dbo.orders" and (m.get("query_result") or {}).get("success"), r)
 
 print("slow thinking models (hand test N36: a reasoning model at 6 tokens/s hit the 60 s timeout and the 512-token limit)")

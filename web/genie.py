@@ -369,7 +369,10 @@ Database Schema Information:
 {schema_summary}
 
 Rules & Guidelines:
-1. Return ONLY valid DuckDB SQL. You can query any of the listed tables directly by name (e.g. `SELECT * FROM silver_employees`).
+1. Return ONLY valid DuckDB SQL. Query the listed tables by their full catalog.schema.table names, exactly as listed.
+   For questions about the catalogue itself (which catalogs, schemas or tables exist), query information_schema.tables: its
+   columns are table_catalog, table_schema, table_name and table_type (lakehouse tables are of type 'VIEW'), and
+   information_schema.columns for columns. It holds no row counts: count rows with COUNT(*) per table.
 2. Use appropriate DuckDB SQL functions: `COUNT(*)`, `ROUND(val, 2)`, `AVG(val)`, `SUM(val)`, `DATE_TRUNC('month', dt)`, `CASE WHEN ... END`.
 3. For aggregations and rankings, always include appropriate `GROUP BY` and `ORDER BY` clauses.
 4. Default to read-only `SELECT` queries. Do NOT write DROP, DELETE, or destructive queries unless explicitly instructed.
