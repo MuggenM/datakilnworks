@@ -168,6 +168,9 @@ def main():
                          "print(conn.sql(\"select predict('employee_turnover_predictor', {'tenure_years': tenure_years, 'salary': salary, "
                          "'satisfaction_score': satisfaction_score, 'overtime_hours': overtime_hours}) p from people\").fetchall())")
         check("predict() on a DataFrame", out.count("DEMO: ") == 2 and "Error" not in out, out)
+        out, _ = bob.run("print(spark.sql(\"select predict('employee_turnover_predictor', named_struct('tenure_years', 0.5, 'salary', 40000, "
+                         "'satisfaction_score', 0.2, 'overtime_hours', 20)) as p\").collect())")
+        check("predict() in spark.sql (Spark SQL: named_struct; SQLFrame rewrites the query with sqlglot)", "DEMO: " in out and "Error" not in out, out)
         out, _ = bob.run(f"print(conn.sql(\"select predict('employee_turnover_predictor', {F}) p from hr.employees\").fetchall())")
         check("predict() in a query on a warehouse table only (sent to the studio)", out.count("DEMO: ") == 3 and "Error" not in out, out)
         out, _ = bob.run("print(conn.sql(\"select predict('employee_turnover_predictor', {'tenure_years': 0.5})\").fetchall())")

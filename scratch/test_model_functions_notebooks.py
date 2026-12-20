@@ -94,10 +94,41 @@ try:
     print("SQL the studio rewrites keeps predict() (sqlglot read it as BigQuery's ML.PREDICT and wrote PREDICT(MODEL ...))")
     import sqlglot  # noqa: E402
     import web.governance  # noqa: E402,F401
+    ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+    LATE_SCRIPT = """
+import sys, importlib.util, sqlglot
+sys.path.insert(0, %r)
+q = "select predict('m', {'a': 1}) as p"
+qs = "select predict('m', named_struct('a', 1)) as p"
+qb = "SELECT * FROM ML.PREDICT(MODEL `m`, (SELECT 1 AS a))"
+sqlglot.parse_one(q, read="duckdb").sql("duckdb"); sqlglot.parse_one(qs, read="spark").sql("spark"); sqlglot.parse_one(qb, read="bigquery").sql("bigquery")
+from sqlframe.duckdb import DuckDBSession
+import duckdb; c = duckdb.connect(); s = DuckDBSession(conn=c); s.sql("select 1 as x").collect()
+if sys.argv[1] == "studio":
+    import web.governance
+else:
+    spec = importlib.util.spec_from_file_location("k", %r); k = importlib.util.module_from_spec(spec); spec.loader.exec_module(k)
+print("D", sqlglot.parse_one(q, read="duckdb").sql("duckdb"))
+print("S", sqlglot.parse_one(qs, read="spark").sql("spark"))
+c.create_function("predict", lambda m, x: str(x), ["VARCHAR", "VARCHAR"], "VARCHAR")
+print("F", s.sql("select predict('m', 'x') as p").collect())
+print("B", sqlglot.parse_one(qb, read="bigquery").sql("bigquery"))
+""" % (ROOT_DIR, os.path.join(ROOT_DIR, "web", "kernel_model_functions.py"))
     for src, want in (("select predict('m', {'a': 1}) from t", "SELECT PREDICT('m', {'a': 1}) FROM t"),
                       ("select predict(m, x) as p from t where predict(m, x) = '1'", "SELECT PREDICT(m, x) AS p FROM t WHERE PREDICT(m, x) = '1'")):
         got = sqlglot.parse_one(src, read="duckdb").sql("duckdb")
         check(f"rewritten predict() stays a plain call: {want}", got == want, got)
+
+    # The correction must also hold when sqlglot already wrote SQL before it was loaded: sqlglot 30 caches each generator's
+    # dispatch table at first use (_DISPATCH_CACHE), and both shims make their SQLFrame session before the model functions load.
+    import subprocess  # noqa: E402
+    for who in ("studio", "kernel"):
+        r = subprocess.run([sys.executable, "-c", LATE_SCRIPT, who], capture_output=True, text=True)
+        out = r.stdout + r.stderr[-600:]
+        check(f"{who}: predict() stays a plain call in DuckDB SQL written after the correction loads late", "D SELECT PREDICT('m', {'a': 1}) AS p" in out, out)
+        check(f"{who}: ...and in Spark SQL (SQLFrame's spark.sql)", "S SELECT PREDICT('m', STRUCT(1 AS a)) AS p" in out, out)
+        check(f"{who}: ...and a SQLFrame session made BEFORE the correction runs predict()", "F [Row(p='x')]" in out, out)
+        check(f"{who}: BigQuery keeps its own ML.PREDICT form", "B SELECT * FROM ML.PREDICT(MODEL `m`, (SELECT 1 AS a))" in out, out)
 
     print("the route")
     post = lambda body, cl=C, **kw: cl.post("/api/kernel/model-functions", json=body, **kw)

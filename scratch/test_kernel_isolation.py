@@ -201,6 +201,8 @@ check("the old shim name is removed from the kernel's startup folder", "00_datab
 check("the model functions are a startup file of the kernel (02_dkw_models.py, after the shim)", "02_dkw_models.py" in out, out)
 out, errs, _ = run(alice, "print(duckrun_conn.con.execute(\"SELECT typeof(predict('m', NULL::VARCHAR)), typeof(predict_score('m', NULL::VARCHAR))\").fetchall())")
 check("...and predict() / predict_score() exist on the notebook's connection", "[('VARCHAR', 'DOUBLE')]" in out, out + str(errs)[:300])
+out, errs, _ = run(alice, "print(spark.sql(\"SELECT typeof(predict('m', NULL::VARCHAR)) AS t\").collect())")
+check("...and in spark.sql (SQLFrame rewrites the query with sqlglot, which wrote PREDICT(MODEL ...))", "VARCHAR" in out and not errs, out + str(errs)[:400])
 
 # a planted symlink in alice's home does not redirect root's writes
 target = os.path.join(ROOT, "victim")

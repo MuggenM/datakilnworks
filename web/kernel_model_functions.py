@@ -85,6 +85,42 @@ def register(con):
         target.create_function(name, _dkw_mf_function(name), None, return_type, type="arrow")
 
 
+def plain_predict_in_sqlglot():
+    """sqlglot reads predict(<model>, <features>) as BigQuery's ML.PREDICT and writes it back as PREDICT(MODEL ...): DuckDB rejects that
+    ("Type with name MODEL does not exist"), so spark.sql() (SQLFrame rewrites every query with sqlglot) and every query the studio
+    rewrites failed. Write it back as the plain call it was, in every dialect but BigQuery's (whose ML.PREDICT really is that).
+    sqlglot builds each generator's dispatch table once and caches it, so this changes every generator class loaded so far (the
+    dialects that matter are imported first) and clears that cache; changing only TRANSFORMS after a first query has no effect.
+    The studio calls this too (web/sqlglot_compat.py)."""
+    try:
+        import importlib
+        from sqlglot import exp, generator
+    except ImportError:
+        return
+
+    def plain(self, e):
+        return self.func("PREDICT", e.this, e.expression, e.args.get("params_struct"))
+    for name in ("duckdb", "spark", "spark2", "hive", "databricks", "postgres"):
+        try:
+            importlib.import_module(f"sqlglot.dialects.{name}")
+        except Exception:
+            pass
+    classes, todo = set(), list(generator.Generator.__subclasses__())
+    while todo:
+        cls = todo.pop()
+        if cls not in classes:
+            classes.add(cls)
+            todo.extend(cls.__subclasses__())
+    for cls in classes:
+        if "bigquery" not in cls.__module__.lower() and "bigquery" not in cls.__name__.lower():
+            cls.TRANSFORMS = {**cls.TRANSFORMS, exp.Predict: plain}
+    cache = getattr(generator, "_DISPATCH_CACHE", None)
+    if isinstance(cache, dict):
+        cache.clear()
+
+
+plain_predict_in_sqlglot()
+
 if "duckrun_conn" in globals():            # run as a local kernel's startup file, after the notebook shim
     try:
         register(globals()["duckrun_conn"])
