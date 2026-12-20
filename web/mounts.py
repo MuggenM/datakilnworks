@@ -699,8 +699,8 @@ def attach_mount_to_duckdb(conn, mount: Dict[str, Any], force_reconnect: bool = 
                         raw_conn.execute(f"CREATE OR REPLACE VIEW \"{catalog_name}\".{_ident(sch)}.{_ident(tbl)} AS {body};")
                         if sch != "dbo":
                             raw_conn.execute(f"CREATE OR REPLACE VIEW \"{catalog_name}\".dbo.{_ident(tbl)} AS {body};")
-                        raw_conn.execute(f"CREATE OR REPLACE VIEW {_ident(f'{catalog_name}_{sch}_{tbl}')} AS {body};")
-                        raw_conn.execute(f"CREATE OR REPLACE VIEW {_ident(f'{catalog_name}_{tbl}')} AS {body};")
+                        # No shortcut views (<catalog>_<table>) outside the mount's catalog: unqualified, they landed in
+                        # warehouse.dbo, which every user's listings (and the LLM prompt) may read while the mount is not.
                     except Exception as e_v:
                         logger.debug(f"View creation notice for Delta table {table_path}: {e_v}")
             except Exception as e_dt:
@@ -722,7 +722,6 @@ def attach_mount_to_duckdb(conn, mount: Dict[str, Any], force_reconnect: bool = 
                         if bucket:
                             raw_conn.execute(f"CREATE OR REPLACE VIEW \"{catalog_name}\".\"{bucket}\".{_ident(base_name)} AS {body};")
                             raw_conn.execute(f"CREATE OR REPLACE VIEW \"{catalog_name}\".\"{bucket}\".{_ident(exact_name)} AS {body};")
-                        raw_conn.execute(f"CREATE OR REPLACE VIEW {_ident(f'{catalog_name}_{base_name}')} AS {body};")
                     except Exception:
                         pass
             except Exception as e_pq:
@@ -927,14 +926,13 @@ def get_mount_catalogs_metadata(conn) -> List[Dict[str, Any]]:
                     except Exception:
                         pass
 
-                    clean_id = f"{cid}_{s_name}_{t_name}".replace("-", "_").replace(".", "_").replace("/", "_")
                     schemas_map[s_name].append({
                         "catalog": cid,
                         "schema": s_name,
                         "name": t_name,
                         "full_name": f"delta_scan('{dt_path}')",
                         "canonical_name": f"{cid}.{s_name}.{t_name}",
-                        "view_name": clean_id,
+                        "view_name": f"{cid}.{s_name}.{t_name}",     # the view in the mount's own catalog (no shortcut views)
                         "mount_type": "s3",
                         "format": "delta",
                         "is_delta": True,
@@ -960,7 +958,7 @@ def get_mount_catalogs_metadata(conn) -> List[Dict[str, Any]]:
                             "name": fname,
                             "full_name": f"read_parquet('s3://{bucket}/{fname}')",
                             "canonical_name": f"{cid}.{bucket}.{base_name}",
-                            "view_name": f"{cid}_{base_name}",
+                            "view_name": f"{cid}.{bucket}.{base_name}",
                             "mount_type": "s3",
                             "format": "parquet",
                             "is_delta": False,
