@@ -143,6 +143,7 @@ docker compose up -d
   - **The ai_query server**: for administrators and power users, the local OpenAI-compatible server set up under Settings > LLM (its allowed models only, as for `ai_query` and the SQL copilot); it is then their default.
   - **No model, no query**: without a model, or when the model fails or gives no SQL, Ask Data says why and runs nothing. It never makes up a query.
 * **Persistent Multi-Turn Conversations**: Preserves chat threads and execution history across sessions in `warehouse/.metadata/genie_chats.json`.
+* **Business definitions** (shared with the SQL copilot): describe tables and columns (with synonyms) on a table's *Descriptions* tab in the catalog, and add joins, business terms (a definition and an optional SQL condition) and example questions with their SQL in Ask Data > *Knowledge* (or *Save as example* on a good answer). Both assistants get them with every question: only what names tables the asker may read, the closest examples first, at most `SEMANTICS_PROMPT_CHARS` (6,000) characters. Describing a table or adding a join needs manage rights on its catalog; terms and examples an admin or power user. Example SQL must be one read-only query with full `catalog.schema.table` names (*Test* runs it with your rights).
 
 ### 6. 🗄️ Catalogs (Multi-Catalog Lakehouses)
 * **3-Level Namespace (`catalog.schema.table`)**: Three-level names across multiple storage warehouses (e.g. `warehouse.dbo.silver_employees`, `dev_catalog.dbo.test_dev`, `finance_lake.invoicing.invoices`).
