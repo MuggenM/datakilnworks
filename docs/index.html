@@ -535,20 +535,39 @@ ORDER BY total_compensation DESC;</code></pre>
             <span class="code-lang-tag">SQL</span>
             <button class="copy-btn"><i class="ph ph-copy"></i> Copy</button>
           </div>
-          <pre><code class="language-sql">-- Query historical version by commit version number
-SELECT * FROM delta_scan('/workspace/warehouse/dbo/silver_employees', version => 2);
+          <pre><code class="language-sql">-- The table as it was at version 2
+SELECT * FROM warehouse.dbo.silver_employees VERSION AS OF 2;
 
--- Compare changes between current snapshot and version 1
-SELECT 
+-- ... or at a point in time (UTC, unless you add an offset such as +01:00)
+SELECT * FROM warehouse.dbo.silver_employees TIMESTAMP AS OF '2026-12-01 10:00:00';
+SELECT * FROM warehouse.dbo.silver_employees TIMESTAMP AS OF current_timestamp - INTERVAL 1 HOUR;
+
+-- The same, written as in Snowflake
+SELECT * FROM warehouse.dbo.silver_employees AT (VERSION => 2);
+
+-- Compare the current salaries with version 1
+SELECT
     curr.employee_id,
     curr.salary AS current_salary,
     prev.salary AS historical_salary,
     (curr.salary - prev.salary) AS salary_change
 FROM warehouse.dbo.silver_employees curr
-JOIN delta_scan('/workspace/warehouse/dbo/silver_employees', version => 1) prev
+JOIN warehouse.dbo.silver_employees VERSION AS OF 1 prev
     ON curr.employee_id = prev.employee_id
-WHERE curr.salary <> prev.salary;</code></pre>
+WHERE curr.salary <> prev.salary;
+
+-- Rows that were deleted since version 1
+SELECT * FROM warehouse.dbo.silver_employees VERSION AS OF 1
+EXCEPT
+SELECT * FROM warehouse.dbo.silver_employees;</code></pre>
         </div>
+
+        <ul>
+          <li>Time travel works wherever a table name goes: the SQL editor, dashboards, alerts, jobs, the Postgres gateway, and in <code>CREATE TABLE ... AS SELECT</code> to keep an old version as a table of its own.</li>
+          <li>An old version is read with the <strong>same rights as the table</strong>, and <strong>today's masks and row filters apply to it</strong>: a column masked today is masked in every version.</li>
+          <li>A time picks the last version committed at or before it. A version that does not exist, a time before the first version, or history that was cleaned up (<code>VACUUM</code>) gives an error that says so.</li>
+          <li>It works for Delta tables of the lakehouse and its catalogs; not yet for tables in an S3 bucket. <em>Query</em> in a table's history writes such a query for you.</li>
+        </ul>
 
         <p>
           A table's history in the <em>Catalog</em> also offers <em>Diff</em> and <em>Restore</em>. Comparing versions needs read access to the table. <strong>Restoring changes the table, so it needs write access</strong>:

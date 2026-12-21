@@ -496,6 +496,9 @@
    "name": "semantics"
   },
   {
+   "name": "sql_time_travel"
+  },
+  {
    "name": "portal_compose",
    "extras": "",
    "host": true
@@ -614,6 +617,9 @@
   },
   {
    "name": "semantics_ui"
+  },
+  {
+   "name": "time_travel_ui"
   },
   {
    "name": "groups_ui"

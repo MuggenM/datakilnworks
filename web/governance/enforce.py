@@ -90,6 +90,7 @@ class RewriteResult:
     changed: bool = False
     masked: List[MaskedColumn] = field(default_factory=list)
     blocked: Optional[str] = None              # when set the statement must NOT be executed
+    blocked_by_policy: bool = True              # False: `blocked` is a plain error (a time-travel reference), not a refusal
     tables: List[str] = field(default_factory=list)
     exempt_reads: List[MaskedColumn] = field(default_factory=list)  # columns the principal is exempt from (audited)
     row_filtered: List[RowFilterApplied] = field(default_factory=list)
@@ -1466,6 +1467,12 @@ def govern(sql: str, principal: Principal, con, *, default_catalog: Optional[str
     The call every egress path makes: rewrite + audit + mode handling.
     In `audit` mode nothing is changed or blocked; what would have happened is recorded and the original SQL returned.
     """
+    from web import time_travel_sql
+    try:
+        # `t VERSION AS OF n` -> delta_scan(<t's folder>, version => n): governed below like any scan of t's files
+        sql = time_travel_sql.expand(sql, con, default_catalog or "warehouse")
+    except time_travel_sql.TimeTravelError as exc:
+        return RewriteResult(sql=sql, original_sql=sql, blocked=str(exc), blocked_by_policy=False)
     result = rewrite_for_principal(sql, principal, con, default_catalog=default_catalog, default_schema=default_schema,
                                    trusted=trusted)
     record_outcome(result, principal, client=client)

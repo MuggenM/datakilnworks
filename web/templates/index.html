@@ -2612,7 +2612,7 @@
                       <i class="ph ph-clock-counter-clockwise text-base text-blue-400 mt-0.5"></i>
                       <div>
                         <span class="font-semibold text-blue-200">ACID Transaction Commit Log:</span>
-                        Every write statement records an immutable version in Delta Lake. Click <strong>"Diff"</strong> to see exact added/deleted rows, <strong>"Query"</strong> to inspect historical snapshots (`version => N`), or <strong>"Restore"</strong> to roll back.
+                        Every write statement records an immutable version in Delta Lake. Click <strong>"Diff"</strong> to see exact added/deleted rows, <strong>"Query"</strong> to read that version in the SQL editor (<code>VERSION AS OF N</code>), or <strong>"Restore"</strong> to roll back.
                       </div>
                     </div>
                     <button @click.stop="openQuickCompareCurrent(selectedTable.schema_name, selectedTable.table_name)" class="px-2.5 py-1 text-xs bg-indigo-900/80 hover:bg-indigo-800 text-indigo-200 border border-indigo-700/80 rounded transition flex items-center space-x-1 shrink-0 ml-3 shadow-xs">
@@ -2650,7 +2650,7 @@
                                 <i class="ph ph-git-diff text-xs"></i>
                                 <span>Diff</span>
                               </button>
-                              <button @click="timeTravelQuery(selectedTable.location, h.version)" class="px-2 py-1 text-xs bg-slate-100 hover:bg-dbx-blue hover:text-white dark:bg-slate-800 dark:hover:bg-dbx-blue border border-slate-200 dark:border-dbx-border rounded text-slate-700 dark:text-slate-300 transition shadow-xs" title="Query this snapshot in SQL Editor">
+                              <button @click="timeTravelQuery(selectedTable, h.version)" data-testid="history-query-version" class="px-2 py-1 text-xs bg-slate-100 hover:bg-dbx-blue hover:text-white dark:bg-slate-800 dark:hover:bg-dbx-blue border border-slate-200 dark:border-dbx-border rounded text-slate-700 dark:text-slate-300 transition shadow-xs" title="Query this snapshot in SQL Editor">
                                 <span>Query</span>
                               </button>
                               <button x-show="h.version !== selectedTable.version" @click.stop="confirmRestoreTable(selectedTable.schema_name, selectedTable.table_name, h.version)" class="px-2 py-1 text-xs bg-amber-950/60 hover:bg-amber-900 text-amber-300 border border-amber-800/80 rounded transition inline-flex items-center space-x-1 shadow-xs" title="Rollback table to this version">
@@ -26622,9 +26622,11 @@
           });
         },
 
-        timeTravelQuery(location, version) {
+        timeTravelQuery(table, version) {
           this.currentView = 'sql';
-          const query = `-- Delta Lake Time-Travel to Version ${version}\nSELECT * FROM delta_scan('${location}', version => ${version});`;
+          const q = (n) => /^[a-z_][a-z0-9_]*$/.test(n) ? n : '"' + String(n).replace(/"/g, '""') + '"';
+          const name = [table.catalog || 'warehouse', table.schema_name, table.table_name].map(q).join('.');
+          const query = `-- The table as it was at version ${version}\nSELECT * FROM ${name} VERSION AS OF ${Number(version)} LIMIT 100;`;
           this.$nextTick(() => {
             this.setEditorValue(query);
           });

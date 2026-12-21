@@ -445,7 +445,7 @@ def execute_widget_query(conn, query: str, params: Optional[Dict[str, Any]] = No
     gov = gateway.govern_sql(resolved_query, principal, client="dashboard")
     if gov.blocked:
         return {"success": False, "query_id": None, "query_executed": resolved_query, "columns": [], "rows": [], "row_count": 0,
-                "elapsed_ms": 0, "error": gov.blocked, "governance_blocked": True, "from_cache": False, "masked_columns": []}
+                "elapsed_ms": 0, "error": gov.blocked, "governance_blocked": gov.blocked_by_policy, "from_cache": False, "masked_columns": []}
     cache_key = get_cache_key(query, params, gateway.fingerprint(gov))
     cached = get_cached_result(cache_key)
     if cached:

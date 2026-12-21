@@ -266,7 +266,8 @@ docker compose up -d
   - **Row Mutations**: Interactive paginated tables displaying exact added rows (green `+`) and removed rows (red `-`).
   - **Schema Evolution Detection**: Automated detection of added columns, removed columns, and mutated data types between Delta versions.
 * **1-Click ACID Rollback**: Roll back any table to a historical version with zero data copying or destructive file deletion. Powered by `deltalake.DeltaTable.restore()`, this appends an immutable, audited `RESTORE` transaction commit into the Delta Lake transaction log (`_delta_log/`).
-* **Delta History Actions**: One-click **Diff** inspection, snapshot **Query** generation (`SELECT * FROM delta_scan(..., version => N)`), and instant **Restore** confirmation modal directly within the table history.
+* **Delta History Actions**: One-click **Diff** inspection, snapshot **Query** generation (`SELECT * FROM catalog.schema.table VERSION AS OF N`), and instant **Restore** confirmation modal directly within the table history.
+* **Time travel in SQL** (`web/time_travel_sql.py`): `FROM t VERSION AS OF 3`, `FROM t TIMESTAMP AS OF '2026-12-01 10:00'` (UTC unless the text has an offset; also `TIMESTAMP '...'` and `current_timestamp - INTERVAL 1 HOUR`) and the same as `AT (VERSION => 3)` / `AT (TIMESTAMP => ...)`, anywhere a table name goes: joins and `EXCEPT` of two versions, `CREATE TABLE ... AS SELECT` from an old version, dashboards, alerts, jobs and the Postgres gateway. The old version is read with the rights of the table and **today's masks and row filters**, from a checked copy of its log. A version that does not exist, history that was cleaned up (VACUUM), a time before the first version and anything that is not a Delta table of the lakehouse are clear errors; tables in an S3 bucket are not covered yet.
 
 * **Delta Shallow Clone** (`web/table_clone.py`): `CREATE [OR REPLACE] TABLE [IF NOT EXISTS] t SHALLOW CLONE src [VERSION AS OF n | TIMESTAMP AS OF '...']` from the SQL editor, a **Clone** button in the Catalog explorer, or `POST /api/table/{schema}/{table}/clone`. The clone is a new Delta table with its own log (version 0 is an audited `CLONE` commit) that shares the source's Parquet files, so it copies no data and costs no storage until it diverges.
   - **Hard links rather than path references**: neither delta-rs nor DuckDB follows an absolute path into another table, and a reference-based clone breaks when the source is vacuumed. Hard-linking the immutable data files keeps the clone an ordinary table for every reader and keeps it valid if the source is vacuumed, rewritten or dropped. Requires local catalogs on one filesystem; tables with deletion vectors or row tracking are refused; file statistics are preserved exactly; works on partitioned tables, at any version still covered by the log, and for a clone of a clone.
@@ -630,7 +631,7 @@ Open [`notebooks/sample_lakehouse_pipeline.ipynb`](notebooks/sample_lakehouse_pi
 2. **Delta Lake Materialization**: Materialize DataFrames to Delta tables via `conn.sql("CREATE OR REPLACE TABLE silver_employees AS SELECT * FROM transformed_df")`.
 3. **Inspect Delta Logs**: Run `kiln.fs.ls("dbfs:/silver_employees")` to inspect Parquet data and `_delta_log/` transaction files.
 4. **Interactive SQL**: Run SQL analytics with `%%sql`.
-5. **ACID Transactions & Time Travel**: Execute `UPDATE` statements and query historical snapshots using `delta_scan('...', version => 0)`.
+5. **ACID Transactions & Time Travel**: Execute `UPDATE` statements and query historical snapshots with `SELECT * FROM warehouse.dbo.silver_employees VERSION AS OF 0`.
 
 ---
 

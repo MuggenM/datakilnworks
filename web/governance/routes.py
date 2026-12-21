@@ -536,7 +536,12 @@ async def preview_as(body: PreviewAsIn, user: Dict[str, Any] = Depends(principal
     from web.governance import enforce
     cur = _con()
     try:
-        result = enforce.rewrite_for_principal(body.sql, policies.Principal.from_user(subject), cur,
+        from web import time_travel_sql
+        try:
+            text = time_travel_sql.expand(body.sql, cur, body.catalog or "warehouse")
+        except time_travel_sql.TimeTravelError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        result = enforce.rewrite_for_principal(text, policies.Principal.from_user(subject), cur,
                                                default_catalog=body.catalog or "warehouse", default_schema="main")
         result.discard_outputs()                  # nothing runs here
     finally:

@@ -3663,7 +3663,7 @@ async def run_sql_as(payload: QueryRequest, current_user: Dict[str, Any], client
         qid = log_query(query_text=query, duration_ms=0, rows_produced=0, status="FAILED", error_message=gov.blocked,
                         client=client, warehouse_id=wh["id"] if wh else "wh_starter", catalog=payload.catalog or "warehouse",
                         user=current_user.get("username", "admin"))
-        return {"success": False, "query_id": qid, "error": gov.blocked, "governance_blocked": True, "elapsed_ms": 0,
+        return {"success": False, "query_id": qid, "error": gov.blocked, "governance_blocked": gov.blocked_by_policy, "elapsed_ms": 0,
                 "warehouse_id": wh["id"] if wh else "wh_starter"}
     run_sql = gov.sql
     masked_info = gov_gateway.masked_columns_payload(gov)
@@ -4275,7 +4275,7 @@ async def profile_sql(payload: QueryRequest, request: Request):
 
     gov = await asyncio.to_thread(gov_gateway.govern_sql, query, current_user, catalog=payload.catalog, client="profile")
     if gov.blocked:
-        return {"success": False, "error": gov.blocked, "governance_blocked": True, "elapsed_ms": 0, "profile": None}
+        return {"success": False, "error": gov.blocked, "governance_blocked": gov.blocked_by_policy, "elapsed_ms": 0, "profile": None}
 
     try:
         res = execute_profiled_query(conn, gov.sql)
