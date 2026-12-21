@@ -535,23 +535,80 @@ ORDER BY total_compensation DESC;</code></pre>
             <span class="code-lang-tag">SQL</span>
             <button class="copy-btn"><i class="ph ph-copy"></i> Copy</button>
           </div>
-          <pre><code class="language-sql">-- Query historical version by commit version number
-SELECT * FROM delta_scan('/workspace/warehouse/dbo/silver_employees', version => 2);
+          <pre><code class="language-sql">-- The table as it was at version 2
+SELECT * FROM warehouse.dbo.silver_employees VERSION AS OF 2;
 
--- Compare changes between current snapshot and version 1
-SELECT 
+-- ... or at a point in time (UTC, unless you add an offset such as +01:00)
+SELECT * FROM warehouse.dbo.silver_employees TIMESTAMP AS OF '2026-12-01 10:00:00';
+SELECT * FROM warehouse.dbo.silver_employees TIMESTAMP AS OF current_timestamp - INTERVAL 1 HOUR;
+
+-- The same, written as in Snowflake
+SELECT * FROM warehouse.dbo.silver_employees AT (VERSION => 2);
+
+-- Compare the current salaries with version 1
+SELECT
     curr.employee_id,
     curr.salary AS current_salary,
     prev.salary AS historical_salary,
     (curr.salary - prev.salary) AS salary_change
 FROM warehouse.dbo.silver_employees curr
-JOIN delta_scan('/workspace/warehouse/dbo/silver_employees', version => 1) prev
+JOIN warehouse.dbo.silver_employees VERSION AS OF 1 prev
     ON curr.employee_id = prev.employee_id
-WHERE curr.salary <> prev.salary;</code></pre>
+WHERE curr.salary <> prev.salary;
+
+-- Rows that were deleted since version 1
+SELECT * FROM warehouse.dbo.silver_employees VERSION AS OF 1
+EXCEPT
+SELECT * FROM warehouse.dbo.silver_employees;</code></pre>
         </div>
 
+        <ul>
+          <li>Time travel works wherever a table name goes: the SQL editor, dashboards, alerts, jobs, the Postgres gateway, and in <code>CREATE TABLE ... AS SELECT</code> to keep an old version as a table of its own.</li>
+          <li>An old version is read with the <strong>same rights as the table</strong>, and <strong>today's masks and row filters apply to it</strong>: a column masked today is masked in every version.</li>
+          <li>A time picks the last version committed at or before it. A version that does not exist, a time before the first version, or history that was cleaned up (<code>VACUUM</code>) gives an error that says so.</li>
+          <li>It works for Delta tables of the lakehouse and its catalogs; not yet for tables in an S3 bucket. <em>Query</em> in a table's history writes such a query for you.</li>
+        </ul>
+
+        <h4 id="delta-change-feed">What changed: the change feed</h4>
+        <p><code>table_changes</code> lists the rows each version inserted and deleted:</p>
+        <div class="code-container">
+          <div class="code-header">
+            <div class="code-title"><i class="ph ph-git-diff"></i><span>Change feed</span></div>
+            <span class="code-lang-tag">SQL</span>
+            <button class="copy-btn"><i class="ph ph-copy"></i> Copy</button>
+          </div>
+          <pre><code class="language-sql">-- Every change from version 3 to the latest
+SELECT * FROM table_changes('warehouse.dbo.silver_employees', 3);
+
+-- Versions 3 to 7, or by time (the first version at or after the start, the last at or before the end)
+SELECT * FROM table_changes('warehouse.dbo.silver_employees', 3, 7);
+SELECT * FROM table_changes('warehouse.dbo.silver_employees', '2026-12-01 00:00:00', '2026-12-02 00:00:00');
+
+-- Only the deleted rows
+SELECT * FROM table_changes('warehouse.dbo.silver_employees', 3) WHERE _change_type = 'delete';</code></pre>
+        </div>
+        <ul>
+          <li>Each row has the table's columns plus <code>_change_type</code> (<code>insert</code> or <code>delete</code>), <code>_commit_version</code> and <code>_commit_timestamp</code>. An update shows as a delete of the old row and an insert of the new one.</li>
+          <li>It works on every Delta table: each version is compared with the one before. That costs two scans per version, so one call covers at most 50 versions. Versions that changed no data (<code>OPTIMIZE</code>, <code>VACUUM</code>) are skipped; a range in which the table's columns changed is refused (ask for the versions before or after that change).</li>
+          <li>Rights, masks and row filters are those of the table, as for time travel: a change only in a column that is masked for you is not shown.</li>
+        </ul>
+
+        <h3 id="notebook-time-travel">In a notebook</h3>
+        <p>The same SQL works in <code>%sql</code>, <code>spark.sql(...)</code> and <code>conn.sql(...)</code>. A DataFrame reader can also ask for an old version:</p>
+        <div class="code-block-container">
+          <pre><code>df = spark.read.option("versionAsOf", 2).table("warehouse.dbo.silver_employees")
+df = spark.read.option("timestampAsOf", "2026-12-01 10:00:00").table("warehouse.dbo.silver_employees")
+changes = spark.sql("SELECT * FROM table_changes('warehouse.dbo.silver_employees', 3)")</code></pre>
+        </div>
+        <ul>
+          <li>In the notebook sandbox (everyone but admins) the studio reads the old version, with the same rights, masks and row filters as in the SQL editor. Read it into a DataFrame first when you want to join it with your own DataFrames: one query cannot mix an old version with local data.</li>
+          <li>In an admin's own kernel, <code>spark.read.format("delta").option("versionAsOf", 2).load("&lt;table folder&gt;")</code> works too.</li>
+        </ul>
+
         <p>
-          A table's history in the <em>Catalog</em> also offers <em>Diff</em> and <em>Restore</em>. Comparing versions needs read access to the table. <strong>Restoring changes the table, so it needs write access</strong>:
+          A table's history in the <em>Catalog</em> also offers <em>Diff</em> and <em>Restore</em>. Restore is also a SQL statement:
+          <code>RESTORE TABLE warehouse.dbo.silver_employees TO VERSION AS OF 2</code> or <code>... TO TIMESTAMP AS OF '2026-12-01 10:00:00'</code>.
+          It adds a new version with the old content; nothing is deleted, so a restore can itself be undone. Comparing versions needs read access to the table. <strong>Restoring changes the table, so it needs write access</strong>:
           <em>WRITE</em> on the catalog or <em>MODIFY</em> on the table or schema. In the default <code>warehouse</code> catalog every administrator, power user and user has write access. Read-only catalogs cannot be restored.
         </p>
 

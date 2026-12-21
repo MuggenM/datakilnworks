@@ -42,6 +42,8 @@ KERNELSPEC_ROOT = os.getenv("NOTEBOOK_KERNELSPEC_ROOT", os.path.join(sys.prefix,
 LAUNCHER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "kernel_launch.py")
 HISTORY_HOOK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "kernel_history_hook.py")
 MODEL_FUNCTIONS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "kernel_model_functions.py")
+TIME_TRAVEL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "kernel_time_travel.py")          # startup file
+TIME_TRAVEL_SQL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "time_travel_sql.py")      # the module it loads
 SHIM = os.getenv("NOTEBOOK_KERNEL_SHIM", "/root/.ipython/profile_default/startup/00_dkw_shim.py")
 DATA_GID = int(os.getenv("NOTEBOOK_KERNEL_DATA_GID", "20000"))
 PORTAL_UID = 29998                  # user and group of the supplier portal's container (docker-compose.yml, Helm chart): never a notebook user's
@@ -132,6 +134,7 @@ def kernelspec_for(owner: str) -> str:
         "language": "python",
         "env": {"DKW_KERNEL_UID": str(uid), "DKW_KERNEL_GID": str(DATA_GID), "DKW_KERNEL_HOME": home_for(uid),
                 "DKW_KERNEL_SHIM": SHIM, "DKW_KERNEL_HISTORY_HOOK": HISTORY_HOOK, "DKW_KERNEL_MODEL_FUNCTIONS": MODEL_FUNCTIONS,
+                "DKW_KERNEL_TIME_TRAVEL": TIME_TRAVEL, "DKW_KERNEL_TIME_TRAVEL_SQL": TIME_TRAVEL_SQL,
                 "DKW_KERNEL_DUCKDB_EXT": EXT_SHARED,
                 "DKW_KERNEL_API_URL": _api_url()},
     }

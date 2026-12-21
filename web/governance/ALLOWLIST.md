@@ -44,6 +44,14 @@ reason it does not need to. `file.py::*` covers every function in a file.
 | semantics.py::table_description | sqlite | Business-definitions store: reads one table's descriptions (the route checks that the caller may read the table) |
 | semantics.py::tables_of_query | sqlite | Parses an example's SQL with sqlglot to list its tables; executes nothing |
 | semantics.py::visible_tables | metadata | Lists table names from information_schema.tables and keeps the ones `table_reader` allows; reads no rows |
+| time_travel_sql.py::expand | sqlite | Renders the user's statement again with sqlglot after replacing `t VERSION AS OF n` by `delta_scan(<t's folder>, version => n)`; executes nothing (it runs inside `enforce.govern`, before the rewrite, so the scan is governed like any scan of t's files) |
+| time_travel_sql.py::_scan_for | sqlite | Builds the `delta_scan(...)` table node with sqlglot; executes nothing |
+| time_travel_sql.py::_table_path | metadata | Reads the table's view definition from duckdb_views() to find its folder; reads no rows |
+| time_travel_sql.py::_time_ms | executor | Evaluates a validated time (literals, TIMESTAMP / DATE casts, now() +/- intervals; no column, function or query) on a private in-memory DuckDB with nothing attached |
+| kernel_time_travel.py::clause | executor | Runs inside an admin's own notebook kernel (local kernels are admins only), on that kernel's connection with its own file rights; builds the VERSION / TIMESTAMP AS OF text that time_travel_sql.expand then turns into a scan |
+| kernel_time_travel.py::table | executor | Same kernel-side code: spark.read.option('versionAsOf').table(...) reads through the kernel's own connection, never in the studio |
+| kernel_time_travel.py::load | executor | Same kernel-side code: .format('delta').option('versionAsOf').load(folder) as the kernel's own user |
+| time_travel_sql.py::_changes_for | sqlite | Builds the change feed of `table_changes(...)` with sqlglot as a UNION of `delta_scan(<t's folder>, version => n)` scans; executes nothing (it runs inside `enforce.govern`, before the rewrite, so every scan is governed like any scan of t's files) |
 | permissions.py::* | sqlite | Catalog ACL store (auth.db, SQLite); the SQL fence itself only parses text with sqlglot and executes nothing |
 | app.py::search_principals_endpoint | sqlite | Looks up users in the SQLite account store for the share dialog |
 | autoloader_s3.py::configure_duckdb | system | Only installs httpfs and an S3 secret on the ingestion's private in-memory connection; runs no data query |

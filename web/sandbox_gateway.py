@@ -67,7 +67,7 @@ def _run(sql: str, user: dict, max_rows: int):
     if gov.blocked:
         log_query(query_text=sql, duration_ms=0, rows_produced=0, status="FAILED", error_message=gov.blocked,
                   client="NOTEBOOK_SANDBOX", user=username)
-        raise HTTPException(status_code=403, detail=gov.blocked)
+        raise HTTPException(status_code=403 if gov.blocked_by_policy else 400, detail=gov.blocked)
     masked = gateway.masked_columns_payload(gov)
     started = time.perf_counter()
     cur = app_module.get_duckrun_conn().con.cursor()

@@ -170,7 +170,27 @@ def _created(sql):
     return out
 
 
+def _time_travel(sql):
+    """True when `sql` reads an old version (`t VERSION AS OF n`, `t AT (...)`) or the change feed (`table_changes(...)`): only
+    the studio can answer that (web/time_travel_sql.py), so such a query goes there whole."""
+    try:
+        trees = [t for t in sqlglot.parse(sql, dialect="duckdb") if t is not None]
+    except Exception:
+        return False
+    for tree in trees:
+        for table in tree.find_all(exp.Table):
+            if table.args.get("version") or table.args.get("when"):
+                return True
+            if isinstance(table.this, exp.Anonymous) and table.this.name.lower() == "table_changes":
+                return True
+    return False
+
+
 def _ensure_tables(sql):
+    if _time_travel(sql):
+        raise RuntimeError("An old version (VERSION AS OF, TIMESTAMP AS OF) or table_changes() cannot be combined with local "
+                           "DataFrames in one query: read it first, e.g. df = spark.read.option('versionAsOf', 3).table("
+                           "'warehouse.dbo.orders'), or spark.sql(\"SELECT * FROM table_changes('warehouse.dbo.orders', 3)\").")
     created = _created(sql)
     for ref in _refs(sql):
         if _key(ref) in created:
@@ -191,7 +211,7 @@ def _pushable(sql):
     if len(trees) != 1 or not isinstance(trees[0], exp.Query):
         return False
     refs = _refs(sql)
-    return bool(refs) and all(_is_remote(r) for r in refs)
+    return (bool(refs) or _time_travel(sql)) and all(_is_remote(r) for r in refs)
 
 
 _WRITE_KINDS = (exp.Insert, exp.Update, exp.Delete, exp.Merge, exp.Drop, exp.Create, exp.Alter, exp.Copy, exp.TruncateTable)
@@ -281,6 +301,16 @@ def _localize(path):
 
 class _GovernedReader(DuckDBDataFrameReader):
     def table(self, tableName):
+        options = {str(k).lower(): v for k, v in (self.state_options or {}).items()}
+        version, timestamp = options.get("versionasof"), options.get("timestampasof")
+        if version is not None or timestamp is not None:
+            # an old version: the studio reads it (governed, web/time_travel_sql.py); the masked rows become a local table
+            name = exp.to_table(tableName, dialect="duckdb").sql(dialect="duckdb")
+            if version is not None and not str(version).strip().isdigit():
+                raise ValueError("versionAsOf needs a version number (0, 1, 2, ...).")
+            clause = (f"VERSION AS OF {int(version)}" if version is not None
+                      else "TIMESTAMP AS OF " + exp.Literal.string(str(timestamp)).sql(dialect="duckdb"))
+            return _spark_sql(f'SELECT * FROM "{_to_local(_remote(f"SELECT * FROM {name} {clause}"))}"')
         _ensure_tables(f"SELECT * FROM {tableName}")
         return super().table(tableName)
 
