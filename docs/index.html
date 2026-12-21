@@ -570,7 +570,9 @@ SELECT * FROM warehouse.dbo.silver_employees;</code></pre>
         </ul>
 
         <p>
-          A table's history in the <em>Catalog</em> also offers <em>Diff</em> and <em>Restore</em>. Comparing versions needs read access to the table. <strong>Restoring changes the table, so it needs write access</strong>:
+          A table's history in the <em>Catalog</em> also offers <em>Diff</em> and <em>Restore</em>. Restore is also a SQL statement:
+          <code>RESTORE TABLE warehouse.dbo.silver_employees TO VERSION AS OF 2</code> or <code>... TO TIMESTAMP AS OF '2026-12-01 10:00:00'</code>.
+          It adds a new version with the old content; nothing is deleted, so a restore can itself be undone. Comparing versions needs read access to the table. <strong>Restoring changes the table, so it needs write access</strong>:
           <em>WRITE</em> on the catalog or <em>MODIFY</em> on the table or schema. In the default <code>warehouse</code> catalog every administrator, power user and user has write access. Read-only catalogs cannot be restored.
         </p>
 

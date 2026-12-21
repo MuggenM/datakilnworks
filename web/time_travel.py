@@ -254,11 +254,13 @@ def restore_table_to_version(
     target_path: str,
     target_version: int,
     user: str = "admin",
-    catalog: str = "warehouse"
+    catalog: str = "warehouse",
+    log: bool = True
 ) -> Dict[str, Any]:
     """
     Restores the Delta table to target_version using native Delta Lake rollback.
-    Creates a new commit in _delta_log with operation 'RESTORE'.
+    Creates a new commit in _delta_log with operation 'RESTORE'. `log=False`: the caller records the statement in the history
+    itself (the SQL editor's RESTORE TABLE).
     """
     if not (target_path.startswith("s3://") or os.path.exists(target_path)):
         raise FileNotFoundError(f"Delta table not found at {target_path}")
@@ -282,20 +284,21 @@ def restore_table_to_version(
     duration_ms = round((time.perf_counter() - start_time) * 1000, 2)
 
     # Log to audit history
-    try:
-        from web.audit import log_query
-        table_name = os.path.basename(target_path)
-        log_query(
-            query_text=f"RESTORE TABLE {table_name} TO VERSION AS OF {target_version};",
-            duration_ms=duration_ms,
-            rows_produced=0,
-            status="SUCCESS",
-            client="DELTA_TIME_TRAVEL",
-            is_mutation=True,
-            user=user
-        )
-    except Exception as e:
-        logger.warning(f"Could not log restore query: {e}")
+    if log:
+        try:
+            from web.audit import log_query
+            table_name = os.path.basename(target_path)
+            log_query(
+                query_text=f"RESTORE TABLE {table_name} TO VERSION AS OF {target_version};",
+                duration_ms=duration_ms,
+                rows_produced=0,
+                status="SUCCESS",
+                client="DELTA_TIME_TRAVEL",
+                is_mutation=True,
+                user=user
+            )
+        except Exception as e:
+            logger.warning(f"Could not log restore query: {e}")
 
     return {
         "status": "SUCCESS",

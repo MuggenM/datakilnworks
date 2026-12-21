@@ -3101,6 +3101,54 @@ async def _execute_clone_statement(payload, query: str, stmt: Dict[str, Any], us
             "warehouse_id": wh_id, "executed_by": "Studio (shallow clone)"}
 
 
+async def _execute_restore_statement(payload, query: str, stmt: Dict[str, Any], user: Dict[str, Any]) -> Dict[str, Any]:
+    """`RESTORE [TABLE] t [TO] VERSION AS OF n | TIMESTAMP AS OF <time>` from the SQL editor: the Restore button's rule and rollback."""
+    from web import sql_restore
+    from web.time_travel import restore_table_to_version
+    start = time.perf_counter()
+    default_cat = payload.catalog or "warehouse"
+    parts = stmt["name"]
+    if len(parts) == 3:
+        cat, schema_name, table_name = parts
+    elif len(parts) == 2:
+        cat, (schema_name, table_name) = default_cat, parts
+    else:
+        cat, schema_name, table_name = default_cat, "dbo", parts[0]
+
+    def work():
+        path, cat_id = _versioned_table(user, schema_name, table_name, cat, "WRITE")
+        version = stmt["version"]
+        if version is None:
+            version = sql_restore.version_for_time(path, stmt["timestamp_sql"], f"{cat_id}.{schema_name}.{table_name}")
+        res = restore_table_to_version(path, version, user=user["username"], catalog=cat_id, log=False)
+        try:
+            from web.lineage import record_query_lineage
+            record_query_lineage(f"RESTORE TABLE {schema_name}.{table_name} TO VERSION AS OF {version};")
+        except Exception:
+            pass
+        return (f"Restored {cat_id}.{schema_name}.{table_name} to version {version}: it is now version "
+                f"{res.get('new_version', '?')}.")
+
+    try:
+        message, ok = await asyncio.to_thread(work), True
+    except HTTPException as exc:
+        message, ok = str(exc.detail), False
+    except (sql_restore.RestoreSqlError, ValueError, FileNotFoundError) as exc:
+        message, ok = str(exc), False
+    except Exception as exc:
+        logger.error(f"RESTORE failed: {exc}")
+        message, ok = "The table could not be restored.", False
+    elapsed = round((time.perf_counter() - start) * 1000, 2)
+    wh_id = payload.warehouse_id or "wh_starter"
+    qid = log_query(query_text=query, duration_ms=elapsed, rows_produced=0, status="SUCCESS" if ok else "FAILED",
+                    error_message=None if ok else message, client="SQL_EDITOR", is_mutation=True, warehouse_id=wh_id,
+                    catalog=default_cat, user=user.get("username", "admin"), executed_by="Studio (restore)")
+    if not ok:
+        return {"success": False, "query_id": qid, "error": message, "elapsed_ms": elapsed, "warehouse_id": wh_id}
+    return {"success": True, "query_id": qid, "is_mutation": True, "message": message, "elapsed_ms": elapsed, "row_count": 0,
+            "warehouse_id": wh_id, "executed_by": "Studio (restore)"}
+
+
 async def _execute_grant_statement(payload, query: str, stmt: Dict[str, Any], user: Dict[str, Any]) -> Dict[str, Any]:
     """`GRANT ... ON ... TO ...`, `REVOKE ... ON ... FROM ...` and `SHOW GRANTS` from the SQL editor."""
     from web import sql_grants
@@ -3626,6 +3674,14 @@ async def run_sql_as(payload: QueryRequest, current_user: Dict[str, Any], client
     clone_stmt = table_clone.parse_clone_sql(query)
     if clone_stmt:                       # not SQL any engine understands: handled (and governed) here, never dispatched
         return await _execute_clone_statement(payload, query, clone_stmt, current_user)
+
+    from web import sql_restore
+    try:
+        restore_stmt = sql_restore.parse(query)
+    except sql_restore.RestoreSqlError as exc:
+        return {"success": False, "error": str(exc), "warehouse_id": payload.warehouse_id or "wh_starter"}
+    if restore_stmt:                     # RESTORE TABLE ... TO VERSION AS OF: the Restore button's rollback (web/sql_restore.py)
+        return await _execute_restore_statement(payload, query, restore_stmt, current_user)
 
     from web import sql_grants
     try:

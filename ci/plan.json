@@ -499,6 +499,9 @@
    "name": "sql_time_travel"
   },
   {
+   "name": "sql_restore"
+  },
+  {
    "name": "portal_compose",
    "extras": "",
    "host": true
