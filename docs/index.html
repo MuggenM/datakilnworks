@@ -569,6 +569,30 @@ SELECT * FROM warehouse.dbo.silver_employees;</code></pre>
           <li>It works for Delta tables of the lakehouse and its catalogs; not yet for tables in an S3 bucket. <em>Query</em> in a table's history writes such a query for you.</li>
         </ul>
 
+        <h4 id="delta-change-feed">What changed: the change feed</h4>
+        <p><code>table_changes</code> lists the rows each version inserted and deleted:</p>
+        <div class="code-container">
+          <div class="code-header">
+            <div class="code-title"><i class="ph ph-git-diff"></i><span>Change feed</span></div>
+            <span class="code-lang-tag">SQL</span>
+            <button class="copy-btn"><i class="ph ph-copy"></i> Copy</button>
+          </div>
+          <pre><code class="language-sql">-- Every change from version 3 to the latest
+SELECT * FROM table_changes('warehouse.dbo.silver_employees', 3);
+
+-- Versions 3 to 7, or by time (the first version at or after the start, the last at or before the end)
+SELECT * FROM table_changes('warehouse.dbo.silver_employees', 3, 7);
+SELECT * FROM table_changes('warehouse.dbo.silver_employees', '2026-12-01 00:00:00', '2026-12-02 00:00:00');
+
+-- Only the deleted rows
+SELECT * FROM table_changes('warehouse.dbo.silver_employees', 3) WHERE _change_type = 'delete';</code></pre>
+        </div>
+        <ul>
+          <li>Each row has the table's columns plus <code>_change_type</code> (<code>insert</code> or <code>delete</code>), <code>_commit_version</code> and <code>_commit_timestamp</code>. An update shows as a delete of the old row and an insert of the new one.</li>
+          <li>It works on every Delta table: each version is compared with the one before. That costs two scans per version, so one call covers at most 50 versions. Versions that changed no data (<code>OPTIMIZE</code>, <code>VACUUM</code>) are skipped; a range in which the table's columns changed is refused (ask for the versions before or after that change).</li>
+          <li>Rights, masks and row filters are those of the table, as for time travel: a change only in a column that is masked for you is not shown.</li>
+        </ul>
+
         <p>
           A table's history in the <em>Catalog</em> also offers <em>Diff</em> and <em>Restore</em>. Restore is also a SQL statement:
           <code>RESTORE TABLE warehouse.dbo.silver_employees TO VERSION AS OF 2</code> or <code>... TO TIMESTAMP AS OF '2026-12-01 10:00:00'</code>.

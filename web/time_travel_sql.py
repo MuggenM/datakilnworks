@@ -23,7 +23,9 @@ from sqlglot import exp
 
 logger = logging.getLogger("localspark.time_travel_sql")
 
-_HINT = re.compile(r"\bAS\s+OF\b|\bAT\s*\(|\bBEFORE\s*\(", re.IGNORECASE)
+_HINT = re.compile(r"\bAS\s+OF\b|\bAT\s*\(|\bBEFORE\s*\(|\btable_changes\s*\(", re.IGNORECASE)
+MAX_CHANGE_VERSIONS = 50                       # versions one table_changes() call may cover (each costs two scans)
+_NO_DATA_CHANGE = {"OPTIMIZE", "VACUUM START", "VACUUM END", "SET TBLPROPERTIES", "UNSET TBLPROPERTIES"}
 _TIME_NODES = (exp.Literal, exp.Cast, exp.TryCast, exp.Interval, exp.Add, exp.Sub, exp.Paren, exp.Neg, exp.CurrentTimestamp,
                exp.CurrentDate, exp.DataType, exp.Var, exp.Identifier)
 _NOW_NAMES = {"now", "current_timestamp", "get_current_timestamp", "current_date", "today"}
@@ -44,7 +46,8 @@ def has_time_travel(sql: str) -> bool:
 
 
 def _versioned(tbl: exp.Table):
-    return tbl.args.get("version") or tbl.args.get("when")
+    return tbl.args.get("version") or tbl.args.get("when") or (
+        isinstance(tbl.this, exp.Anonymous) and tags_norm(tbl.this.name) == "table_changes")
 
 
 def expand(sql: str, con, default_catalog: str = "warehouse") -> str:
@@ -63,9 +66,12 @@ def expand(sql: str, con, default_catalog: str = "warehouse") -> str:
         ctes = {tags_norm(c.alias_or_name) for c in stmt.find_all(exp.CTE)}
         for tbl in list(stmt.find_all(exp.Table)):
             node = _versioned(tbl)
-            if node is None:
+            if not node:
                 continue
-            tbl.replace(_scan_for(tbl, node, con, default_catalog, ctes))
+            if node is True:
+                tbl.replace(_changes_for(tbl, con, default_catalog))
+            else:
+                tbl.replace(_scan_for(tbl, node, con, default_catalog, ctes))
             changed = True
     if not changed:
         return sql
@@ -152,7 +158,8 @@ def _history(path: str, ident: Tuple[str, str, str]) -> List[Dict]:
         out = []
         for h in dt.history():
             if h.get("version") is not None:
-                out.append({"version": int(h["version"]), "timestamp": int(h.get("timestamp") or 0)})
+                out.append({"version": int(h["version"]), "timestamp": int(h.get("timestamp") or 0),
+                            "operation": str(h.get("operation") or "").upper()})
     except Exception as exc:
         logger.info("time travel: the log of %s could not be read: %s", _label(ident), exc)
         raise TimeTravelError(f"The history of '{_label(ident)}' cannot be read.") from None
@@ -212,3 +219,83 @@ def _check_version(version: int, history: List[Dict], path: str, ident) -> None:
         DeltaTable(history[0]["pinned"], version=version)
     except Exception:
         raise TimeTravelError(f"Version {version} of '{_label(ident)}' is no longer available: its history was cleaned up.") from None
+
+
+# ---------------------------------------------------------------- the change feed: table_changes('c.s.t', start [, end])
+
+def _changes_for(tbl: exp.Table, con, default_catalog: str) -> exp.Expression:
+    """`table_changes('c.s.t', start [, end])` -> the rows each version inserted and deleted, as a subquery of versioned scans
+    (an update is a delete of the old row and an insert of the new one). start / end: a version number or a time."""
+    args = list(tbl.this.expressions)
+    if not 2 <= len(args) <= 3 or not isinstance(args[0], exp.Literal) or not args[0].is_string:
+        raise TimeTravelError("Write it as table_changes('catalog.schema.table', start [, end]): the table's name as text, "
+                              "then a version number or a time.")
+    try:
+        named = exp.to_table(args[0].this, dialect="duckdb")
+    except Exception:
+        raise TimeTravelError(f"'{args[0].this}' is not a table name.") from None
+    ident = (tags_norm(named.catalog) or tags_norm(default_catalog) or "warehouse", tags_norm(named.db) or "dbo", tags_norm(named.name))
+    path = _table_path(ident, con)
+    history = _history(path, ident)
+    latest, commits = history[0]["latest"], history[1:]
+    start = _bound(args[1], commits, ident, first=True)
+    end = _bound(args[2], commits, ident, first=False) if len(args) == 3 else latest
+    if start > latest:
+        raise TimeTravelError(f"'{_label(ident)}' has no version {start}: it has versions 0 to {latest}.")
+    if end > latest:
+        raise TimeTravelError(f"'{_label(ident)}' has no version {end}: it has versions 0 to {latest}.")
+    if end < start:
+        raise TimeTravelError(f"The end ({end}) is before the start ({start}).")
+    if end - start + 1 > MAX_CHANGE_VERSIONS:
+        raise TimeTravelError(f"table_changes covers at most {MAX_CHANGE_VERSIONS} versions at once; ask for {start} to "
+                              f"{start + MAX_CHANGE_VERSIONS - 1}, then the next ones.")
+    columns = _columns_by_version(history[0]["pinned"], range(max(start - 1, 0), end + 1), ident)
+    if len({columns[v] for v in columns}) > 1:
+        changed = next(v for v in sorted(columns) if v > min(columns) and columns[v] != columns[v - 1])
+        raise TimeTravelError(f"The columns of '{_label(ident)}' changed at version {changed}: ask for the versions before "
+                              f"it or after it.")
+    stamps = {h["version"]: h["timestamp"] for h in commits}
+    ops = {h["version"]: h["operation"] for h in commits}
+    lit = exp.Literal.string(path).sql(dialect="duckdb")
+    scan = lambda v: f"SELECT * FROM delta_scan({lit}, version => {v})"
+    extra = lambda kind, v: f"'{kind}' AS _change_type, {v} AS _commit_version, epoch_ms({int(stamps.get(v, 0))}) AS _commit_timestamp"
+    parts = []
+    for v in range(start, end + 1):
+        if v > 0 and ops.get(v) in _NO_DATA_CHANGE:
+            continue
+        if v == 0:
+            parts.append(f"SELECT *, {extra('insert', 0)} FROM ({scan(0)})")
+            continue
+        parts.append(f"SELECT *, {extra('insert', v)} FROM ({scan(v)} EXCEPT ALL {scan(v - 1)})")
+        parts.append(f"SELECT *, {extra('delete', v)} FROM ({scan(v - 1)} EXCEPT ALL {scan(v)})")
+    if not parts:
+        parts.append(f"SELECT *, {extra('insert', end)} FROM ({scan(end)}) WHERE false")
+    alias = tbl.args.get("alias")
+    alias_sql = alias.sql(dialect="duckdb") if alias is not None else "table_changes"
+    wrapped = sqlglot.parse_one(f"SELECT * FROM ({' UNION ALL '.join(parts)}) AS {alias_sql}", read="duckdb")
+    return wrapped.find(exp.From).this
+
+
+def _bound(arg, commits: List[Dict], ident, *, first: bool) -> int:
+    """A version number, or a time: the first version at or after it (start) / the last at or before it (end)."""
+    if isinstance(arg, exp.Literal) and not arg.is_string:
+        return _version_number(arg)
+    ms = _time_ms(arg)
+    if first:
+        later = [h["version"] for h in commits if h["timestamp"] >= ms]
+        if not later:
+            raise TimeTravelError(f"No version of '{_label(ident)}' was committed after {_iso(ms)}.")
+        return min(later)
+    return _version_at(ms, [{}] + commits, ident)
+
+
+def _columns_by_version(pinned: str, versions, ident) -> Dict[int, tuple]:
+    from deltalake import DeltaTable
+    out = {}
+    for v in versions:
+        try:
+            schema = DeltaTable(pinned, version=v).schema()
+        except Exception:
+            raise TimeTravelError(f"Version {v} of '{_label(ident)}' is no longer available: its history was cleaned up.") from None
+        out[v] = tuple((f.name, str(f.type)) for f in schema.fields)
+    return out
