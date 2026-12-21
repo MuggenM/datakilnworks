@@ -286,6 +286,7 @@ def generate_copilot_sql(
         return fail(f"The LLM provider '{selected_provider}' is not available for the SQL copilot.")
 
     schema_info = extract_schema_context(conn, can_read=table_reader(user))
+    from web import semantics
     logger.info(f"Copilot generating SQL with provider={selected_provider}, model={selected_model}")
 
     context_text = ""
@@ -298,8 +299,7 @@ def generate_copilot_sql(
 Write or edit DuckDB SQL for the user's request.
 
 Tables the user can read (catalog.schema.table, columns and a few sample rows):
-{schema_info.get('schema_summary', '')}
-
+{schema_info.get('schema_summary', '')}{semantics.block_for(user, prompt, schema_info)}
 Rules:
 1. Use ONLY the tables and columns listed above, with their exact names; prefer fully qualified names (catalog.schema.table).
    If the request names a table that is not listed, say so in the explanation and do not invent one.
@@ -308,7 +308,8 @@ Rules:
 4. For questions about the catalogue itself (which catalogs, schemas or tables exist), query information_schema.tables: its
    columns are table_catalog, table_schema, table_name and table_type (lakehouse tables are of type 'VIEW'), and
    information_schema.columns for columns. It holds no row counts: count rows with COUNT(*) per table.
-5. Answer with ONLY a JSON object, no markdown fence: {{"sql": "...", "explanation": "one sentence", "tables_used": ["catalog.schema.table"]}}
+5. When business definitions are listed, use their join columns, the SQL of their terms and the style of their example SQL.
+6. Answer with ONLY a JSON object, no markdown fence: {{"sql": "...", "explanation": "one sentence", "tables_used": ["catalog.schema.table"]}}
 """
     user_message = f"{prompt.strip()}{context_text}"
     messages = [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_message}]

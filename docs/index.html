@@ -908,6 +908,16 @@ SELECT name, region FROM warehouse.hr.employees;
           </div>
         </div>
 
+        <h4 id="ask-data-knowledge">Business definitions: teaching Ask Data and the copilot your data</h4>
+        <p>Names and a sample row are often not enough for a model to write the right SQL. Describe your data once, and Ask Data and the SQL copilot get the descriptions with every question:</p>
+        <ul>
+          <li><strong>Table and column descriptions</strong>: in the catalog, open a table and its <strong>Descriptions</strong> tab. Write what the table holds and what each column means, and other words people use for them ("revenue" for <code>amount_eur</code>). This needs manage rights on the catalog (an admin, or the power user who owns it); everyone who may read the table sees them.</li>
+          <li><strong>Joins</strong>: Ask Data &gt; <strong>Knowledge</strong> &gt; Joins: which column of one table matches which column of another.</li>
+          <li><strong>Terms</strong>: a business word with its definition, an optional SQL condition (one expression over columns, such as <code>last_order &gt;= current_date - 90</code>) and the tables it is about.</li>
+          <li><strong>Examples</strong>: a question with its correct SQL, the model copies their style. Write every table as <code>catalog.schema.table</code>; <strong>Test</strong> runs it with your rights. <strong>Save as example</strong> on a good Ask Data answer fills in the question and its SQL.</li>
+        </ul>
+        <p>Terms and examples are added by admins and power users. Each entry is used only for people who may read every table it names, so nothing about a hidden table reaches anyone else's questions. The closest matches to the question go first, within <code>SEMANTICS_PROMPT_CHARS</code> characters (6,000). Dropping a table or catalog removes its entries.</p>
+
         <h3 id="postgres-access">Postgres access (psql, Python scripts and DBeaver)</h3>
         <p>Tools that speak to PostgreSQL can read the lakehouse through the <strong>Postgres gateway</strong>: <code>psql</code>, Python scripts (<code>psycopg</code>, <code>pg8000</code>, pandas over SQLAlchemy), DBeaver and other JDBC tools. They sign in as you, with a <strong>personal access token</strong> as the password, and see exactly what you see in the SQL editor: your catalogs, with the same masks and row filters. Everything is read-only.</p>
         <h4 id="postgres-access-connect">Connecting</h4>

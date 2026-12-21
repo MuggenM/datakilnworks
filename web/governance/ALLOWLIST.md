@@ -35,6 +35,15 @@ reason it does not need to. `file.py::*` covers every function in a file.
 | portal_release.py::_transition | sqlite | One conditional UPDATE of a release's state in portal.db (four-eyes: the first decision wins); no user SQL |
 | portal_store.py::* | sqlite | Supplier-portal store (portal.db: audiences, dataset definitions, builds, the append-only audit trail); runs no user SQL, the copies are built in web/portal_build.py |
 | sandbox_reads.py::* | sqlite | Which warehouse tables each user's sandboxed notebooks read (sandbox_reads.db), for copying tags on DataFrame writes; runs no user SQL |
+| semantics.py::_save | sqlite | Business-definitions store (semantics.db): writes a join, term or example row; no warehouse data |
+| semantics.py::delete | sqlite | Business-definitions store: deletes a join, term or example row |
+| semantics.py::describe | sqlite | Business-definitions store: writes table and column descriptions |
+| semantics.py::descriptions_for | sqlite | Business-definitions store: reads descriptions, filtered to the tables the caller may read |
+| semantics.py::knowledge_for | sqlite | Business-definitions store: reads joins, terms and examples, filtered to the tables the caller may read |
+| semantics.py::purge | sqlite | Business-definitions store: removes the entries of a dropped table or catalog |
+| semantics.py::table_description | sqlite | Business-definitions store: reads one table's descriptions (the route checks that the caller may read the table) |
+| semantics.py::tables_of_query | sqlite | Parses an example's SQL with sqlglot to list its tables; executes nothing |
+| semantics.py::visible_tables | metadata | Lists table names from information_schema.tables and keeps the ones `table_reader` allows; reads no rows |
 | permissions.py::* | sqlite | Catalog ACL store (auth.db, SQLite); the SQL fence itself only parses text with sqlglot and executes nothing |
 | app.py::search_principals_endpoint | sqlite | Looks up users in the SQLite account store for the share dialog |
 | autoloader_s3.py::configure_duckdb | system | Only installs httpfs and an S3 secret on the ingestion's private in-memory connection; runs no data query |

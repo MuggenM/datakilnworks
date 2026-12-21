@@ -104,7 +104,7 @@ Snowflake at their scale, and it is not fully compatible with either.
 | Question to SQL | ✅ [Genie Agents, formerly Genie spaces][dbx-genie] | ✅ [Cortex Analyst][sf-analyst] | ⚠️ Works only with a model you connect. Without one, or when the model fails, it says so and **never makes up a query** |
 | Follow-up questions and saved chats | ✅ [Follow-ups and chats][dbx-genie] | ✅ [Follow-up questions][sf-analyst] and [saved threads in Snowflake Intelligence][sf-agents] | ✅ Chats per user |
 | Charts | ✅ [Charts in answers][dbx-genie] | ✅ [Agents can make charts][sf-agents] | ⚠️ Bar, line, pie or table, as suggested by the model |
-| Business terms and meaning | ✅ [Knowledge store and metric views][dbx-geniek] | ✅ [Semantic views][sf-semview] | ⚠️ Table and column information plus sample rows; no semantic model |
+| Business terms and meaning | ✅ [Knowledge store and metric views][dbx-geniek] | ✅ [Semantic views][sf-semview] | ⚠️ Descriptions and synonyms of tables and columns, joins, terms with an SQL condition and example questions with their SQL, each shown only to people who may read its tables; no metrics or semantic model |
 | Confidence score | Not compared | Not compared | ❌ **Does not exist.** Ask Data gives an explanation, not a score or step-by-step reasoning |
 | SQL assistant in the editor | ✅ [Genie Code, formerly Databricks Assistant][dbx-gcode] | ✅ [CoCo, formerly Cortex Code][sf-coco] | ⚠️ Writes SQL with a connected model only. Without one, or when the model fails, it says so and **never makes up a query** |
 | Models on your own hardware | ⚠️ [External models can call any OpenAI-compatible server Databricks can reach][dbx-extmodel]; the platform itself stays in the cloud | ❌ [Your own model for `AI_COMPLETE` runs in Snowpark Container Services, on Snowflake][sf-byom] | ✅ Ollama, LM Studio or any OpenAI-compatible server on a private address |
@@ -188,7 +188,7 @@ These are additions to the comparison, not a full list. Most have no counterpart
 | Central gateway for LLM use (budgets, rate limits, logging) | ✅ [Unity Gateway][dbx-gateway], generally available since August 2026; its service policies are in beta | Not checked | ⚠️ `ai_query` only: an admin allowlist of models, limits per query, local servers only |
 | Managed ingestion connectors | ✅ [Lakeflow Connect][dbx-connect] | ✅ [Openflow][sf-openflow] (Apache NiFi based, about 28 connectors) | ⚠️ HTTP/REST, SFTP, Kafka and object storage |
 | Grants that expire by themselves | Not checked | ✅ [Temporary role grants][sf-tempgrant], generally available since 1 December 2026 | ❌ |
-| Business definitions for AI questions | ✅ [Unity Ontology, formerly Genie Ontology][dbx-ontology] | ✅ [Semantic views][sf-semview] | ❌ Table and column information only |
+| Business definitions for AI questions | ✅ [Unity Ontology, formerly Genie Ontology][dbx-ontology] | ✅ [Semantic views][sf-semview] | ⚠️ Descriptions, joins, terms and examples for Ask Data and the copilot; no metrics |
 
 Sources: the vendors' own documentation and announcements, found through search on 10 December 2026; the rows that came from summaries of the vendors' June 2026 conferences were checked in their documentation on 21 December 2026.
 

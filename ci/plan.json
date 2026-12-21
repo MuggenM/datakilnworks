@@ -493,6 +493,9 @@
    "name": "copilot_llm"
   },
   {
+   "name": "semantics"
+  },
+  {
    "name": "portal_compose",
    "extras": "",
    "host": true
@@ -608,6 +611,9 @@
   },
   {
    "name": "table_grants_ui"
+  },
+  {
+   "name": "semantics_ui"
   },
   {
    "name": "groups_ui"

@@ -242,6 +242,8 @@ from web import scim as scim_module
 app.include_router(scim_module.router)                    # /scim/v2/* : authenticated by SCIM bearer tokens only (web/scim.py)
 from web import apps as apps_module
 app.include_router(apps_module.router)                    # /apps/* + /api/apps* : embedded HTML apps, sandboxed-iframe only (web/apps.py)
+from web import semantics as semantics_module  # noqa: E402
+app.include_router(semantics_module.router)               # /api/semantics/* : business definitions for Ask Data and the copilot (web/semantics.py)
 from web import dashboard_apps as dashboard_apps_module
 app.include_router(dashboard_apps_module.router)          # /api/dashboard-apps* + dashboard spec/widget edit : dashboards with pages and typed parameters (web/dashboard_apps.py)
 from web import portal_admin as portal_admin_module
@@ -2374,6 +2376,11 @@ async def delete_catalog_endpoint(cat_id: str, request: Request):
             _groups.delete_grants_prefix(("table", "schema"), f"{cat_id}.".lower())
         except Exception as e_grants:
             logger.warning(f"Could not remove table grants of catalog '{cat_id}': {e_grants}")
+        try:
+            from web import semantics as _semantics
+            _semantics.purge(cat_id)
+        except Exception as e_sem:
+            logger.warning(f"Could not remove the business definitions of catalog '{cat_id}': {e_sem}")
     except Exception as e:
         logger.warning(f"Failed cleaning permissions for deleted catalog {cat_id}: {e}")
 
@@ -3134,6 +3141,11 @@ def _purge_dropped_table(catalog: str, schema: str, table: str, path: str, actor
         _groups.delete_grants_prefix(("table",), ref.lower())
     except Exception as e_grants:
         logger.warning(f"Could not remove table grants of {ref}: {e_grants}")
+    try:
+        from web import semantics as _semantics
+        _semantics.purge(catalog, schema, table)
+    except Exception as e_sem:
+        logger.warning(f"Could not remove the business definitions of {ref}: {e_sem}")
     try:
         from web.governance import tags as gov_tags
         removed = gov_tags.drop_object(catalog, schema, table, actor=actor)
