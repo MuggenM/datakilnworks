@@ -493,6 +493,9 @@
    "name": "copilot_llm"
   },
   {
+   "name": "semantics"
+  },
+  {
    "name": "portal_compose",
    "extras": "",
    "host": true

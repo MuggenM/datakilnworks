@@ -648,3 +648,15 @@ async def delete_entry(kind: str, entry_id: int, user: Dict[str, Any] = Depends(
         raise HTTPException(status_code=404, detail="Not found")
     _http(delete, user, kind[:-1], entry_id)
     return {"deleted": True}
+
+
+def block_for(user: Dict[str, Any], question: str, schema_info: Dict[str, Any]) -> str:
+    """The block to append after an assistant's table list: `schema_info` is extract_schema_context's answer for `user`, so its
+    tables are exactly the existing, readable ones. Empty when nothing applies (and never raises)."""
+    try:
+        visible = {str(t.get("table_name", "")).lower() for t in schema_info.get("tables") or []}
+        ctx = context_for(user, question or "", visible)
+    except Exception as exc:
+        logger.warning(f"business definitions skipped: {exc}")
+        return ""
+    return f"\n\n{ctx}\n" if ctx else ""

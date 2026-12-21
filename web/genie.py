@@ -418,7 +418,8 @@ Rules & Guidelines:
 4. Default to read-only `SELECT` queries. Do NOT write DROP, DELETE, or destructive queries unless explicitly instructed.
 5. If the user asks for a chart or visualization, specify the best visualization type: 'bar', 'line', 'pie', or 'table', along with the suggested x_axis and y_axis column names.
 6. Provide a concise, friendly explanation of how the query works and what it computes.
-7. Return your response strictly as a JSON object matching this schema:
+7. When business definitions are listed, use their join columns, the SQL of their terms and the style of their example SQL.
+8. Return your response strictly as a JSON object matching this schema:
 {{
   "sql": "SELECT ...",
   "explanation": "...",
@@ -711,7 +712,9 @@ def ask_genie(
     # Extract schema context
     from web.permissions import table_reader
     schema_info = extract_schema_context(can_read=table_reader(principal))
-    sys_prompt = GENIE_SYSTEM_PROMPT.format(schema_summary=schema_info["schema_summary"])
+    from web import semantics
+    sys_prompt = GENIE_SYSTEM_PROMPT.format(schema_summary=schema_info["schema_summary"]
+                                            + semantics.block_for(principal, user_prompt, schema_info))
 
     # Determine provider and model (the ai_query server only for administrators and power users)
     config = providers_for_user(principal)
