@@ -593,6 +593,18 @@ SELECT * FROM table_changes('warehouse.dbo.silver_employees', 3) WHERE _change_t
           <li>Rights, masks and row filters are those of the table, as for time travel: a change only in a column that is masked for you is not shown.</li>
         </ul>
 
+        <h3 id="notebook-time-travel">In a notebook</h3>
+        <p>The same SQL works in <code>%sql</code>, <code>spark.sql(...)</code> and <code>conn.sql(...)</code>. A DataFrame reader can also ask for an old version:</p>
+        <div class="code-block-container">
+          <pre><code>df = spark.read.option("versionAsOf", 2).table("warehouse.dbo.silver_employees")
+df = spark.read.option("timestampAsOf", "2026-12-01 10:00:00").table("warehouse.dbo.silver_employees")
+changes = spark.sql("SELECT * FROM table_changes('warehouse.dbo.silver_employees', 3)")</code></pre>
+        </div>
+        <ul>
+          <li>In the notebook sandbox (everyone but admins) the studio reads the old version, with the same rights, masks and row filters as in the SQL editor. Read it into a DataFrame first when you want to join it with your own DataFrames: one query cannot mix an old version with local data.</li>
+          <li>In an admin's own kernel, <code>spark.read.format("delta").option("versionAsOf", 2).load("&lt;table folder&gt;")</code> works too.</li>
+        </ul>
+
         <p>
           A table's history in the <em>Catalog</em> also offers <em>Diff</em> and <em>Restore</em>. Restore is also a SQL statement:
           <code>RESTORE TABLE warehouse.dbo.silver_employees TO VERSION AS OF 2</code> or <code>... TO TIMESTAMP AS OF '2026-12-01 10:00:00'</code>.

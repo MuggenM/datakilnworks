@@ -48,6 +48,9 @@ reason it does not need to. `file.py::*` covers every function in a file.
 | time_travel_sql.py::_scan_for | sqlite | Builds the `delta_scan(...)` table node with sqlglot; executes nothing |
 | time_travel_sql.py::_table_path | metadata | Reads the table's view definition from duckdb_views() to find its folder; reads no rows |
 | time_travel_sql.py::_time_ms | executor | Evaluates a validated time (literals, TIMESTAMP / DATE casts, now() +/- intervals; no column, function or query) on a private in-memory DuckDB with nothing attached |
+| kernel_time_travel.py::clause | executor | Runs inside an admin's own notebook kernel (local kernels are admins only), on that kernel's connection with its own file rights; builds the VERSION / TIMESTAMP AS OF text that time_travel_sql.expand then turns into a scan |
+| kernel_time_travel.py::table | executor | Same kernel-side code: spark.read.option('versionAsOf').table(...) reads through the kernel's own connection, never in the studio |
+| kernel_time_travel.py::load | executor | Same kernel-side code: .format('delta').option('versionAsOf').load(folder) as the kernel's own user |
 | time_travel_sql.py::_changes_for | sqlite | Builds the change feed of `table_changes(...)` with sqlglot as a UNION of `delta_scan(<t's folder>, version => n)` scans; executes nothing (it runs inside `enforce.govern`, before the rewrite, so every scan is governed like any scan of t's files) |
 | permissions.py::* | sqlite | Catalog ACL store (auth.db, SQLite); the SQL fence itself only parses text with sqlglot and executes nothing |
 | app.py::search_principals_endpoint | sqlite | Looks up users in the SQLite account store for the share dialog |

@@ -12,6 +12,9 @@ before it. Anything else (a subquery, a column, a function) is refused.
 
 The versions and commit times are read from a pinned copy of the log, never from the table's own folder (a link planted in the
 log is refused there), and errors name the version range, never a file's content.
+
+Notebook kernels load this file too (web/kernel_time_travel.py, as `dkw_time_travel_sql`): it imports nothing of `web` at module
+level, and with PIN_HISTORY = False reads the log in place, as the kernel's own user (who may read the table's files anyway).
 """
 import datetime
 import logging
@@ -25,6 +28,7 @@ logger = logging.getLogger("localspark.time_travel_sql")
 
 _HINT = re.compile(r"\bAS\s+OF\b|\bAT\s*\(|\bBEFORE\s*\(|\btable_changes\s*\(", re.IGNORECASE)
 MAX_CHANGE_VERSIONS = 50                       # versions one table_changes() call may cover (each costs two scans)
+PIN_HISTORY = True                             # False in a notebook kernel (web/kernel_time_travel.py): it reads as its own user
 _NO_DATA_CHANGE = {"OPTIMIZE", "VACUUM START", "VACUUM END", "SET TBLPROPERTIES", "UNSET TBLPROPERTIES"}
 _TIME_NODES = (exp.Literal, exp.Cast, exp.TryCast, exp.Interval, exp.Add, exp.Sub, exp.Paren, exp.Neg, exp.CurrentTimestamp,
                exp.CurrentDate, exp.DataType, exp.Var, exp.Identifier)
@@ -147,11 +151,14 @@ def _table_path(ident: Tuple[str, str, str], con) -> str:
 def _history(path: str, ident: Tuple[str, str, str]) -> List[Dict]:
     """[{version, timestamp ms}] from a checked, pinned copy of the table's log (oldest first)."""
     from deltalake import DeltaTable
-    from web import scan_pins
-    try:
-        pinned = scan_pins.pin(path, delta=True)
-    except scan_pins.PinError as exc:
-        raise TimeTravelError(scan_pins.public_text(str(exc))) from None
+    if PIN_HISTORY:
+        from web import scan_pins
+        try:
+            pinned = scan_pins.pin(path, delta=True)
+        except scan_pins.PinError as exc:
+            raise TimeTravelError(scan_pins.public_text(str(exc))) from None
+    else:
+        pinned = path
     try:
         dt = DeltaTable(pinned)
         latest = dt.version()

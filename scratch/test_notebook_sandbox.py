@@ -176,6 +176,29 @@ def main():
         out, _ = bob.run("print(conn.sql(\"select predict('employee_turnover_predictor', {'tenure_years': 0.5})\").fetchall())")
         check("a missing input fails with the SQL editor's text", "No prediction from 'employee_turnover_predictor'" in out, out)
 
+        print("\n2c. Time travel in notebooks (sandboxed: the studio answers; local: web/kernel_time_travel.py)")
+        from deltalake import DeltaTable
+        emp = os.path.join(WAREHOUSE, "hr", "employees")
+        v0 = DeltaTable(emp).version()
+        write_deltalake(emp, pa.table({"id": [4], "name": ["Di"], "email": ["di@example.com"], "dept": ["ops"]}), mode="append")
+        out, _ = bob.run(f"print(conn.sql('select count(*) from hr.employees VERSION AS OF {v0}').fetchall())")
+        check("conn.sql with VERSION AS OF in the sandbox (sent to the studio)", "[(3,)]" in out, out)
+        out, _ = bob.run(f"print(conn.sql('select email from hr.employees VERSION AS OF {v0}').fetchall())")
+        check("...masked like the table", "Error" not in out and not any(r in out for r in RAW), out)
+        out, _ = bob.run(f"print(spark.read.option('versionAsOf', {v0}).table('hr.employees').count())")
+        check("spark.read.option('versionAsOf').table(...) in the sandbox", out.strip() == "3", out)
+        out, _ = bob.run(f"print([r['id'] for r in spark.sql(\"select id from table_changes('warehouse.hr.employees', {v0 + 1}) "
+                         f"where _change_type = 'insert'\").collect()])")
+        check("table_changes in spark.sql in the sandbox", "[4]" in out, out)
+        out, _ = bob.run("spark.createDataFrame([(1,)], ['id']).createOrReplaceTempView('mine')\n"
+                         f"conn.sql('select * from mine join hr.employees VERSION AS OF {v0} e using (id)').fetchall()")
+        check("an old version next to a local DataFrame says how to do it", "cannot be combined" in out, out)
+        out, _ = admin.run(f"print(conn.sql('select count(*) from warehouse.hr.employees VERSION AS OF {v0}').fetchall())")
+        check("conn.sql with VERSION AS OF in an admin's local kernel", "[(3,)]" in out, out)
+        out, _ = admin.run(f"print(spark.read.option('versionAsOf', {v0}).table('warehouse.hr.employees').count())")
+        check("spark.read.option('versionAsOf') in an admin's local kernel", out.strip() == "3", out)
+        DeltaTable(emp).delete("id = 4")                    # the later checks expect the three seeded rows
+
         print("\n3. The sandbox holds no data or secrets")
         out, _ = bob.run("import os\nprint('WH', os.listdir('/workspace/warehouse'), os.listdir('/workspace/notebooks'))")
         check("the warehouse and notebooks folders in the sandbox are empty (nothing is mounted)", "WH [] []" in out, out)
