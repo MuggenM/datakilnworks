@@ -613,6 +613,9 @@
    "name": "table_grants_ui"
   },
   {
+   "name": "semantics_ui"
+  },
+  {
    "name": "groups_ui"
   },
   {

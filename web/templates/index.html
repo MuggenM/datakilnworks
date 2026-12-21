@@ -2498,6 +2498,10 @@
                   <i class="ph ph-info"></i>
                   <span>Table Details</span>
                 </button>
+                <button @click="activeCatalogTab = 'descriptions'; loadTableSemantics()" data-testid="tab-descriptions" :class="activeCatalogTab === 'descriptions' ? 'border-b-2 border-dbx-blue text-white' : 'text-slate-400 hover:text-slate-200'" class="py-2.5 transition flex items-center space-x-1.5">
+                  <i class="ph ph-book-open-text"></i>
+                  <span>Descriptions</span>
+                </button>
                 <button x-show="currentUser?.role === 'admin' || isCatalogOwner(selectedTable?.catalog)" 
                         @click="activeCatalogTab = 'permissions'; fetchCatalogPermissions(selectedTable?.catalog || 'warehouse')" 
                         :class="activeCatalogTab === 'permissions' ? 'border-b-2 border-dbx-blue text-white font-semibold' : 'text-slate-400 hover:text-slate-200'" 
@@ -2662,6 +2666,52 @@
                 </div>
 
                 <!-- 4. Table Details Tab -->
+                <!-- Business definitions of this table (web/semantics.py): what Ask Data and the copilot are told about it -->
+                <div x-show="activeCatalogTab === 'descriptions'" class="max-w-4xl space-y-3 text-xs" data-testid="descriptions-panel">
+                  <p class="text-slate-400">What this table and its columns mean, in your words. Ask Data and the SQL copilot get these descriptions with every question about this table.</p>
+                  <div x-show="semDesc.loading" class="text-slate-400">Loading...</div>
+                  <div x-show="semDesc.error" class="text-rose-400" x-text="semDesc.error" data-testid="descriptions-error"></div>
+                  <template x-if="semDesc.data">
+                    <div class="space-y-3">
+                      <div class="border border-dbx-border rounded-lg bg-dbx-panel p-4 space-y-2">
+                        <label class="text-slate-500 font-semibold block uppercase text-[10px]">Table description</label>
+                        <textarea x-show="semDesc.data.can_edit" x-model="semDesc.edit.description" rows="3" maxlength="1000" data-testid="desc-table" class="w-full bg-slate-950 border border-dbx-border rounded px-2 py-1.5 text-slate-200 focus:outline-none focus:border-indigo-500"></textarea>
+                        <p x-show="!semDesc.data.can_edit" class="text-slate-200 whitespace-pre-wrap" data-testid="desc-table-text" x-text="semDesc.data.description || 'No description yet.'"></p>
+                        <label class="text-slate-500 font-semibold block uppercase text-[10px]">Also called (comma-separated)</label>
+                        <input x-show="semDesc.data.can_edit" x-model="semDesc.edit.synonyms" type="text" data-testid="desc-table-synonyms" class="w-full bg-slate-950 border border-dbx-border rounded px-2 py-1.5 text-slate-200 focus:outline-none focus:border-indigo-500">
+                        <p x-show="!semDesc.data.can_edit" class="text-slate-300" x-text="(semDesc.data.synonyms || []).join(', ') || '-'"></p>
+                      </div>
+                      <div class="border border-dbx-border rounded-lg overflow-x-auto bg-dbx-panel">
+                        <table class="w-full text-left">
+                          <thead class="text-[10px] uppercase text-slate-500 border-b border-dbx-border">
+                            <tr><th class="py-2 px-3">Column</th><th class="py-2 px-3">Description</th><th class="py-2 px-3">Also called</th></tr>
+                          </thead>
+                          <tbody class="divide-y divide-dbx-border/50">
+                            <template x-for="col in (selectedTable?.columns || [])" :key="col.name">
+                              <tr>
+                                <td class="py-2 px-3 font-mono text-slate-200 align-top"><span x-text="col.name"></span> <span class="text-slate-500" x-text="col.type"></span></td>
+                                <td class="py-2 px-3 align-top">
+                                  <input x-show="semDesc.data.can_edit" type="text" maxlength="1000" :data-testid="'desc-col-' + col.name" :value="semColumn(col.name).description" @input="semColumn(col.name).description = $event.target.value" class="w-full bg-slate-950 border border-dbx-border rounded px-2 py-1 text-slate-200 focus:outline-none focus:border-indigo-500">
+                                  <span x-show="!semDesc.data.can_edit" class="text-slate-300" x-text="semColumn(col.name).description || '-'"></span>
+                                </td>
+                                <td class="py-2 px-3 align-top">
+                                  <input x-show="semDesc.data.can_edit" type="text" :value="semColumn(col.name).synonyms" @input="semColumn(col.name).synonyms = $event.target.value" class="w-full bg-slate-950 border border-dbx-border rounded px-2 py-1 text-slate-200 focus:outline-none focus:border-indigo-500">
+                                  <span x-show="!semDesc.data.can_edit" class="text-slate-300" x-text="semColumn(col.name).synonyms || '-'"></span>
+                                </td>
+                              </tr>
+                            </template>
+                          </tbody>
+                        </table>
+                      </div>
+                      <div x-show="semDesc.data.can_edit" class="flex items-center gap-3">
+                        <button @click="saveTableSemantics()" :disabled="semDesc.saving" data-testid="desc-save" class="px-3 py-1.5 bg-dbx-blue hover:bg-dbx-blue/90 text-white rounded font-medium disabled:opacity-50">Save descriptions</button>
+                        <span x-show="semDesc.saved" class="text-emerald-400" data-testid="desc-saved">Saved</span>
+                      </div>
+                      <p x-show="semDesc.data.updated_by" class="text-slate-500">Last changed by <span x-text="semDesc.data.updated_by"></span>, <span x-text="isoWhen(semDesc.data.updated_at)"></span></p>
+                    </div>
+                  </template>
+                </div>
+
                 <div x-show="activeCatalogTab === 'details'" class="max-w-3xl space-y-3">
                   <div class="border border-dbx-border rounded-lg bg-dbx-panel p-4 space-y-3 text-xs">
                     <div class="grid grid-cols-2 gap-4">
@@ -8275,6 +8325,9 @@
 
           <!-- Provider & Model Controls -->
           <div class="flex items-center space-x-3">
+            <button @click="openSemKnow()" data-testid="knowledge-open" class="flex items-center space-x-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-dbx-border bg-slate-100 dark:bg-slate-900 text-xs text-slate-700 dark:text-slate-200 hover:border-fuchsia-500">
+              <i class="ph ph-book-open-text"></i><span>Knowledge</span>
+            </button>
             <div class="flex items-center space-x-2 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-dbx-border rounded-lg px-2.5 py-1 text-xs">
               <span class="text-[10px] uppercase font-bold text-slate-500 dark:text-slate-400">Provider</span>
               <select x-model="genieSelectedProvider" @change="onGenieProviderChange()" class="bg-transparent text-xs text-fuchsia-700 dark:text-fuchsia-300 font-medium focus:outline-none cursor-pointer">
@@ -8418,7 +8471,7 @@
                         </div>
                         <div class="text-[10px] text-slate-400 font-mono flex items-center space-x-2">
                           <span x-show="msg.gen_duration_sec" x-text="'Generated in ' + msg.gen_duration_sec + 's'"></span>
-                          <span x-show="msg.query_result && msg.query_result.duration_ms" class="text-emerald-400" x-text="'Executed in ' + msg.query_result.duration_ms + 'ms'"></span>
+                          <span x-show="msg.query_result && msg.query_result.duration_ms" class="text-emerald-400" x-text="'Executed in ' + msg.query_result?.duration_ms + 'ms'"></span>
                         </div>
                       </div>
 
@@ -8433,6 +8486,10 @@
                             <button @click="copyQueryText(msg.sql)" class="px-2 py-0.5 bg-slate-900 hover:bg-dbx-hover border border-dbx-border rounded text-[10px] text-slate-300 flex items-center space-x-1 transition">
                               <i class="ph ph-copy text-xs"></i>
                               <span>Copy</span>
+                            </button>
+                            <button x-show="['admin', 'power_user'].includes(currentUser?.role)" @click="semExampleFromMessage(mIdx)" data-testid="save-as-example" class="px-2 py-0.5 bg-fuchsia-950/60 hover:bg-fuchsia-900/60 border border-fuchsia-800 rounded text-[10px] text-fuchsia-300 flex items-center space-x-1 transition">
+                              <i class="ph ph-bookmark-simple text-xs"></i>
+                              <span>Save as example</span>
                             </button>
                             <button @click="openInSqlEditor(msg.sql)" class="px-2 py-0.5 bg-dbx-orange/20 hover:bg-dbx-orange/30 border border-dbx-orange/40 rounded text-[10px] text-amber-300 flex items-center space-x-1 transition">
                               <i class="ph ph-terminal-window text-xs"></i>
@@ -8451,7 +8508,7 @@
                           <i class="ph ph-warning-circle"></i>
                           <span>Query Execution Failed</span>
                         </div>
-                        <pre class="text-[11px] font-mono text-red-300 whitespace-pre-wrap" x-text="msg.query_result.error"></pre>
+                        <pre class="text-[11px] font-mono text-red-300 whitespace-pre-wrap" x-text="msg.query_result?.error"></pre>
                       </div>
 
                       <!-- Interactive Query Results & Visualizations -->
@@ -8470,7 +8527,7 @@
                           </div>
 
                           <div class="text-[10px] text-slate-400 font-mono">
-                            <span x-text="msg.query_result.rows.length + ' rows returned'"></span>
+                            <span x-text="(msg.query_result?.rows || []).length + ' rows returned'"></span>
                           </div>
                         </div>
 
@@ -8479,15 +8536,15 @@
                           <table class="w-full text-left text-xs border-collapse">
                             <thead class="bg-slate-900 text-slate-400 text-[10px] uppercase font-mono sticky top-0 border-b border-dbx-border">
                               <tr>
-                                <template x-for="col in msg.query_result.columns" :key="col.name">
+                                <template x-for="col in (msg.query_result?.columns || [])" :key="col.name">
                                   <th class="px-3 py-2 font-semibold" x-text="col.name"></th>
                                 </template>
                               </tr>
                             </thead>
                             <tbody class="divide-y divide-dbx-border/40 font-mono text-[11px]">
-                              <template x-for="(row, rIdx) in msg.query_result.rows" :key="rIdx">
+                              <template x-for="(row, rIdx) in (msg.query_result?.rows || [])" :key="rIdx">
                                 <tr class="hover:bg-dbx-hover/50 transition">
-                                  <template x-for="col in msg.query_result.columns" :key="col.name">
+                                  <template x-for="col in (msg.query_result?.columns || [])" :key="col.name">
                                     <td class="px-3 py-1.5 text-slate-200 truncate max-w-xs" x-text="row[col.name]"></td>
                                   </template>
                                 </tr>
@@ -13512,6 +13569,99 @@
   </div>
 
   <!-- ================= SAVE QUERY / EDIT METADATA MODAL ================= -->
+  <!-- Ask Data knowledge (web/semantics.py): joins, terms and example questions that both assistants get with every question -->
+  <div x-show="semKnow.open" x-cloak class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs" @keydown.escape.window="semKnow.open = false" data-testid="knowledge-dialog">
+    <div class="bg-white dark:bg-dbx-panel border border-slate-200 dark:border-dbx-border rounded-xl shadow-2xl w-full max-w-4xl max-h-[90vh] flex flex-col text-xs text-slate-800 dark:text-slate-200">
+      <div class="flex items-center justify-between px-5 py-3 border-b border-slate-200 dark:border-dbx-border">
+        <div>
+          <h3 class="text-sm font-bold">Knowledge for Ask Data and the SQL copilot</h3>
+          <p class="text-[11px] text-slate-500">Joins, business terms and example questions. Each one is used only for people who may read every table it names. Table and column descriptions are in the catalog, on a table's Descriptions tab.</p>
+        </div>
+        <button @click="semKnow.open = false" class="text-slate-400 hover:text-slate-200"><i class="ph ph-x text-lg"></i></button>
+      </div>
+      <div class="flex space-x-4 px-5 border-b border-slate-200 dark:border-dbx-border">
+        <template x-for="t in [['examples', 'Examples'], ['terms', 'Terms'], ['joins', 'Joins']]" :key="t[0]">
+          <button @click="semKnow.tab = t[0]; semKnow.formOpen = false" :data-testid="'knowledge-tab-' + t[0]" :class="semKnow.tab === t[0] ? 'border-b-2 border-fuchsia-500 font-semibold' : 'text-slate-500'" class="py-2" x-text="t[1] + ' (' + ((semKnow.data && semKnow.data[t[0]]) || []).length + ')'"></button>
+        </template>
+      </div>
+      <div class="flex-1 overflow-y-auto p-5 space-y-3">
+        <div x-show="semKnow.loading" class="text-slate-400">Loading...</div>
+        <div x-show="semKnow.error" class="text-rose-500" data-testid="knowledge-error" x-text="semKnow.error"></div>
+        <datalist id="sem-tables"><template x-for="t in (semKnow.data?.tables || [])" :key="t"><option :value="t"></option></template></datalist>
+
+        <!-- the form for adding or changing one entry -->
+        <template x-if="semKnow.formOpen">
+          <div class="border border-fuchsia-800/60 rounded-lg p-3 space-y-2 bg-slate-50 dark:bg-slate-950/60" data-testid="knowledge-form">
+            <template x-if="semKnow.form.kind === 'examples'">
+              <div class="space-y-2">
+                <label class="block text-[10px] uppercase text-slate-500 font-semibold">Question</label>
+                <input x-model="semKnow.form.question" type="text" maxlength="1000" data-testid="kf-question" class="w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-dbx-border rounded px-2 py-1.5">
+                <label class="block text-[10px] uppercase text-slate-500 font-semibold">SQL (one SELECT, every table as catalog.schema.table)</label>
+                <textarea x-model="semKnow.form.sql" rows="6" data-testid="kf-sql" class="w-full font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-dbx-border rounded px-2 py-1.5"></textarea>
+                <div class="flex items-center gap-2">
+                  <button @click="semTestExample()" :disabled="semKnow.test.running" data-testid="kf-test" class="px-2.5 py-1 rounded border border-slate-300 dark:border-dbx-border">Test</button>
+                  <span x-show="semKnow.test.result" class="text-emerald-500" data-testid="kf-test-result" x-text="semKnow.test.result"></span>
+                  <span x-show="semKnow.test.error" class="text-rose-500" data-testid="kf-test-error" x-text="semKnow.test.error"></span>
+                </div>
+              </div>
+            </template>
+            <template x-if="semKnow.form.kind === 'terms'">
+              <div class="space-y-2">
+                <label class="block text-[10px] uppercase text-slate-500 font-semibold">Term</label>
+                <input x-model="semKnow.form.name" type="text" maxlength="200" data-testid="kf-name" class="w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-dbx-border rounded px-2 py-1.5">
+                <label class="block text-[10px] uppercase text-slate-500 font-semibold">Definition</label>
+                <input x-model="semKnow.form.definition" type="text" maxlength="1000" data-testid="kf-definition" class="w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-dbx-border rounded px-2 py-1.5">
+                <label class="block text-[10px] uppercase text-slate-500 font-semibold">As an SQL condition (optional, one expression over columns)</label>
+                <input x-model="semKnow.form.sql_condition" type="text" data-testid="kf-condition" class="w-full font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-dbx-border rounded px-2 py-1.5">
+                <label class="block text-[10px] uppercase text-slate-500 font-semibold">Tables it is about (comma-separated)</label>
+                <input x-model="semKnow.form.tables" type="text" list="sem-tables" data-testid="kf-tables" class="w-full font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-dbx-border rounded px-2 py-1.5">
+              </div>
+            </template>
+            <template x-if="semKnow.form.kind === 'joins'">
+              <div class="grid grid-cols-2 gap-2">
+                <div><label class="block text-[10px] uppercase text-slate-500 font-semibold">Table</label><input x-model="semKnow.form.left_table" list="sem-tables" data-testid="kf-left-table" class="w-full font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-dbx-border rounded px-2 py-1.5"></div>
+                <div><label class="block text-[10px] uppercase text-slate-500 font-semibold">Column</label><input x-model="semKnow.form.left_column" data-testid="kf-left-column" class="w-full font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-dbx-border rounded px-2 py-1.5"></div>
+                <div><label class="block text-[10px] uppercase text-slate-500 font-semibold">Joins table</label><input x-model="semKnow.form.right_table" list="sem-tables" data-testid="kf-right-table" class="w-full font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-dbx-border rounded px-2 py-1.5"></div>
+                <div><label class="block text-[10px] uppercase text-slate-500 font-semibold">On column</label><input x-model="semKnow.form.right_column" data-testid="kf-right-column" class="w-full font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-dbx-border rounded px-2 py-1.5"></div>
+                <div><label class="block text-[10px] uppercase text-slate-500 font-semibold">Kind</label>
+                  <select x-model="semKnow.form.kind_of_join" class="w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-dbx-border rounded px-2 py-1.5">
+                    <option value="many_to_one">many to one</option><option value="one_to_one">one to one</option><option value="one_to_many">one to many</option><option value="many_to_many">many to many</option>
+                  </select></div>
+                <div><label class="block text-[10px] uppercase text-slate-500 font-semibold">Note (optional)</label><input x-model="semKnow.form.note" maxlength="1000" class="w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-dbx-border rounded px-2 py-1.5"></div>
+              </div>
+            </template>
+            <div class="flex items-center gap-2 pt-1">
+              <button @click="semSaveEntry()" :disabled="semKnow.saving" data-testid="kf-save" class="px-3 py-1.5 bg-fuchsia-700 hover:bg-fuchsia-600 text-white rounded disabled:opacity-50">Save</button>
+              <button @click="semKnow.formOpen = false" class="px-3 py-1.5 rounded border border-slate-300 dark:border-dbx-border">Cancel</button>
+            </div>
+          </div>
+        </template>
+
+        <div x-show="!semKnow.formOpen && semKnow.data && (semKnow.tab !== 'joins' ? semKnow.data.edit_shared : ['admin', 'power_user'].includes(currentUser?.role))">
+          <button @click="semNewEntry(semKnow.tab)" data-testid="knowledge-add" class="px-3 py-1.5 rounded bg-fuchsia-700 hover:bg-fuchsia-600 text-white" x-text="{examples: 'Add example', terms: 'Add term', joins: 'Add join'}[semKnow.tab]"></button>
+        </div>
+
+        <template x-for="e in ((semKnow.data && semKnow.data[semKnow.tab]) || [])" :key="semKnow.tab + e.id">
+          <div class="border border-slate-200 dark:border-dbx-border rounded-lg p-3 space-y-1" data-testid="knowledge-entry">
+            <div class="flex items-start justify-between gap-3">
+              <div class="min-w-0 space-y-1">
+                <template x-if="semKnow.tab === 'examples'"><div><p class="font-semibold" x-text="e.question"></p><pre class="font-mono text-[11px] text-amber-600 dark:text-amber-300 whitespace-pre-wrap" x-text="e.sql"></pre></div></template>
+                <template x-if="semKnow.tab === 'terms'"><div><p><span class="font-semibold" x-text="e.name"></span>: <span x-text="e.definition"></span></p><p x-show="e.sql_condition" class="font-mono text-[11px] text-amber-600 dark:text-amber-300" x-text="e.sql_condition"></p></div></template>
+                <template x-if="semKnow.tab === 'joins'"><div><p class="font-mono" x-text="e.left_table + '.' + e.left_column + ' = ' + e.right_table + '.' + e.right_column"></p><p class="text-slate-500" x-text="String(e.kind || '').replaceAll('_', ' ') + (e.note ? ': ' + e.note : '')"></p></div></template>
+                <p class="text-[10px] text-slate-500" x-text="(e.tables ? e.tables.join(', ') + ' · ' : '') + (e.updated_by || '') + ', ' + isoWhen(e.updated_at)"></p>
+              </div>
+              <div x-show="e.can_change" class="flex gap-1.5 shrink-0">
+                <button @click="semEditEntry(semKnow.tab, e)" data-testid="knowledge-edit" class="px-2 py-1 rounded border border-slate-300 dark:border-dbx-border">Edit</button>
+                <button @click="semDeleteEntry(semKnow.tab, e)" data-testid="knowledge-delete" class="px-2 py-1 rounded border border-rose-400 text-rose-500">Delete</button>
+              </div>
+            </div>
+          </div>
+        </template>
+        <p x-show="semKnow.data && !((semKnow.data[semKnow.tab] || []).length) && !semKnow.formOpen" class="text-slate-500 italic">Nothing here yet.</p>
+      </div>
+    </div>
+  </div>
+
   <div x-show="showSaveQueryModal" x-cloak class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs" @keydown.escape.window="showSaveQueryModal = false">
     <div @click.outside="showSaveQueryModal = false" class="bg-dbx-panel border border-dbx-border rounded-xl shadow-2xl w-full max-w-lg overflow-hidden flex flex-col max-h-[90vh]">
       <div class="px-6 py-4 border-b border-dbx-border flex items-center justify-between bg-slate-900/60 shrink-0">
@@ -19154,6 +19304,8 @@
         currentView: localStorage.getItem('dbx_current_view') || 'workspace',
         navOpen: false,                       // the left menu as a drawer below 768 px (md); always shown above
         activeCatalogTab: 'schema',
+        semKnow: { open: false, loading: false, error: '', data: null, tab: 'examples', form: { kind: 'examples', id: null }, formOpen: false, saving: false, test: { running: false, result: '', error: '' } },
+        semDesc: { loading: false, error: '', data: null, edit: { description: '', synonyms: '', columns: {} }, saving: false, saved: false, ref: '' },
         showNewModal: false,
 
         // Auto-Loader & Volumes State
@@ -25120,6 +25272,148 @@
           }
         },
 
+        async openSemKnow(tab) {
+          this.semKnow.open = true;
+          if (tab) this.semKnow.tab = tab;
+          await this.loadSemKnow();
+        },
+        async loadSemKnow() {
+          const epoch = this.authEpoch;
+          this.semKnow.loading = true; this.semKnow.error = '';
+          try {
+            const res = await fetch('/api/semantics/knowledge');
+            const data = await res.json().catch(() => ({}));
+            if (epoch !== this.authEpoch) return;
+            if (!res.ok) { this.semKnow.error = data.detail || 'Could not load the knowledge.'; return; }
+            this.semKnow.data = data;
+          } catch (e) {
+            this.semKnow.error = 'Could not load the knowledge.';
+          } finally {
+            this.semKnow.loading = false;
+          }
+        },
+        semNewEntry(kind, values = {}) {
+          const blank = { examples: { question: '', sql: '' }, terms: { name: '', definition: '', sql_condition: '', tables: '' },
+                          joins: { left_table: '', left_column: '', right_table: '', right_column: '', kind_of_join: 'many_to_one', note: '' } }[kind];
+          this.semKnow.form = { kind, id: null, ...blank, ...values };
+          this.semKnow.formOpen = true;
+          this.semKnow.test = { running: false, result: '', error: '' };
+          this.semKnow.error = '';
+        },
+        semEditEntry(kind, e) {
+          const values = kind === 'terms' ? { ...e, tables: (e.tables || []).join(', ') } : kind === 'joins' ? { ...e, kind_of_join: e.kind } : { ...e };
+          delete values.kind;
+          this.semNewEntry(kind, values);
+          this.semKnow.form.id = e.id;
+        },
+        async semExampleFromMessage(mIdx) {
+          const msgs = this.currentGenieChat ? this.currentGenieChat.messages : [];
+          let question = '';
+          for (let i = mIdx - 1; i >= 0; i--) { if (msgs[i].role === 'user') { question = msgs[i].content || ''; break; } }
+          const sql = (msgs[mIdx] && msgs[mIdx].sql) || '';
+          this.semKnow.tab = 'examples';
+          this.semNewEntry('examples', { question, sql });
+          this.semKnow.open = true;
+          await this.loadSemKnow();
+        },
+        async semSaveEntry() {
+          const f = this.semKnow.form;
+          if (!this.semKnow.formOpen) return;
+          const split = (v) => String(v || '').split(',').map(x => x.trim()).filter(Boolean);
+          const body = f.kind === 'examples' ? { question: f.question, sql: f.sql }
+                     : f.kind === 'terms' ? { name: f.name, definition: f.definition, sql_condition: f.sql_condition, tables: split(f.tables) }
+                     : { left_table: f.left_table, left_column: f.left_column, right_table: f.right_table, right_column: f.right_column, kind: f.kind_of_join, note: f.note };
+          this.semKnow.saving = true; this.semKnow.error = '';
+          try {
+            const res = await fetch('/api/semantics/' + f.kind + (f.id ? '/' + f.id : ''), {
+              method: f.id ? 'PUT' : 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) { this.semKnow.error = data.detail || 'Could not save.'; return; }
+            this.semKnow.formOpen = false;
+            await this.loadSemKnow();
+          } catch (e) {
+            this.semKnow.error = 'Could not save.';
+          } finally {
+            this.semKnow.saving = false;
+          }
+        },
+        async semDeleteEntry(kind, e) {
+          if (!confirm('Delete this entry?')) return;
+          const res = await fetch('/api/semantics/' + kind + '/' + e.id, { method: 'DELETE' });
+          if (!res.ok) { const d = await res.json().catch(() => ({})); this.semKnow.error = d.detail || 'Could not delete.'; return; }
+          await this.loadSemKnow();
+        },
+        async semTestExample() {
+          const sql = String(this.semKnow.form?.sql || '').trim().replace(/;+\s*$/, '');
+          this.semKnow.test = { running: true, result: '', error: '' };
+          try {
+            const res = await fetch('/api/sql/execute', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                                           body: JSON.stringify({ query: 'SELECT * FROM (' + sql + ') AS example LIMIT 20' }) });
+            const data = await res.json().catch(() => ({}));
+            if (res.ok && data.success !== false) {
+              const n = (data.rows || data.data || []).length;
+              this.semKnow.test.result = 'It runs: ' + n + (n === 20 ? '+' : '') + ' row(s).';
+            } else {
+              this.semKnow.test.error = data.error || data.detail || 'It does not run.';
+            }
+          } catch (e) {
+            this.semKnow.test.error = 'It does not run.';
+          } finally {
+            this.semKnow.test.running = false;
+          }
+        },
+        semTableRef() {
+          const t = this.selectedTable;
+          return t ? [(t.catalog || 'warehouse'), t.schema_name, t.table_name].join('.').toLowerCase() : '';
+        },
+        semColumn(name) {
+          const key = String(name).toLowerCase();
+          if (!this.semDesc.edit.columns[key]) this.semDesc.edit.columns[key] = { description: '', synonyms: '' };
+          return this.semDesc.edit.columns[key];
+        },
+        async loadTableSemantics() {
+          const ref = this.semTableRef();
+          if (!ref) return;
+          const epoch = this.authEpoch;
+          this.semDesc = { loading: true, error: '', data: null, edit: { description: '', synonyms: '', columns: {} }, saving: false, saved: false, ref };
+          try {
+            const res = await fetch('/api/semantics/tables/' + ref.split('.').map(encodeURIComponent).join('/'));
+            const data = await res.json().catch(() => ({}));
+            if (epoch !== this.authEpoch || ref !== this.semTableRef()) return;      // another table or session by now
+            if (!res.ok) { this.semDesc.error = data.detail || 'Could not load the descriptions.'; return; }
+            const cols = {};
+            for (const c of data.columns || []) cols[c.name.toLowerCase()] = { description: c.description || '', synonyms: (c.synonyms || []).join(', ') };
+            this.semDesc.edit = { description: data.description || '', synonyms: (data.synonyms || []).join(', '), columns: cols };
+            this.semDesc.data = data;
+          } catch (e) {
+            if (ref === this.semTableRef()) this.semDesc.error = 'Could not load the descriptions.';
+          } finally {
+            if (ref === this.semTableRef()) this.semDesc.loading = false;
+          }
+        },
+        async saveTableSemantics() {
+          const ref = this.semDesc.ref;
+          if (!ref || ref !== this.semTableRef()) return;
+          this.semDesc.saving = true; this.semDesc.saved = false; this.semDesc.error = '';
+          const split = (v) => String(v || '').split(',').map(x => x.trim()).filter(Boolean);
+          const columns = Object.entries(this.semDesc.edit.columns).map(([name, c]) => ({ name, description: c.description || '', synonyms: split(c.synonyms) }));
+          try {
+            const res = await fetch('/api/semantics/tables/' + ref.split('.').map(encodeURIComponent).join('/'), {
+              method: 'PUT', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ description: this.semDesc.edit.description, synonyms: split(this.semDesc.edit.synonyms), columns })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (ref !== this.semTableRef()) return;
+            if (!res.ok) { this.semDesc.error = data.detail || 'Could not save the descriptions.'; return; }
+            this.semDesc.data = { ...data, can_edit: true };
+            this.semDesc.saved = true;
+          } catch (e) {
+            this.semDesc.error = 'Could not save the descriptions.';
+          } finally {
+            this.semDesc.saving = false;
+          }
+        },
         async selectTable(schemaName, tableName, catalog = 'warehouse') {
           this.selectedModel = null;
           try {
@@ -25136,6 +25430,8 @@
                 this.fetchTablePreview(schemaName, tableName, catalog);
               } else if (this.activeCatalogTab === 'lineage') {
                 this.fetchTableLineage(schemaName, tableName);
+              } else if (this.activeCatalogTab === 'descriptions') {
+                this.loadTableSemantics();
               }
               const catKey = catalog || 'warehouse';
               this.recordRecent('table', `${catKey}.${schemaName}.${tableName}`, tableName, `${catKey} > ${schemaName}`, {
