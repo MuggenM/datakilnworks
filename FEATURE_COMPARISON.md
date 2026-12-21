@@ -1,6 +1,6 @@
 # Feature comparison: Databricks, Snowflake and Data Kiln Works
 
-**Re-evaluated on 1 December 2026; DKW rows brought up to date and vendor news added on 10 December 2026** (see
+**Re-evaluated on 1 December 2026; DKW rows brought up to date and vendor news added on 10 December 2026; every † claim checked again on 21 December 2026** (see
 [What is new since 1 December](#11-new-since-1-december-2026)). This replaces the earlier scorecard (98%, 121% and 143%). Those numbers should not be used: see
 [What changed](#what-changed-in-this-re-evaluation). [FEATURE_COMPARISON_GAPS.md](FEATURE_COMPARISON_GAPS.md) has more detail on the limits.
 
@@ -28,9 +28,10 @@ Snowflake at their scale, and it is not fully compatible with either.
 
 - **DKW:** the claims the earlier version made were checked against the code. The SQL AI functions and time travel in a query were also run.
   ✅ means the feature exists. It does not mean that every part was tested again for this document or that it equals the cloud version.
-- **Databricks and Snowflake:** a **link** means the statement was checked in their documentation on 1 December 2026, through search results
-  rather than by using the product. Editions, regions and previews can differ. **†** means it was **not checked again** and comes from the
-  earlier version or general knowledge, so check it before you rely on it.
+- **Databricks and Snowflake:** a **link** means the statement was checked in their documentation (on 1, 10 or 21 December 2026), through
+  search results rather than by using the product. Editions, regions and previews can differ. **Not found in the docs** means the search
+  found no documentation for it, which is not proof that it does not exist. The † mark of earlier versions (claims not checked again) is
+  gone: every such claim now has a link or was corrected.
 - There is **no total score and no winner per row**. The rows are not equally important, and which rows are listed decides such a total.
 
 ---
@@ -39,48 +40,48 @@ Snowflake at their scale, and it is not fully compatible with either.
 
 | Topic | Databricks | Snowflake | Data Kiln Works |
 |---|---|---|---|
-| Engine | Spark and Photon † | Its own engine † | DuckDB; Ray can spread some scans over several workers |
-| Large-scale processing | ✅ † | ✅ † | ❌ Each query mainly runs on one machine. At most 16 Ray workers per warehouse. **No large data size has been benchmarked**; the earlier "10-50 TB" had no measurement behind it |
-| Warehouse start-up | ✅ [Serverless: typically 2-6 s; pro and classic: about 4 min][dbx-wh] | ✅ Seconds † | ⚠️ A running node answers at once. A stopped one needs a container start; a paused one resumes faster but keeps its memory. "Under 20 ms" was never measured |
-| Stopping when idle | ✅ † | ✅ † | ⚠️ Compute node containers only, and only with the Docker controller (not in Helm) |
-| Table format | Delta Lake † | Its own format, and Iceberg † | Delta Lake |
-| PySpark DataFrames | ✅ Native † | ⚠️ [Snowpark Connect runs PySpark code; some APIs are partial or unsupported][sf-spark] | ⚠️ SQLFrame on DuckDB, without a JVM. Not every PySpark function exists |
-| High availability | ✅ † | ✅ † | ❌ **One studio pod by design** (SQLite). Kubernetes restarts it, but it has no second copy to take over |
-| Kubernetes | Managed service † | Managed service † | ⚠️ Helm chart, tested in CI on a one-node kind cluster. k3s, microk8s and KubeRay were not tested |
+| Engine | Spark and [Photon][dbx-photon] | [Its own engine][sf-arch] | DuckDB; Ray can spread some scans over several workers |
+| Large-scale processing | ✅ [Photon, autoscaling][dbx-photon] | ✅ [Multi-cluster warehouses][sf-wh] | ❌ Each query mainly runs on one machine. At most 16 Ray workers per warehouse. **No large data size has been benchmarked**; the earlier "10-50 TB" had no measurement behind it |
+| Warehouse start-up | ✅ [Serverless: typically 2-6 s; pro and classic: about 4 min][dbx-wh] | ✅ [Resumes after a short delay; no figure is given][sf-whcons] | ⚠️ A running node answers at once. A stopped one needs a container start; a paused one resumes faster but keeps its memory. "Under 20 ms" was never measured |
+| Stopping when idle | ✅ [Auto stop; serverless default 10 min][dbx-whcreate] | ✅ [Auto suspend; default 600 s][sf-whcreate] | ⚠️ Compute node containers only, and only with the Docker controller (not in Helm) |
+| Table format | [Delta Lake, the default][dbx-delta] | Its own format, and [Iceberg][sf-iceberg] | Delta Lake |
+| PySpark DataFrames | ✅ [Native][dbx-spark] | ⚠️ [Snowpark Connect runs PySpark code; some APIs are partial or unsupported][sf-spark] | ⚠️ SQLFrame on DuckDB, without a JVM. Not every PySpark function exists |
+| High availability | ✅ [Across availability zones; recovery to another region is your own setup or a gated managed option][dbx-dr] | ✅ [Failover to another region needs Business Critical][sf-repl] | ❌ **One studio pod by design** (SQLite). Kubernetes restarts it, but it has no second copy to take over |
+| Kubernetes | [Managed service][dbx-arch] | [Managed service][sf-arch] | ⚠️ Helm chart, tested in CI on a one-node kind cluster. k3s, microk8s and KubeRay were not tested |
 | ARM64 | Not compared | Not compared | ⚠️ Not built or tested in CI |
-| Self-hosted and offline | ❌ † | ❌ † | ✅ After installation, if the needed images and DuckDB extensions are already there and you use local models |
-| Managed service with an SLA | ✅ † | ✅ † | ❌ You run, update and back it up yourself |
+| Self-hosted and offline | ❌ [Runs in their control plane and your cloud account][dbx-arch] | ❌ [Cannot be installed locally or on a private cloud][sf-arch] | ✅ After installation, if the needed images and DuckDB extensions are already there and you use local models |
+| Managed service with an SLA | ⚠️ Managed; a public uptime SLA was found only for [Lakebase][dbx-sla], plus [support response times][dbx-support] | ✅ [99.9% in the terms of service][sf-sla] | ❌ You run, update and back it up yourself |
 
 ## 2. Catalog, governance and sharing
 
 | Topic | Databricks | Snowflake | Data Kiln Works |
 |---|---|---|---|
-| Three-level names | ✅ † | ✅ † | ✅ |
-| File volumes | ✅ Volumes † | ⚠️ Stages † | ⚠️ List, upload, preview and delete. **No download and no presigned links**; an external location must be inside the warehouse folder |
+| Three-level names | ✅ [Catalog, schema, object][dbx-uc] | ✅ [Database, schema, object][sf-names] | ✅ |
+| File volumes | ✅ [Volumes][dbx-vol] | ⚠️ [Stages][sf-stage] | ⚠️ List, upload, preview and delete. **No download and no presigned links**; an external location must be inside the warehouse folder |
 | Table lineage | ✅ [Recorded automatically][dbx-lineage] | ✅ [Lineage tab][sf-lineage] | ✅ From SQL, jobs, dbt, dashboards, Auto Loader and streams, including the files a query reads. Not every SQL statement can be analysed. Names after a `USE` resolve where the `USE` points |
 | Column lineage | ✅ [With gaps, such as UDFs and path-based references][dbx-lineage] | ✅ [Per column, also through GET_LINEAGE][sf-lineage] | ❌ Not in the lineage view. It is only used internally, to carry dbt tags over |
-| Lineage follows access rights | ✅ [Without access, only a masked node][dbx-lineage] | ✅ † | ✅ Tables, jobs, saved queries, dashboards, SQL text and the counts are filtered |
+| Lineage follows access rights | ✅ [Without access, only a masked node][dbx-lineage] | ✅ [Without access, a grayed or masked node][sf-lineage] | ✅ Tables, jobs, saved queries, dashboards, SQL text and the counts are filtered |
 | Row filters and column masks | ✅ [Per table or by policy][dbx-mask] | ✅ [Masking and row access policies][sf-table] | ✅ Based on tags, by rewriting the query. This is done by the application, not by the storage |
 | Tags and tag-based policies | ✅ [ABAC with governed tags; DENY policies are in beta][dbx-abac] | ⚠️ [Masking is generally available; row access by tag was listed as public preview][sf-abac] | ✅ |
-| Grants on tables and schemas | ✅ † | ✅ † | ⚠️ SELECT and MODIFY, plus SELECT on columns. The default catalog is open to every studio user |
+| Grants on tables and schemas | ✅ [Unity Catalog privileges][dbx-grant] | ✅ [GRANT to roles][sf-grant] | ⚠️ SELECT and MODIFY, plus SELECT on columns. The default catalog is open to every studio user |
 | Time travel | ✅ [In SQL; about 7 days by default][dbx-history]. [On tables with ABAC policies: beta][dbx-abac-time] | ✅ [In SQL][sf-time] | ⚠️ Look at, compare and restore a version in the studio. **Not in a query:** `VERSION AS OF` and `AT (VERSION => n)` both fail |
 | Cloning without copying data | ✅ [Shallow clone][dbx-clone] | ✅ [Clone][sf-clone] | ✅ `SHALLOW CLONE`, with hard links, for local tables |
-| Open sharing with other organisations | ✅ [OpenSharing, formerly Delta Sharing][dbx-share] | ⚠️ Own sharing, mainly between accounts † | ⚠️ Delta Sharing server. Tables with masks, row filters, deletion vectors or column mapping are refused. The Delta response format has not been tested from start to finish |
-| Marketplace | ✅ [Databricks Marketplace][dbx-share] | ✅ † | ❌ |
+| Open sharing with other organisations | ✅ [OpenSharing, formerly Delta Sharing][dbx-share] | ✅ [Open Data Sharing to other platforms, generally available since November 2026, for Snowflake-managed Iceberg tables only][sf-opensh]; own sharing between accounts | ⚠️ Delta Sharing server. Tables with masks, row filters, deletion vectors or column mapping are refused. The Delta response format has not been tested from start to finish |
+| Marketplace | ✅ [Databricks Marketplace][dbx-share] | ✅ [Snowflake Marketplace][sf-market] | ❌ |
 | Reviewed data releases to suppliers | Not compared | Not compared | ✅ Supplier portal: approval by a second person, separate copies, passkeys, released dashboard apps and audit reports. Its own process, key and session store; it reads studio data read-only. A security check was done and its findings fixed, but it is **not yet open to the internet** |
 
 ## 3. SQL and dashboards
 
 | Topic | Databricks | Snowflake | Data Kiln Works |
 |---|---|---|---|
-| SQL editor | ✅ † | ✅ † | ✅ |
-| SQL clients outside the browser (psql, Python, DBeaver) | ✅ Own JDBC / ODBC drivers and a Python connector, with personal access tokens † | ✅ Own JDBC / ODBC drivers and a Python connector † | ⚠️ The Postgres protocol: psql, psycopg, pg8000 and pgjdbc (DBeaver) with a personal access token; read-only, with the user's own rights; no driver of its own |
+| SQL editor | ✅ [SQL editor][dbx-sqled] | ✅ [Worksheets and Workspaces][sf-work] | ✅ |
+| SQL clients outside the browser (psql, Python, DBeaver) | ✅ [Own JDBC / ODBC drivers and a Python connector, with OAuth or personal access tokens][dbx-pyconn] | ✅ [Own JDBC / ODBC drivers and a Python connector][sf-drivers] | ⚠️ The Postgres protocol: psql, psycopg, pg8000 and pgjdbc (DBeaver) with a personal access token; read-only, with the user's own rights; no driver of its own |
 | Result cache | ✅ [Local, plus a remote cache on serverless, 24 h][dbx-cache] | ✅ [24 h, extended on reuse up to 31 days][sf-cache] | ⚠️ Dashboard widgets only, in memory, lost at a restart |
 | Chart types | Not counted again | Not counted again | ✅ At least 17 chart types, plus tables. The earlier comparison of numbers was dropped |
 | Download a widget's data | ✅ [CSV, TSV and Excel, up to 1 million Excel rows][dbx-export] | ⚠️ [Worksheet results as CSV or TSV; legacy dashboards are being retired][sf-export] | ✅ CSV, Excel, JSON and Parquet |
 | Download a chart as an image | ✅ [PNG][dbx-export] | Not confirmed | ❌ Routes to store a PNG or SVG exist, but the studio has no button for it |
-| Filter by clicking a chart | ✅ † | ✅ † | ✅ |
-| Automatic refresh | ✅ † | ✅ † | ⚠️ With a countdown. Code for refreshing only new rows exists, but this review did not confirm that it works |
+| Filter by clicking a chart | ✅ [Cross-filtering][dbx-dash] | ✅ [Chart actions in dashboards][sf-dash] | ✅ |
+| Automatic refresh | ✅ [Scheduled refresh][dbx-dashcache] | Not found in the docs (only refreshing filter values) | ⚠️ With a countdown. Code for refreshing only new rows exists, but this review did not confirm that it works |
 | Themes and branding | ✅ [Colours, fonts and backgrounds per dashboard; custom account URL][dbx-theme] | Not checked | ⚠️ Title, logo, icon, sign-in message and footer. Dashboards have a light and a dark theme, **without your own colours** |
 | Embedding | ✅ [Iframe; people without an account in preview][dbx-embed] | Not checked | ⚠️ Iframe, only for signed-in users with access |
 | Reports by email on a schedule | ✅ [Email, Slack and Teams][dbx-export] | Not checked | ⚠️ Email with exported files, set up by admins and power users. "PNG" sends a CSV file. Before this revision, creating an export in the studio failed |
@@ -89,24 +90,24 @@ Snowflake at their scale, and it is not fully compatible with either.
 
 | Topic | Databricks | Snowflake | Data Kiln Works |
 |---|---|---|---|
-| Notebooks | ✅ † | ✅ [Notebooks in Workspaces][sf-git] | ✅ One kernel per user and notebook, each under its own operating system user. **Only admins run outside the sandbox**: every other account runs in a separate sandbox container that writes tables, volume files and MLflow runs only through checked routes, so masks, row filters and grants apply there too |
-| Languages | Python, SQL, Scala and R † | Python and SQL † | ⚠️ Python, SQL and Markdown. Shell commands through IPython. **No Scala or R** |
-| Private files per user | ✅ † | ✅ [A private workspace per user][sf-work] | ✅ |
-| Code editor for files | ✅ † | ✅ [Workspaces][sf-work] | ✅ Python, SQL, Markdown and other text files, and dbt models, in the same code editor as the SQL editor (colours, Ctrl+S, a warning before unsaved text is lost). Workspace `.py` files cannot be imported by notebooks |
-| Git | ✅ † | ✅ [Pull, commit, push and conflicts in Workspaces][sf-git] | ⚠️ The dbt project and shared notebooks only, not personal files. Pull requests, differences and conflicts work. Only Gitea was tested for real, GitHub and GitLab against stand-ins |
-| Working together in one notebook | ✅ † | Not checked | ❌ No live editing together |
+| Notebooks | ✅ [Notebooks][dbx-nb] | ✅ [Notebooks in Workspaces][sf-git] | ✅ One kernel per user and notebook, each under its own operating system user. **Only admins run outside the sandbox**: every other account runs in a separate sandbox container that writes tables, volume files and MLflow runs only through checked routes, so masks, row filters and grants apply there too |
+| Languages | [Python, SQL, Scala and R][dbx-nb] | [Python, SQL and Markdown][sf-nb] | ⚠️ Python, SQL and Markdown. Shell commands through IPython. **No Scala or R** |
+| Private files per user | ✅ [Workspace files][dbx-files] | ✅ [A private workspace per user][sf-work] | ✅ |
+| Code editor for files | ✅ [Workspace files][dbx-files] | ✅ [Workspaces][sf-work] | ✅ Python, SQL, Markdown and other text files, and dbt models, in the same code editor as the SQL editor (colours, Ctrl+S, a warning before unsaved text is lost). Workspace `.py` files cannot be imported by notebooks |
+| Git | ✅ [Git folders][dbx-git] | ✅ [Pull, commit, push and conflicts in Workspaces][sf-git] | ⚠️ The dbt project and shared notebooks only, not personal files. Pull requests, differences and conflicts work. Only Gitea was tested for real, GitHub and GitLab against stand-ins |
+| Working together in one notebook | ✅ [Live co-editing][dbx-nb] | Not found in the docs | ❌ No live editing together |
 
 ## 5. Asking questions in plain language
 
-| Topic | Databricks Genie | Snowflake Cortex | Data Kiln Works Genie |
+| Topic | Databricks Genie Agents | Snowflake Cortex | Data Kiln Works Ask Data |
 |---|---|---|---|
-| Question to SQL | ✅ † | ✅ [Cortex Analyst][sf-analyst] | ⚠️ Works with a model you connect. **Without one, or if the model fails, it uses simple built-in rules**, which are no substitute for a model |
-| Follow-up questions and saved chats | ✅ † | ✅ [Follow-up questions][sf-analyst] and [saved threads in Snowflake Intelligence][sf-agents] | ✅ Chats per user |
-| Charts | ✅ † | ✅ [Agents can make charts][sf-agents] | ⚠️ Bar, line, pie or table, as suggested by the model |
-| Business terms and meaning | ✅ † | ✅ † | ⚠️ Table and column information plus sample rows; no semantic model |
-| Confidence score | Not compared | Not compared | ❌ **Does not exist.** Genie gives an explanation, not a score or step-by-step reasoning |
-| SQL assistant in the editor | ✅ Databricks Assistant † | ✅ [CoCo, formerly Cortex Code][sf-coco] | ⚠️ Writes SQL with a connected model only. Without one, or when the model fails, it says so and **never makes up a query** |
-| Models on your own hardware | ❌ † | ❌ † | ✅ Ollama, LM Studio or any OpenAI-compatible server on a private address |
+| Question to SQL | ✅ [Genie Agents, formerly Genie spaces][dbx-genie] | ✅ [Cortex Analyst][sf-analyst] | ⚠️ Works only with a model you connect. Without one, or when the model fails, it says so and **never makes up a query** |
+| Follow-up questions and saved chats | ✅ [Follow-ups and chats][dbx-genie] | ✅ [Follow-up questions][sf-analyst] and [saved threads in Snowflake Intelligence][sf-agents] | ✅ Chats per user |
+| Charts | ✅ [Charts in answers][dbx-genie] | ✅ [Agents can make charts][sf-agents] | ⚠️ Bar, line, pie or table, as suggested by the model |
+| Business terms and meaning | ✅ [Knowledge store and metric views][dbx-geniek] | ✅ [Semantic views][sf-semview] | ⚠️ Table and column information plus sample rows; no semantic model |
+| Confidence score | Not compared | Not compared | ❌ **Does not exist.** Ask Data gives an explanation, not a score or step-by-step reasoning |
+| SQL assistant in the editor | ✅ [Genie Code, formerly Databricks Assistant][dbx-gcode] | ✅ [CoCo, formerly Cortex Code][sf-coco] | ⚠️ Writes SQL with a connected model only. Without one, or when the model fails, it says so and **never makes up a query** |
+| Models on your own hardware | ⚠️ [External models can call any OpenAI-compatible server Databricks can reach][dbx-extmodel]; the platform itself stays in the cloud | ❌ [Your own model for `AI_COMPLETE` runs in Snowpark Container Services, on Snowflake][sf-byom] | ✅ Ollama, LM Studio or any OpenAI-compatible server on a private address |
 
 ## 6. AI and models in SQL
 
@@ -118,9 +119,9 @@ This was the least accurate part of the earlier version: it gave DKW 9 out of 9.
 | Classify text | ✅ [`ai_classify`][dbx-aic] | ✅ [`AI_CLASSIFY`][sf-ai] | ❌ `ai_classify` takes a model name and features. Text with labels gives an error |
 | Summarise, translate, sentiment | ✅ [All three; sentiment was listed as public preview][dbx-ai] | ✅ [Translate, sentiment and a replacement for `SUMMARIZE`][sf-aimig] | ❌ The functions do not exist |
 | Vector search | ✅ [`vector_search`][dbx-ai] | ✅ [Vector similarity functions][sf-vec] | ❌ `vector_search` does not exist |
-| Predict with a registered model | ✅ † | ✅ † | ⚠️ `predict` and `predict_score`: the model's own prediction or an error. Your own models run in a locked-down model runner, see below |
-| Choose a model version by alias | ✅ † | Not checked | ✅ For example `@champion` |
-| Explain a prediction | ⚠️ SHAP in Python † | ✅ [Shapley values, also from SQL (the overview calls it a preview)][sf-explain] | ❌ `ai_explain` returns a recommendation text, or "No action required.". It does not explain the model |
+| Predict with a registered model | ✅ [Batch inference by alias, or `ai_query` on a serving endpoint][dbx-mlc] | ✅ [Model methods called from SQL][sf-reg] | ⚠️ `predict` and `predict_score`: the model's own prediction or an error. Your own models run in a locked-down model runner, see below |
+| Choose a model version by alias | ✅ [For example `@Champion`][dbx-mlc] | ✅ [Own aliases plus DEFAULT, FIRST and LAST, also in SQL][sf-reg] | ✅ For example `@champion` |
+| Explain a prediction | ⚠️ [SHAP in AutoML notebooks, off by default][dbx-automl] | ✅ [Shapley values, also from SQL (the overview calls it a preview)][sf-explain] | ❌ `ai_explain` returns a recommendation text, or "No action required.". It does not explain the model |
 
 > **Predictions:** they come from the registered model, or you get an error. Your own scikit-learn, XGBoost and LightGBM models run in
 > the separate `model-runner` container (no network, no data, no keys), because loading a model file runs its code. Other libraries, ONNX
@@ -130,38 +131,38 @@ This was the least accurate part of the earlier version: it gave DKW 9 out of 9.
 
 | Topic | Databricks | Snowflake | Data Kiln Works |
 |---|---|---|---|
-| Experiment tracking | ✅ MLflow † | ✅ [Runs, metrics and comparison][sf-exp] | ⚠️ An MLflow-style API and screens, not the full MLflow server |
-| Model registry | ✅ † | ✅ † | ✅ Versions, stages and aliases |
-| Model serving | ✅ † | ✅ [Container services][sf-serve] | ⚠️ Databricks-style input; the model file runs in the separate `model-runner` container (scikit-learn, XGBoost, LightGBM). No serving container per endpoint, no GPU |
-| Stops serving when idle | ✅ † | ✅ [Default: stops after 30 min without traffic][sf-serve] | ❌ An endpoint's status can be changed, but there is no serving container to stop |
-| Artifacts | ✅ † | ✅ † | ⚠️ Local artifact store. An S3 store was not confirmed |
-| LLM traces, spans and feedback | ✅ MLflow Tracing † | ✅ [Traces, spans and evaluations][sf-obs] | ✅ Stored and shown in the studio. No built-in automatic evaluation was found |
-| Prompt playground | ✅ [Models side by side][dbx-play] | ✅ † | ✅ Models side by side, plus templates. This review found no cost calculation, although the earlier version listed one |
+| Experiment tracking | ✅ [MLflow][dbx-track] | ✅ [Runs, metrics and comparison][sf-exp] | ⚠️ An MLflow-style API and screens, not the full MLflow server |
+| Model registry | ✅ [Models in Unity Catalog][dbx-mlc] | ✅ [Model Registry][sf-reg] | ✅ Versions, stages and aliases |
+| Model serving | ✅ [Model Serving][dbx-serve] | ✅ [Container services][sf-serve] | ⚠️ Databricks-style input; the model file runs in the separate `model-runner` container (scikit-learn, XGBoost, LightGBM). No serving container per endpoint, no GPU |
+| Stops serving when idle | ✅ [Scale to zero after 30 min; not advised for production][dbx-serve] | ✅ [Default: stops after 30 min without traffic][sf-serve] | ❌ An endpoint's status can be changed, but there is no serving container to stop |
+| Artifacts | ✅ [In a volume, recommended][dbx-exp] | ✅ [In the experiment's schema][sf-exp] | ⚠️ Local artifact store. An S3 store was not confirmed |
+| LLM traces, spans and feedback | ✅ [MLflow Tracing][dbx-trace] | ✅ [Traces, spans and evaluations][sf-obs] | ✅ Stored and shown in the studio. No built-in automatic evaluation was found |
+| Prompt playground | ✅ [Models side by side][dbx-play] | ✅ [Cortex Playground, two models side by side][sf-play] | ✅ Models side by side, plus templates. This review found no cost calculation, although the earlier version listed one |
 
 ## 8. Data engineering
 
 | Topic | Databricks | Snowflake | Data Kiln Works |
 |---|---|---|---|
 | dbt | ✅ [dbt tasks in jobs][dbx-dbt] | ✅ [dbt Projects on Snowflake, generally available since November 2025][sf-dbt] | ✅ Run and edit in the studio; tables become Delta tables. Output appears when the run ends, **not live**. The studio has no screen for dbt docs. Models are edited in a code editor, and dbt runs under its own operating system account without the studio's keys |
-| Jobs | ✅ † | ✅ Tasks † | ✅ Schedules, triggers, retries, timeouts, parameters, repair, a graph and optional parallel tasks. All inside the one studio process |
-| Streaming | ✅ Structured Streaming † | ✅ † | ⚠️ Small batches from Kafka into Delta, exactly once. No streaming SQL and no windows |
-| Loading files automatically | ✅ Auto Loader † | ✅ Snowpipe † | ✅ Local, S3, Azure, GCS, HTTP and SFTP. Instant for local files and S3 webhooks, otherwise by checking on a timer. No cloud queues. Azure and GCS were tested on stand-ins |
-| Connectors for business systems | ✅ † | ✅ † | ⚠️ HTTP, REST and SFTP only |
-| New or changed columns | ✅ † | ⚠️ † | ✅ Add, rescue or stop |
-| Bad files and load history | ✅ † | ✅ † | ✅ |
+| Jobs | ✅ [Lakeflow Jobs][dbx-jobs] | ✅ [Tasks and task graphs][sf-tasks] | ✅ Schedules, triggers, retries, timeouts, parameters, repair, a graph and optional parallel tasks. All inside the one studio process |
+| Streaming | ✅ [Structured Streaming][dbx-stream] | ✅ [Snowpipe Streaming, dynamic tables, streams and tasks][sf-pipes] | ⚠️ Small batches from Kafka into Delta, exactly once. No streaming SQL and no windows |
+| Loading files automatically | ✅ [Auto Loader][dbx-alschema] | ✅ [Snowpipe][sf-snowpipe] | ✅ Local, S3, Azure, GCS, HTTP and SFTP. Instant for local files and S3 webhooks, otherwise by checking on a timer. No cloud queues. Azure and GCS were tested on stand-ins |
+| Connectors for business systems | ✅ [Lakeflow Connect][dbx-connect] | ✅ [Openflow][sf-openflow] | ⚠️ HTTP, REST and SFTP only |
+| New or changed columns | ✅ [Add, widen, rescue or stop][dbx-alschema] | ⚠️ [Adds columns with `MATCH_BY_COLUMN_NAME`, within limits][sf-schemaevo] | ✅ Add, rescue or stop |
+| Bad files and load history | ✅ [Rescued data and monitoring][dbx-alobs] | ✅ [`COPY_HISTORY`, 14 days; 365 in Account Usage][sf-copyhist] | ✅ |
 
 ## 9. Security and sign-in
 
 | Topic | Databricks | Snowflake | Data Kiln Works |
 |---|---|---|---|
-| Single sign-on | ✅ † | ✅ † | ✅ OIDC and SAML; both were tested with Keycloak |
-| Multi-factor sign-in and passkeys | ⚠️ [Their advice: set it up at your identity provider][dbx-net] | ✅ † | ✅ Authenticator app, passkeys, backup codes and a policy for local and LDAP accounts |
-| LDAP sign-in | Through an identity provider † | Through an identity provider † | ✅ |
-| User provisioning | ✅ [Automatic identity management or SCIM][dbx-net] | ✅ SCIM † | ⚠️ SCIM 2.0 for users and groups, without bulk, sorting or ETags |
-| Network rules | ✅ [Rules on identity, network and access type, with a test mode][dbx-net] | ✅ For the account or per user † | ✅ For the whole studio, per role and per user. A test mode only for the whole studio |
-| Access to jobs | ✅ Can be shared † | ✅ Can be shared † | ⚠️ The owner and admins only; a job cannot be shared |
-| Independent security audit | ✅ † | ✅ † | ❌ None. The project's own access review was not line by line, and limits remain. For example, admins' notebooks (the only ones outside the sandbox) can read every catalog's files. Admins' SQL no longer reaches the server's own files |
-| SOC 2, HIPAA and similar | ✅ † | ✅ † | ❌ A self-hosted installation does **not** get these from its host |
+| Single sign-on | ✅ [SAML and OIDC][dbx-sso] | ✅ [SAML and OIDC][sf-sso] | ✅ OIDC and SAML; both were tested with Keycloak |
+| Multi-factor sign-in and passkeys | ⚠️ [Their advice: set it up at your identity provider][dbx-net] | ✅ [Passkeys, authenticator app or Duo; required in phases during 2025-2026][sf-mfa] | ✅ Authenticator app, passkeys, backup codes and a policy for local and LDAP accounts |
+| LDAP sign-in | [Through an identity provider][dbx-sso] | [Through an identity provider][sf-sso] | ✅ |
+| User provisioning | ✅ [Automatic identity management or SCIM][dbx-net] | ✅ [SCIM][sf-scim] | ⚠️ SCIM 2.0 for users and groups, without bulk, sorting or ETags |
+| Network rules | ✅ [Rules on identity, network and access type, with a test mode][dbx-net] | ✅ [For the account, per user or per integration][sf-netpol] | ✅ For the whole studio, per role and per user. A test mode only for the whole studio |
+| Access to jobs | ✅ [Can view, can manage run, can manage][dbx-jobacl] | ✅ [OPERATE and MONITOR on a task, granted to a role][sf-taskpriv] | ⚠️ The owner and admins only; a job cannot be shared |
+| Independent security audit | ✅ [External penetration tests and certifications][dbx-trust] | ✅ [Certifications and attestations][sf-trust] | ❌ None. The project's own access review was not line by line, and limits remain. For example, admins' notebooks (the only ones outside the sandbox) can read every catalog's files. Admins' SQL no longer reaches the server's own files |
+| SOC 2, HIPAA and similar | ✅ [SOC 2 Type II, ISO 27001, HIPAA, FedRAMP and others][dbx-compl] | ✅ [SOC 2 Type II, ISO 27001, FedRAMP and others][sf-trust]; [HIPAA from Enterprise, with a BAA][sf-editions] | ❌ A self-hosted installation does **not** get these from its host |
 
 ## 10. Alerts and messages
 
@@ -170,7 +171,7 @@ This was the least accurate part of the earlier version: it gave DKW 9 out of 9.
 | Email | ✅ [Notification destinations][dbx-notify] | ✅ [Emails sent from SQL, for example by an alert][sf-email] | ✅ Through your own mail server; its certificate is always checked |
 | Slack, Teams, PagerDuty and webhooks | ✅ [All four][dbx-notify] | ✅ [Through webhooks][sf-hook] | ✅ Also a Discord template |
 | Delivery history | Not checked | ✅ [Every attempt, up to 14 days][sf-hist] | ⚠️ For webhooks (about 1,000 entries) and in each job run, not one history for every channel |
-| Who can send | Not compared | [Needs rights on the integration][sf-hook] † | ✅ Admins and power users: direct messages, alerts, jobs and scheduled exports. Alerts, jobs and exports check their owner's role again when sending |
+| Who can send | Not compared | [Needs rights on the integration or its secret][sf-hook] | ✅ Admins and power users: direct messages, alerts, jobs and scheduled exports. Alerts, jobs and exports check their owner's role again when sending |
 
 ## 11. New since 1 December 2026
 
@@ -181,15 +182,15 @@ These are additions to the comparison, not a full list. Most have no counterpart
 | Feature | Databricks | Snowflake | Data Kiln Works |
 |---|---|---|---|
 | Managed Postgres next to the lakehouse | ✅ [Lakebase][dbx-lakebase], generally available on AWS since January 2026 (other clouds later) | ✅ [Snowflake Postgres][sf-pg], generally available since February 2026 | ❌ Only DuckDB on Delta tables; SQLite for the studio's own data |
-| AI assistant for business users | ✅ [Genie One][dbx-genie1] (formerly Databricks One): chat, memory, desktop app | ✅ [CoWork][sf-cowork] (formerly Snowflake Intelligence) | ⚠️ Genie chats per user with a connected model; no memory, agents or desktop app |
-| Coding agent | ✅ Genie Code † | ✅ [CoCo][sf-coco] (formerly Cortex Code) in Snowsight, a desktop IDE and a CLI | ⚠️ SQL assistant in the editor only |
-| Agent platform | ✅ Agent Bricks † | ✅ Agents in CoWork † | ❌ |
+| AI assistant for business users | ✅ [Genie One][dbx-genie1] (formerly Databricks One): chat, memory, desktop app | ✅ [CoWork][sf-cowork] (formerly Snowflake Intelligence) | ⚠️ Ask Data chats per user with a connected model; no memory, agents or desktop app |
+| Coding agent | ✅ [Genie Code][dbx-gcode] | ✅ [CoCo][sf-coco] (formerly Cortex Code) in Snowsight, a desktop IDE and a CLI | ⚠️ SQL assistant in the editor only |
+| Agent platform | ✅ [Agent Bricks][dbx-agents], now for agents written in code | ✅ [Agents in CoWork][sf-coworkagents] | ❌ |
 | Central gateway for LLM use (budgets, rate limits, logging) | ✅ [Unity Gateway][dbx-gateway], generally available since August 2026; its service policies are in beta | Not checked | ⚠️ `ai_query` only: an admin allowlist of models, limits per query, local servers only |
-| Managed ingestion connectors | ✅ Lakeflow Connect † | ✅ [Openflow][sf-openflow] (Apache NiFi based, about 28 connectors) | ⚠️ HTTP/REST, SFTP, Kafka and object storage |
+| Managed ingestion connectors | ✅ [Lakeflow Connect][dbx-connect] | ✅ [Openflow][sf-openflow] (Apache NiFi based, about 28 connectors) | ⚠️ HTTP/REST, SFTP, Kafka and object storage |
 | Grants that expire by themselves | Not checked | ✅ [Temporary role grants][sf-tempgrant], generally available since 1 December 2026 | ❌ |
-| Business definitions for AI questions | ✅ Genie Ontology † | ✅ Semantic views † | ❌ Table and column information only |
+| Business definitions for AI questions | ✅ [Unity Ontology, formerly Genie Ontology][dbx-ontology] | ✅ [Semantic views][sf-semview] | ❌ Table and column information only |
 
-Sources: the vendors' own documentation and announcements, found through search on 10 December 2026; rows with † come from secondary summaries of the vendors' June 2026 conferences only.
+Sources: the vendors' own documentation and announcements, found through search on 10 December 2026; the rows that came from summaries of the vendors' June 2026 conferences were checked in their documentation on 21 December 2026.
 
 ### Data Kiln Works since 1 December 2026
 
@@ -238,7 +239,7 @@ hours your team spends on running DKW.
 
 **Data Kiln Works claims that were wrong or too strong**
 - **Did not exist:** `ai_summarize`, `ai_translate`, `ai_analyze_sentiment`, `vector_search`, presigned links for volumes, column lineage in
-  the lineage view, Genie's confidence score, stopping model serving when idle, and live dbt output.
+  the lineage view, Ask Data's confidence score, stopping model serving when idle, and live dbt output.
 - **Did something else:** `ai_query` never called an LLM (it returned your own text as if it were an answer; then an error; since 2 December 2026 it asks a local LLM), `ai_classify` does not classify text and `ai_explain` does not explain a model.
   Predictions could come from a fixed formula without saying so (fixed later on 1 December 2026).
 - **Too strong:** high availability (one pod), `VERSION AS OF` (not in queries), PNG and SVG export (no button), nine custom colours (removed),
@@ -254,7 +255,7 @@ hours your team spends on running DKW.
 **The score was removed** because its method could not be fair: a row without a mark gave every platform a point, small DKW extras had their
 own rows while much larger cloud features did not, and 121% and 143% were ratios between those totals, not "parity".
 
-**Still to do:** check every † cell, try the same tasks on all three platforms, and measure speed and cost with the same data.
+**Still to do:** try the same tasks on all three platforms, and measure speed and cost with the same data.
 
 [dbx-wh]: https://docs.databricks.com/aws/en/compute/sql-warehouse/warehouse-types
 [dbx-cache]: https://docs.databricks.com/aws/en/sql/user/queries/query-caching
@@ -306,3 +307,75 @@ own rows while much larger cloud features did not, and 121% and 143% were ratios
 [dbx-lakebase]: https://docs.databricks.com/aws/en/release-notes/lakebase/
 [dbx-genie1]: https://docs.databricks.com/aws/en/ai-bi/release-notes/2026
 [dbx-gateway]: https://docs.databricks.com/aws/en/ai-gateway/ai-governance
+
+[dbx-photon]: https://docs.databricks.com/aws/en/compute/photon
+[dbx-whcreate]: https://docs.databricks.com/aws/en/compute/sql-warehouse/create
+[dbx-delta]: https://docs.databricks.com/aws/en/delta/
+[dbx-spark]: https://docs.databricks.com/aws/en/spark/
+[dbx-dr]: https://docs.databricks.com/aws/en/admin/disaster-recovery
+[dbx-arch]: https://docs.databricks.com/aws/en/getting-started/high-level-architecture
+[dbx-sla]: https://www.databricks.com/legal/sla/lakebase-sla
+[dbx-support]: https://docs.databricks.com/aws/en/resources/support
+[dbx-uc]: https://docs.databricks.com/aws/en/data-governance/unity-catalog/
+[dbx-vol]: https://docs.databricks.com/aws/en/data-governance/unity-catalog/securable-objects
+[dbx-grant]: https://docs.databricks.com/aws/en/data-governance/unity-catalog/manage-privileges/
+[dbx-sqled]: https://docs.databricks.com/aws/en/sql/user/sql-editor/
+[dbx-pyconn]: https://docs.databricks.com/aws/en/dev-tools/python-sql-connector
+[dbx-dash]: https://docs.databricks.com/aws/en/dashboards/concepts
+[dbx-dashcache]: https://docs.databricks.com/aws/en/dashboards/caching
+[dbx-nb]: https://docs.databricks.com/aws/en/notebooks/
+[dbx-files]: https://docs.databricks.com/aws/en/files/workspace
+[dbx-git]: https://docs.databricks.com/aws/en/repos/git-operations-with-repos
+[dbx-genie]: https://docs.databricks.com/aws/en/genie-agents/talk-to-genie
+[dbx-geniek]: https://docs.databricks.com/aws/en/genie-agents/concepts
+[dbx-gcode]: https://docs.databricks.com/aws/en/genie-code/
+[dbx-extmodel]: https://docs.databricks.com/aws/en/machine-learning/foundation-models/external-models/
+[dbx-mlc]: https://docs.databricks.com/aws/en/machine-learning/manage-model-lifecycle/
+[dbx-automl]: https://docs.databricks.com/aws/en/machine-learning/automl/
+[dbx-track]: https://docs.databricks.com/aws/en/mlflow/tracking
+[dbx-serve]: https://docs.databricks.com/aws/en/machine-learning/model-serving/create-manage-serving-endpoints
+[dbx-exp]: https://docs.databricks.com/aws/en/mlflow/experiments
+[dbx-trace]: https://docs.databricks.com/aws/en/mlflow3/genai/tracing/automatic-tracing
+[dbx-jobs]: https://docs.databricks.com/aws/en/jobs/
+[dbx-stream]: https://docs.databricks.com/aws/en/structured-streaming/concepts
+[dbx-alschema]: https://docs.databricks.com/aws/en/ingestion/cloud-object-storage/auto-loader/schema
+[dbx-alobs]: https://docs.databricks.com/aws/en/ingestion/cloud-object-storage/auto-loader/observability
+[dbx-connect]: https://docs.databricks.com/aws/en/ingestion/lakeflow-connect/saas-overview
+[dbx-sso]: https://docs.databricks.com/aws/en/security/auth/single-sign-on/azure-ad
+[dbx-jobacl]: https://docs.databricks.com/aws/en/jobs/privileges
+[dbx-trust]: https://www.databricks.com/trust/trust
+[dbx-compl]: https://www.databricks.com/trust/compliance
+[dbx-agents]: https://docs.databricks.com/aws/en/agents/concepts
+[dbx-ontology]: https://docs.databricks.com/aws/en/genie/genie-ontology
+[sf-arch]: https://docs.snowflake.com/en/user-guide/intro-key-concepts
+[sf-wh]: https://docs.snowflake.com/en/user-guide/warehouses-overview
+[sf-whcons]: https://docs.snowflake.com/en/user-guide/warehouses-considerations
+[sf-whcreate]: https://docs.snowflake.com/en/sql-reference/sql/create-warehouse
+[sf-iceberg]: https://docs.snowflake.com/en/user-guide/tables-iceberg-create
+[sf-repl]: https://docs.snowflake.com/en/user-guide/replication-intro
+[sf-sla]: https://www.snowflake.com/en/legal/terms-of-service/
+[sf-names]: https://docs.snowflake.com/en/sql-reference/name-resolution
+[sf-stage]: https://docs.snowflake.com/en/sql-reference/sql/create-stage
+[sf-grant]: https://docs.snowflake.com/en/sql-reference/sql/grant-privilege
+[sf-opensh]: https://docs.snowflake.com/en/release-notes/2026/other/2026-11-02-open-data-sharing-ga
+[sf-market]: https://docs.snowflake.com/en/collaboration/collaboration-marketplace-about
+[sf-drivers]: https://docs.snowflake.com/en/developer-guide/drivers
+[sf-dash]: https://docs.snowflake.com/en/user-guide/snowflake-dashboards
+[sf-nb]: https://docs.snowflake.com/en/user-guide/ui-snowsight/notebooks-develop-run
+[sf-semview]: https://docs.snowflake.com/en/user-guide/views-semantic/semantic-view-yaml-spec
+[sf-byom]: https://docs.snowflake.com/en/developer-guide/snowflake-ml/inference/spcs-ai-complete
+[sf-reg]: https://docs.snowflake.com/en/developer-guide/snowflake-ml/model-registry/overview
+[sf-play]: https://docs.snowflake.com/en/user-guide/snowflake-cortex/cortex-playground
+[sf-tasks]: https://docs.snowflake.com/en/user-guide/tasks-graphs
+[sf-pipes]: https://docs.snowflake.com/en/user-guide/data-pipelines-intro
+[sf-snowpipe]: https://docs.snowflake.com/en/user-guide/data-load-snowpipe-intro
+[sf-schemaevo]: https://docs.snowflake.com/en/user-guide/data-load-schema-evolution
+[sf-copyhist]: https://docs.snowflake.com/en/sql-reference/functions/copy_history
+[sf-sso]: https://docs.snowflake.com/en/user-guide/admin-security-fed-auth-overview
+[sf-mfa]: https://docs.snowflake.com/en/user-guide/security-mfa
+[sf-scim]: https://docs.snowflake.com/en/sql-reference/sql/create-security-integration-scim
+[sf-netpol]: https://docs.snowflake.com/en/user-guide/network-policies
+[sf-taskpriv]: https://docs.snowflake.com/en/sql-reference/sql/execute-task
+[sf-trust]: https://www.snowflake.com/en/why-snowflake/snowflake-security-hub/
+[sf-editions]: https://docs.snowflake.com/en/user-guide/intro-editions
+[sf-coworkagents]: https://docs.snowflake.com/en/user-guide/snowflake-cortex/snowflake-cowork/build-agents
