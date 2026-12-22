@@ -10246,17 +10246,19 @@ async def list_ldap_groups_endpoint(q: str = "", current_user: Dict[str, Any] = 
 
 @app.get("/api/principals")
 async def search_principals_endpoint(q: str = "", current_user: Dict[str, Any] = Depends(get_current_user)):
-    """Users and groups to pick from in a share dialog (at most 20 of each; users need at least 2 typed characters)."""
+    """Users and groups to pick from in a share or grant dialog (at most 20 of each): active studio accounts (never a supplier's). Users
+    need at least 2 typed characters, except for admins and power users (who manage access): they get the list without typing."""
     from web import groups
     from web.auth import get_db_connection
     q = (q or "").strip().lower()
     users = []
-    if len(q) >= 2:
+    if len(q) >= 2 or current_user.get("role") in ("admin", "power_user"):
         conn = get_db_connection()
         try:
             users = [{"principal": f"user:{r['id']}", "type": "user", "name": r["username"], "display_name": r["display_name"], "auth_source": r["auth_source"]}
                      for r in conn.execute("SELECT id, username, display_name, auth_source FROM users WHERE deleted_at IS NULL AND is_active = 1 "
-                                           "AND (lower(username) LIKE ? OR lower(display_name) LIKE ?) ORDER BY username LIMIT 20", (f"%{q}%", f"%{q}%"))]
+                                           "AND role != 'external' AND (lower(username) LIKE ? OR lower(display_name) LIKE ?) ORDER BY username LIMIT 20",
+                                           (f"%{q}%", f"%{q}%"))]
         finally:
             conn.close()
     gs = [{"principal": f"group:{g['id']}", "type": "group", "name": g["name"], "member_count": g["member_count"]}
