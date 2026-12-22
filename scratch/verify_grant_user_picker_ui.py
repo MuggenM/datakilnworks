@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""The user dropdown of the grant forms (Playwright, /usr/bin/python3): the catalog access dialog and a table's Access tab list the
+accounts while you type (arrow keys + Enter or a click), the grant is made for the picked account, and a typo is refused with a
+message instead of being stored. Starts its own throwaway studio `gpui` on 8148 (locally with DOCKER_NETWORK=datakilnworks_default).
+    python scratch/verify_grant_user_picker_ui.py"""
+import os, sys, time
+from playwright.sync_api import sync_playwright
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _ui_studio
+import _ui_slow  # noqa: F401  (UI_SLOW scales the fixed sleeps on a CI runner)
+SETUP = """
+from web import auth
+for u, n in (("handtest1", "Hand Tester"), ("handtest2", "Second Tester"), ("bob", "Bob")):
+    auth.create_user(u, "userpass1234", n, role="user")
+c = auth.get_db_connection(); c.execute("UPDATE users SET must_change_password = 0"); c.commit()
+api("POST", "/api/catalogs", {"name": "Lake", "id": "lake"})
+"""
+BASE, STUDIO = _ui_studio.self_started("gpui", 8148, SETUP)
+FAIL = []
+def check(n, c, d=""):
+    print(f"  [{'PASS' if c else 'FAIL'}] {n}" + (f" -> {str(d)[:300]}" if d and not c else ""))
+    if not c: FAIL.append(n)
+with sync_playwright() as p:
+    b = p.chromium.launch()
+    ctx = b.new_context(viewport={"width": 1400, "height": 1000})
+    assert ctx.request.post(f"{BASE}/api/auth/login", data={"username": "admin", "password": "adminpassword123"}).ok
+    page = ctx.new_page(); errs = []; page.on("pageerror", lambda e: errs.append(str(e)))
+    page.goto(BASE, wait_until="networkidle")
+    page.wait_for_function("() => Alpine.$data(document.body).currentUser?.username === 'admin'", timeout=20000)
+    page.evaluate("() => Alpine.$data(document.body).openCatalogPermissionsModal('lake')")
+    box = page.locator("[data-testid=cat-grant-user]:visible"); box.wait_for(timeout=10000)
+    options = page.locator("[data-testid=cat-grant-user-option]:visible")
+
+    print("the dropdown")
+    box.click()
+    options.first.wait_for(timeout=10000)
+    names = [t.split()[0] for t in options.all_inner_texts()]
+    check("focusing the field lists the accounts", {"admin", "handtest1", "handtest2", "bob"} <= set(names), names)
+    check("...with their full names", "Hand Tester" in page.locator("[data-testid=cat-grant-user-list]:visible").inner_text())
+    box.fill("hand")
+    page.wait_for_function("() => [...document.querySelectorAll('[data-testid=cat-grant-user-option]')].filter(e => e.offsetParent).length === 2", timeout=10000)
+    check("typing narrows the list", sorted(t.split()[0] for t in options.all_inner_texts()) == ["handtest1", "handtest2"], options.all_inner_texts())
+    box.press("ArrowDown"); box.press("Enter")
+    check("arrow keys + Enter pick an account", box.input_value() == "handtest2", box.input_value())
+    check("...and the list closes", page.locator("[data-testid=cat-grant-user-list]:visible").count() == 0)
+    box.fill("bo")
+    page.locator("[data-testid=cat-grant-user-option]:visible:has-text('bob')").click()
+    check("a click picks one too", box.input_value() == "bob", box.input_value())
+    box.fill("nobody-here")
+    page.wait_for_function("() => document.querySelector('[data-testid=cat-grant-user-list]')?.innerText.includes('No matching account')", timeout=10000)
+    check("no match says so", True)
+    box.press("Escape")
+    try:
+        page.locator("[data-testid=cat-grant-user-list]").wait_for(state="hidden", timeout=5000)
+    except Exception:
+        pass
+    state = page.evaluate("() => ({open: Alpine.$data(document.body).grantPick.open, dialog: Alpine.$data(document.body).showCatalogPermissionsModal})")
+    check("Escape closes the list, not the dialog", page.locator("[data-testid=cat-grant-user-list]:visible").count() == 0 and box.is_visible(), state)
+
+    print("granting")
+    box.fill("handtest1"); box.press("Escape")
+    page.locator("[data-testid=cat-grant-submit]:visible").click()
+    page.wait_for_function("() => [...document.querySelectorAll('[data-testid=cat-perm-name]')].some(e => e.innerText.includes('handtest1'))", timeout=10000)
+    check("the picked account is granted", True)
+    box.fill("handtes1"); box.press("Escape")
+    page.locator("[data-testid=cat-grant-submit]:visible").click(); time.sleep(1.5)
+    names = page.locator("[data-testid=cat-perm-name]:visible").all_inner_texts()
+    check("a typo is refused, nothing is stored", not any(n.strip().startswith("handtes1") and "handtest1" not in n for n in names), names)
+    check("...with a message naming it", "No account named 'handtes1'" in page.content())
+    check("no JS errors", not errs, errs)
+    b.close()
+print("ALL PASSED" if not FAIL else f"{len(FAIL)} FAILED: {FAIL}")
+if FAIL and STUDIO:
+    print(STUDIO.logs()[-3000:])
+sys.exit(1 if FAIL else 0)

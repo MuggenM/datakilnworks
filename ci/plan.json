@@ -508,6 +508,9 @@
    "name": "time_travel_notebooks"
   },
   {
+   "name": "grant_user_picker"
+  },
+  {
    "name": "portal_compose",
    "extras": "",
    "host": true
@@ -629,6 +632,9 @@
   },
   {
    "name": "time_travel_ui"
+  },
+  {
+   "name": "grant_user_picker_ui"
   },
   {
    "name": "groups_ui"

@@ -2957,7 +2957,21 @@
                       <span class="text-[11px] font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider">Grant Access</span>
                       <div class="flex flex-wrap items-center gap-2">
                         <select x-model="newGrantKind" data-testid="cat-grant-kind" class="bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-2 py-1.5 text-xs text-slate-900 dark:text-white"><option value="user">User</option><option value="group">Group</option></select>
-                        <input x-show="newGrantKind === 'user'" type="text" x-model="newGrantUser" placeholder="Enter username (e.g. analyst_bob)" class="flex-1 min-w-[180px] bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-3 py-1.5 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-amber-500">
+                        <div x-show="newGrantKind === 'user'" class="relative flex-1 min-w-[180px]" @click.outside="grantPick.open = false">
+                          <input type="text" x-model="newGrantUser" data-testid="cat-grant-user" placeholder="Search a user by name" autocomplete="off" role="combobox" :aria-expanded="grantPick.open"
+                                 @focus="grantPickSearch()" @input="grantPickSearch()" @keydown.arrow-down.prevent="grantPickMove(1)" @keydown.arrow-up.prevent="grantPickMove(-1)"
+                                 @keydown.enter.prevent="grantPickEnter()" @keydown.escape.stop="grantPick.open = false"
+                                 class="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-3 py-1.5 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-amber-500">
+                          <div x-show="grantPick.open" x-cloak data-testid="cat-grant-user-list" role="listbox" class="absolute z-50 left-0 right-0 mt-1 max-h-56 overflow-y-auto bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded shadow-lg text-xs">
+                            <template x-for="(u, i) in grantPick.items" :key="u.principal">
+                              <button type="button" role="option" data-testid="cat-grant-user-option" @mousedown.prevent="grantPickChoose(u)" @mouseenter="grantPick.idx = i"
+                                      :class="i === grantPick.idx ? 'bg-amber-50 dark:bg-amber-900/30' : ''" class="w-full text-left px-3 py-1.5 flex items-center justify-between gap-3 text-slate-800 dark:text-slate-200">
+                                <span class="font-mono" x-text="u.name"></span><span class="text-slate-500 truncate" x-text="u.display_name && u.display_name !== u.name ? u.display_name : ''"></span>
+                              </button>
+                            </template>
+                            <div x-show="!grantPick.items.length" class="px-3 py-2 text-slate-500" x-text="grantPick.loading ? 'Searching…' : (grantPick.hint || 'No matching account')"></div>
+                          </div>
+                        </div>
                         <select x-show="newGrantKind === 'group'" x-model="newGrantGroup" data-testid="cat-grant-group" class="flex-1 min-w-[180px] bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-3 py-1.5 text-xs text-slate-900 dark:text-white"><option value="">Choose a group…</option><template x-for="g in groupsList" :key="g.id"><option :value="g.id" x-text="g.name + ' (' + g.member_count + ')'"></option></template></select>
                         <select x-model="newGrantPermission" class="bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-3 py-1.5 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-amber-500 cursor-pointer">
                           <option value="READ">READ (Query & Sample Tables)</option>
@@ -16661,7 +16675,21 @@
         <span class="text-[11px] font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider block">Grant Access</span>
         <div class="flex flex-wrap items-center gap-2">
           <select x-model="newGrantKind" data-testid="cat-grant-kind" class="bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-2 py-1.5 text-xs text-slate-900 dark:text-white"><option value="user">User</option><option value="group">Group</option></select>
-                        <input x-show="newGrantKind === 'user'" type="text" x-model="newGrantUser" placeholder="Enter username (e.g. analyst_bob)" class="flex-1 min-w-[180px] bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-3 py-1.5 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-amber-500">
+                        <div x-show="newGrantKind === 'user'" class="relative flex-1 min-w-[180px]" @click.outside="grantPick.open = false">
+                          <input type="text" x-model="newGrantUser" data-testid="cat-grant-user" placeholder="Search a user by name" autocomplete="off" role="combobox" :aria-expanded="grantPick.open"
+                                 @focus="grantPickSearch()" @input="grantPickSearch()" @keydown.arrow-down.prevent="grantPickMove(1)" @keydown.arrow-up.prevent="grantPickMove(-1)"
+                                 @keydown.enter.prevent="grantPickEnter()" @keydown.escape.stop="grantPick.open = false"
+                                 class="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-3 py-1.5 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-amber-500">
+                          <div x-show="grantPick.open" x-cloak data-testid="cat-grant-user-list" role="listbox" class="absolute z-50 left-0 right-0 mt-1 max-h-56 overflow-y-auto bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded shadow-lg text-xs">
+                            <template x-for="(u, i) in grantPick.items" :key="u.principal">
+                              <button type="button" role="option" data-testid="cat-grant-user-option" @mousedown.prevent="grantPickChoose(u)" @mouseenter="grantPick.idx = i"
+                                      :class="i === grantPick.idx ? 'bg-amber-50 dark:bg-amber-900/30' : ''" class="w-full text-left px-3 py-1.5 flex items-center justify-between gap-3 text-slate-800 dark:text-slate-200">
+                                <span class="font-mono" x-text="u.name"></span><span class="text-slate-500 truncate" x-text="u.display_name && u.display_name !== u.name ? u.display_name : ''"></span>
+                              </button>
+                            </template>
+                            <div x-show="!grantPick.items.length" class="px-3 py-2 text-slate-500" x-text="grantPick.loading ? 'Searching…' : (grantPick.hint || 'No matching account')"></div>
+                          </div>
+                        </div>
                         <select x-show="newGrantKind === 'group'" x-model="newGrantGroup" data-testid="cat-grant-group" class="flex-1 min-w-[180px] bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-3 py-1.5 text-xs text-slate-900 dark:text-white"><option value="">Choose a group…</option><template x-for="g in groupsList" :key="g.id"><option :value="g.id" x-text="g.name + ' (' + g.member_count + ')'"></option></template></select>
           <select x-model="newGrantPermission" class="bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-3 py-1.5 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-amber-500 cursor-pointer">
             <option value="READ">READ (Query & Sample Tables)</option>
@@ -19501,6 +19529,7 @@
         catalogPermsList: [],
         isLoadingCatalogPerms: false,
         newGrantUser: '',
+        grantPick: { open: false, items: [], idx: -1, seq: 0, loading: false, hint: '' },   // the user dropdown of the grant forms
         newGrantKind: 'user',
         newGrantGroup: '',
         newGrantPermission: 'READ',
@@ -22740,7 +22769,49 @@
           }
         },
 
+        // The user dropdown of the grant forms (catalog dialog, a table's Access tab): accounts from /api/principals while typing.
+        grantPickSearch() {
+          clearTimeout(this._grantPickTimer);
+          const seq = ++this.grantPick.seq;
+          this.grantPick.open = true;
+          this.grantPick.loading = true;
+          this._grantPickTimer = setTimeout(async () => {
+            const q = (this.newGrantUser || '').trim();
+            try {
+              const res = await fetch('/api/principals?q=' + encodeURIComponent(q));
+              const data = res.ok ? await res.json() : { users: [] };
+              if (seq !== this.grantPick.seq) return;                       // a later keystroke owns the list
+              this.grantPick.items = data.users || [];
+              this.grantPick.idx = this.grantPick.items.length ? 0 : -1;
+              this.grantPick.hint = !this.grantPick.items.length && q.length < 2 ? 'Type at least 2 letters of a name' : '';
+            } catch (e) {
+              if (seq === this.grantPick.seq) this.grantPick.items = [];
+            } finally {
+              if (seq === this.grantPick.seq) this.grantPick.loading = false;
+            }
+          }, 150);
+        },
+
+        grantPickMove(step) {
+          if (!this.grantPick.open) { this.grantPickSearch(); return; }
+          const n = this.grantPick.items.length;
+          if (n) this.grantPick.idx = (this.grantPick.idx + step + n) % n;
+        },
+
+        grantPickEnter() {
+          const u = this.grantPick.open ? this.grantPick.items[this.grantPick.idx] : null;
+          if (u) this.grantPickChoose(u);
+          else this.grantPick.open = false;
+        },
+
+        grantPickChoose(u) {
+          this.newGrantUser = u.name;
+          this.grantPick.open = false;
+          this.grantPick.seq++;                                               // drop an answer still on its way
+        },
+
         openCatalogPermissionsModal(catId) {
+          this.grantPick.open = false; this.newGrantUser = '';
           this.activeCatalogForPerms = catId;
           this.showCatalogPermissionsModal = true;
           this.newGrantUser = '';

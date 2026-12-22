@@ -249,7 +249,11 @@ def grant_catalog_permission(
         effective_user_id = target_clean
     else:
         target_user = get_user_by_username(target_clean) or get_user_by_id(target_clean)
-        effective_user_id = target_user["id"] if target_user else target_clean
+        if not target_user:      # a typed name used to be stored as it was ('handtes1'): it then applied to nobody, or to a later account
+            raise HTTPException(status_code=404, detail=f"No account named '{target_clean}'.")
+        if target_user.get("role") == "external":
+            raise HTTPException(status_code=400, detail="Supplier accounts use the supplier portal; they cannot be given catalog access.")
+        effective_user_id = target_user["id"]
 
     conn = get_db_connection()
     try:
