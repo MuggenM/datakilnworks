@@ -51,6 +51,7 @@ reason it does not need to. `file.py::*` covers every function in a file.
 | kernel_time_travel.py::clause | executor | Runs inside an admin's own notebook kernel (local kernels are admins only), on that kernel's connection with its own file rights; builds the VERSION / TIMESTAMP AS OF text that time_travel_sql.expand then turns into a scan |
 | kernel_time_travel.py::table | executor | Same kernel-side code: spark.read.option('versionAsOf').table(...) reads through the kernel's own connection, never in the studio |
 | kernel_time_travel.py::load | executor | Same kernel-side code: .format('delta').option('versionAsOf').load(folder) as the kernel's own user |
+| kernel_time_travel.py::studio_or_local_sql | executor | Same kernel-side code: reads the local copy of rows the studio already returned (and governed) for this kernel's owner from POST /api/kernel/sql, on the kernel's raw connection so the shim does not record the read a second time |
 | time_travel_sql.py::_changes_for | sqlite | Builds the change feed of `table_changes(...)` with sqlglot as a UNION of `delta_scan(<t's folder>, version => n)` scans; executes nothing (it runs inside `enforce.govern`, before the rewrite, so every scan is governed like any scan of t's files) |
 | permissions.py::* | sqlite | Catalog ACL store (auth.db, SQLite); the SQL fence itself only parses text with sqlglot and executes nothing |
 | app.py::search_principals_endpoint | sqlite | Looks up users in the SQLite account store for the share dialog |

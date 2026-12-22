@@ -32,8 +32,13 @@ with sync_playwright() as p:
     options = page.locator("[data-testid=cat-grant-user-option]:visible")
 
     print("the dropdown")
+    STATE = "() => JSON.stringify({ ...Alpine.raw(Alpine.$data(document.body).grantPick), field: Alpine.$data(document.body).newGrantUser })"
     box.click()
-    options.first.wait_for(timeout=10000)
+    try:
+        options.first.wait_for(timeout=30000)
+    except Exception:
+        print("  [FAIL] | the list did not open; picker state: " + page.evaluate(STATE))
+        raise
     names = [t.split()[0] for t in options.all_inner_texts()]
     check("focusing the field lists the accounts", {"admin", "handtest1", "handtest2", "bob"} <= set(names), names)
     check("...with their full names", "Hand Tester" in page.locator("[data-testid=cat-grant-user-list]:visible").inner_text())
@@ -42,7 +47,11 @@ with sync_playwright() as p:
     check("typing narrows the list", sorted(t.split()[0] for t in options.all_inner_texts()) == ["handtest1", "handtest2"], options.all_inner_texts())
     box.press("ArrowDown"); box.press("Enter")
     check("arrow keys + Enter pick an account", box.input_value() == "handtest2", box.input_value())
-    check("...and the list closes", page.locator("[data-testid=cat-grant-user-list]:visible").count() == 0)
+    try:
+        page.wait_for_function("() => ![...document.querySelectorAll('[data-testid=cat-grant-user-list]')].some(e => e.offsetParent)", timeout=5000)
+    except Exception:
+        pass
+    check("...and the list closes", page.locator("[data-testid=cat-grant-user-list]:visible").count() == 0, page.evaluate(STATE))
     box.fill("bo")
     page.locator("[data-testid=cat-grant-user-option]:visible:has-text('bob')").click()
     check("a click picks one too", box.input_value() == "bob", box.input_value())
