@@ -566,7 +566,7 @@ SELECT * FROM warehouse.dbo.silver_employees;</code></pre>
           <li>Time travel works wherever a table name goes: the SQL editor, dashboards, alerts, jobs, the Postgres gateway, and in <code>CREATE TABLE ... AS SELECT</code> to keep an old version as a table of its own.</li>
           <li>An old version is read with the <strong>same rights as the table</strong>, and <strong>today's masks and row filters apply to it</strong>: a column masked today is masked in every version.</li>
           <li>A time picks the last version committed at or before it. A version that does not exist, a time before the first version, or history that was cleaned up (<code>VACUUM</code>) gives an error that says so.</li>
-          <li>It works for Delta tables of the lakehouse and its catalogs; not yet for tables in an S3 bucket. <em>Query</em> in a table's history writes such a query for you.</li>
+          <li>It works for Delta tables of the lakehouse, its catalogs and S3 buckets mounted as catalogs (for a bucket, the versions its log still has). <em>Query</em> in a table's history writes such a query for you.</li>
         </ul>
 
         <h4 id="delta-change-feed">What changed: the change feed</h4>

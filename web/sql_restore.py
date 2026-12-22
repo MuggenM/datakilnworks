@@ -54,8 +54,10 @@ def parse(sql: str) -> Optional[Dict[str, Any]]:
             "timestamp_sql": m.group("ts").strip().rstrip(";").strip() if m.group("ts") is not None else None}
 
 
-def version_for_time(path: str, timestamp_sql: str, label: str) -> int:
-    """The last version of the table at `path` committed at or before the time `timestamp_sql`. Raises RestoreSqlError."""
+def version_for_time(path: str, timestamp_sql: str, label: str, catalog: str = "warehouse") -> int:
+    """The last version of the table at `path` committed at or before the time `timestamp_sql`. Raises RestoreSqlError. A table in
+    an S3 mount (`s3://...`, `catalog` = its mount's catalog): its commit times come from delta-rs with that mount's credentials, which
+    reads only the log's own commits (nothing the log names is opened)."""
     from web import time_travel_sql
     try:
         expression = sqlglot.parse_one(timestamp_sql, read="duckdb")
@@ -63,7 +65,19 @@ def version_for_time(path: str, timestamp_sql: str, label: str) -> int:
         raise RestoreSqlError(f"{timestamp_sql} is not a time (use e.g. '2026-12-01 10:30:00').") from None
     try:
         ident = tuple(label.split(".", 2)) if label.count(".") == 2 else ("", "", label)
-        history = time_travel_sql._history(path, ident)
+        history = _bucket_history(path, catalog, label) if path.startswith("s3://") else time_travel_sql._history(path, ident)
         return time_travel_sql._version_at(time_travel_sql._time_ms(expression), history, ident)
     except time_travel_sql.TimeTravelError as exc:
         raise RestoreSqlError(str(exc)) from None
+
+
+def _bucket_history(path: str, catalog: str, label: str):
+    """[{latest}] + [{version, timestamp ms}] of a table in an S3 mount, in the form time_travel_sql._version_at takes."""
+    from web.time_travel import get_delta_table
+    try:
+        dt = get_delta_table(path, catalog=catalog)
+        commits = sorted(({"version": int(h["version"]), "timestamp": int(h.get("timestamp") or 0)}
+                          for h in dt.history() if h.get("version") is not None), key=lambda h: h["version"])
+        return [{"latest": dt.version()}] + commits
+    except Exception:
+        raise RestoreSqlError(f"The history of '{label}' cannot be read.") from None

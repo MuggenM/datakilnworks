@@ -832,6 +832,16 @@ def _rewrite_function_ref(tbl: exp.Table, ctx: _Ctx, depth: int, stack) -> Set[T
     else:
         arg = _first_arg(tbl.this)
         paths = _literal_paths(arg) if arg is not None else None
+    if paths and fn_name == "delta_scan" and literal_name is None:
+        # a checked copy of a bucket table's log (web/remote_logs.py; time travel scans it at a version) is that table: map it back to
+        # the table's address, so it is governed as the table and read from a copy brought up to date below (_pin_scan)
+        arg = _first_arg(tbl.this)
+        for lit in (arg.expressions if isinstance(arg, exp.Array) else [arg]):
+            url = remote_logs.url_of(lit.this) if isinstance(lit, exp.Literal) and lit.is_string else None
+            if url:
+                paths = [url if p == lit.this else p for p in paths]
+                lit.set("this", url)
+                ctx.changed = True
     if paths is None:
         if (ctx.sandbox or governed or ctx.fence) and not ctx.trusted:
             raise _Block(f"'{fn_name}' needs a literal file path; computed paths are not allowed for your role."
@@ -1338,7 +1348,7 @@ def rewrite_for_principal(sql: str, principal: Principal, con, *, default_catalo
     if not (sandbox or fence or subject or row_subject or audit_exempt or row_audit_exempt):
         return result
 
-    if (sandbox or fence or subject or row_subject) and ".metadata" in sql.lower() and not trusted:
+    if (sandbox or fence or subject or row_subject) and ".metadata" in remote_logs.without_copies(sql).lower() and not trusted:
         result.blocked = "Access to platform metadata files is not allowed."
         return result
 

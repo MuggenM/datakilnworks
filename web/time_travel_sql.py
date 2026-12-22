@@ -143,15 +143,29 @@ def _table_path(ident: Tuple[str, str, str], con) -> str:
     if len(args) != 1 or not isinstance(args[0], exp.Literal) or not args[0].is_string:
         raise not_delta
     path = args[0].this
+    if "/.metadata/remote_logs/" in path and PIN_HISTORY:
+        # a table in a bucket: its view reads a checked copy of its log (web/remote_logs.py); bring it up to date and scan that copy
+        # at the version (never the bucket's own log). Governance maps the copy back to the table for rights, masks and filters.
+        from web import remote_logs, scan_pins
+        url = remote_logs.url_of(path)
+        if not url:
+            raise not_delta
+        try:
+            return remote_logs.mirror(url, con)
+        except scan_pins.PinError as exc:
+            raise TimeTravelError(remote_logs.public_text(str(exc))) from None
     if not path.startswith("/") or "/.metadata/" in path:
-        raise TimeTravelError(f"Time travel is available for tables stored in the lakehouse; '{_label(ident)}' is in a bucket.")
+        raise TimeTravelError(f"Time travel is available here for tables stored in the lakehouse; '{_label(ident)}' is in a bucket "
+                              "(in the SQL editor it works).")
     return path
 
 
 def _history(path: str, ident: Tuple[str, str, str]) -> List[Dict]:
     """[{version, timestamp ms}] from a checked, pinned copy of the table's log (oldest first)."""
     from deltalake import DeltaTable
-    if PIN_HISTORY:
+    if "/.metadata/remote_logs/" in path:
+        pinned = path                         # a bucket table's log: already a checked copy (_table_path), its paths full addresses
+    elif PIN_HISTORY:
         from web import scan_pins
         try:
             pinned = scan_pins.pin(path, delta=True)
