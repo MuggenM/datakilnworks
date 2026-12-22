@@ -637,6 +637,9 @@
    "name": "grant_user_picker_ui"
   },
   {
+   "name": "notebook_output_history_ui"
+  },
+  {
    "name": "groups_ui"
   },
   {

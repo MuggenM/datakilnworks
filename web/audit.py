@@ -136,6 +136,9 @@ def save_query_profile(query_id: str, profile_json: str) -> bool:
         logger.warning(f"Error saving query profile for {query_id}: {e}")
         return False
 
+CLIENT_GROUPS = {"NOTEBOOK": ("NOTEBOOK", "NOTEBOOK_KERNEL", "NOTEBOOK_SANDBOX")}
+
+
 def get_query_history(
     limit: int = 50,
     offset: int = 0,
@@ -164,8 +167,10 @@ def get_query_history(
         params.append(status.upper())
 
     if client and client.upper() != "ALL":
-        where_clauses.append("client = ?")
-        params.append(client.upper())
+        # "NOTEBOOK" = every notebook: a kernel's own queries, its reads through the studio and the sandbox's
+        group = CLIENT_GROUPS.get(client.upper(), (client.upper(),))
+        where_clauses.append("client IN (" + ",".join("?" * len(group)) + ")")
+        params.extend(group)
 
     if search and search.strip():
         where_clauses.append("(query_text LIKE ? OR error_message LIKE ?)")

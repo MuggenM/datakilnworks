@@ -127,6 +127,11 @@ else:
         check("table_changes of a bucket table in spark.sql", r == "2" and "table_changes" in seen[-1][2], (r, seen[-1:]))
         r = run("get_ipython().run_line_magic('sql', 'SELECT * FROM lake.dbo.t'); print('ok')")
         check("%sql on a bucket table", r.endswith("ok") and "ERROR" not in r, r)
+        r = run("_dkw_logged = []; _log_notebook_query = lambda q, *a, **k: _dkw_logged.append(q); "
+                "conn.sql('SELECT v FROM lake.dbo.t'); get_ipython().run_line_magic('sql', 'SELECT * FROM lake.dbo.t'); "
+                "conn.sql('SELECT count(*) FROM warehouse.dbo.orders'); print(_dkw_logged)")
+        check("a read through the studio leaves no second history row (the studio records it)",
+              "__dkw_studio" not in r and "lake.dbo.t" not in r and "warehouse.dbo.orders" in r, r)
         n = len(seen)
         r = run("conn.sql('SELECT * FROM lake.dbo.t JOIN warehouse.dbo.orders USING (id)')")
         check("a bucket table next to a local one says how to do it", "cannot be combined" in r and len(seen) == n, (r, seen[n:]))

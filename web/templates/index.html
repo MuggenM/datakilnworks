@@ -756,6 +756,13 @@
     html.light .bg-amber-950\/80 { background-color: #fef3c7 !important; color: #92400e !important; border-color: #fde68a !important; }
     html.light .bg-amber-950\/20,
     html.light .bg-amber-950\/30 { background-color: #fffbeb !important; }
+    /* a notebook cell's error output: its own colours, readable in both modes (contrast >= 4.5) */
+    .nb-error-output { background-color: rgba(69, 10, 10, 0.4); border-color: rgba(153, 27, 27, 0.6); color: #fca5a5; }
+    .nb-error-output .nb-error-title { color: #fecaca; }
+    .nb-error-output .nb-error-line { color: #fca5a5; }
+    html.light .nb-error-output { background-color: #fef2f2 !important; border-color: #fca5a5 !important; color: #7f1d1d !important; }
+    html.light .nb-error-output .nb-error-title { color: #7f1d1d !important; }
+    html.light .nb-error-output .nb-error-line { color: #991b1b !important; }
     html.light .bg-red-950, html.light .bg-red-950\/40 { background-color: #fee2e2 !important; color: #b91c1c !important; }
     /* Amber & Warm Text in Light Mode (High Contrast WCAG AAA) */
     html.light .text-amber-400,
@@ -4726,11 +4733,11 @@
 
                                   <!-- 5. Error Traceback -->
                                   <template x-if="out.type === 'error'">
-                                    <div class="p-3 bg-red-950/40 border border-red-800/60 rounded text-red-300 text-xs font-mono space-y-1">
-                                      <div class="font-bold text-red-200" x-text="out.ename + ': ' + out.evalue"></div>
-                                      <div class="max-h-48 overflow-y-auto whitespace-pre-wrap text-[11px] text-red-400/90 leading-relaxed font-mono">
+                                    <div data-testid="nb-error-output" class="nb-error-output p-3 border rounded text-xs font-mono space-y-1">
+                                      <div data-testid="nb-error-title" class="nb-error-title font-bold" x-text="out.ename + ': ' + out.evalue"></div>
+                                      <div class="max-h-48 overflow-y-auto whitespace-pre-wrap text-[11px] leading-relaxed font-mono">
                                         <template x-for="(line, lidx) in (out.traceback || [])" :key="lidx">
-                                          <div x-text="line"></div>
+                                          <div data-testid="nb-error-line" class="nb-error-line" x-text="line"></div>
                                         </template>
                                       </div>
                                     </div>
@@ -7025,6 +7032,8 @@
                 <option value="NOTEBOOK">Notebook</option>
                 <option value="DASHBOARD">Dashboard</option>
                 <option value="INGESTION">Data Ingestion</option>
+                <option value="GENIE">Ask Data</option>
+                <option value="POSTGRES_WIRE">Postgres clients</option>
               </select>
             </div>
 
@@ -7105,21 +7114,9 @@
 
                       <!-- Source / Client -->
                       <td class="px-4 py-2 whitespace-nowrap">
-                        <span x-show="item.client === 'SQL_EDITOR'" class="px-1.5 py-0.5 rounded text-[10px] bg-dbx-orange/10 text-dbx-orange border border-dbx-orange/30 inline-flex items-center space-x-1">
-                          <i class="ph ph-terminal-window"></i>
-                          <span>SQL Editor</span>
-                        </span>
-                        <span x-show="item.client === 'NOTEBOOK'" class="px-1.5 py-0.5 rounded text-[10px] bg-purple-950 text-purple-300 border border-purple-800 inline-flex items-center space-x-1">
-                          <i class="ph ph-notebook"></i>
-                          <span>Notebook</span>
-                        </span>
-                        <span x-show="item.client === 'DASHBOARD'" class="px-1.5 py-0.5 rounded text-[10px] bg-indigo-950 text-indigo-300 border border-indigo-800 inline-flex items-center space-x-1">
-                          <i class="ph ph-chart-line-up"></i>
-                          <span>Dashboard</span>
-                        </span>
-                        <span x-show="item.client === 'INGESTION'" class="px-1.5 py-0.5 rounded text-[10px] bg-emerald-950 text-emerald-300 border border-emerald-800 inline-flex items-center space-x-1">
-                          <i class="ph ph-tray-arrow-down"></i>
-                          <span>Ingestion</span>
+                        <span data-testid="hist-source" class="px-1.5 py-0.5 rounded text-[10px] border inline-flex items-center space-x-1" :class="histSource(item.client).cls">
+                          <i class="ph" :class="histSource(item.client).icon"></i>
+                          <span x-text="histSource(item.client).label"></span>
                         </span>
                       </td>
 
@@ -28964,6 +28961,22 @@
           } finally {
             this.historyLoading = false;
           }
+        },
+
+        histSource(client) {
+          // one label per history client; anything unknown keeps its own name, so no row is ever without one
+          const nb = { label: 'Notebook', icon: 'ph-notebook', cls: 'bg-purple-50 text-purple-800 border-purple-300 dark:bg-purple-950 dark:text-purple-300 dark:border-purple-800' };
+          const known = {
+            SQL_EDITOR: { label: 'SQL Editor', icon: 'ph-terminal-window', cls: 'bg-orange-50 text-orange-800 border-orange-300 dark:bg-orange-950/40 dark:text-orange-300 dark:border-orange-800' },
+            NOTEBOOK: nb, NOTEBOOK_KERNEL: nb,
+            NOTEBOOK_SANDBOX: { ...nb, label: 'Notebook (sandbox)' },
+            DASHBOARD: { label: 'Dashboard', icon: 'ph-chart-line-up', cls: 'bg-indigo-50 text-indigo-800 border-indigo-300 dark:bg-indigo-950 dark:text-indigo-300 dark:border-indigo-800' },
+            INGESTION: { label: 'Ingestion', icon: 'ph-tray-arrow-down', cls: 'bg-emerald-50 text-emerald-800 border-emerald-300 dark:bg-emerald-950 dark:text-emerald-300 dark:border-emerald-800' },
+            GENIE: { label: 'Ask Data', icon: 'ph-chat-circle-text', cls: 'bg-sky-50 text-sky-800 border-sky-300 dark:bg-sky-950 dark:text-sky-300 dark:border-sky-800' },
+            POSTGRES_WIRE: { label: 'Postgres client', icon: 'ph-plugs-connected', cls: 'bg-teal-50 text-teal-800 border-teal-300 dark:bg-teal-950 dark:text-teal-300 dark:border-teal-800' },
+          };
+          return known[client] || { label: String(client || 'Other').replace(/_/g, ' ').toLowerCase().replace(/^./, c => c.toUpperCase()), icon: 'ph-database',
+                                    cls: 'bg-slate-50 text-slate-700 border-slate-300 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-600' };
         },
 
         openQueryDetails(item, initialTab = 'overview') {
