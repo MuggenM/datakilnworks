@@ -8,6 +8,7 @@ A REAL IPython kernel with the image's installed shim (skipped where there is no
 import datetime, os, shutil, sys, tempfile, time
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+STARTUP = os.environ.get("TT_STARTUP") or os.path.join(ROOT, "web", "kernel_time_travel.py")   # (another copy: to see a check fail)
 INSTALLED_SHIM = "/root/.ipython/profile_default/startup/00_dkw_shim.py"
 FAIL = []
 def check(n, c, d=""):
@@ -44,7 +45,31 @@ else:
     time.sleep(1.2)
     write_deltalake(table, pa.table({"id": [3]}), mode="append")                  # v1: 3 rows
     DeltaTable(table).delete("id = 1")                                            # v2: 2 rows
-    env = {**os.environ, "WAREHOUSE_DIR": wh, "DKW_TIME_TRAVEL_SQL": os.path.join(ROOT, "web", "time_travel_sql.py")}
+    # a fake studio for the tables this kernel cannot reach (a bucket catalog): records each query, answers Arrow
+    import http.server, json as _json, threading
+    seen = []
+    class Studio(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def do_POST(self):
+            body = _json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            seen.append((self.path, self.headers.get("Authorization"), body.get("sql")))
+            if "refuse_me" in body.get("sql", ""):
+                out = _json.dumps({"detail": "Access denied: the studio says no"}).encode()
+                self.send_response(403); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out); return
+            import io
+            sink = io.BytesIO()
+            t = pa.table({"v": [10, 20]})
+            with pa.ipc.new_stream(sink, t.schema) as w: w.write_table(t)
+            self.send_response(200); self.send_header("Content-Type", "application/vnd.apache.arrow.stream"); self.end_headers()
+            self.wfile.write(sink.getvalue())
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Studio)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    token_file = os.path.join(os.path.expanduser("~"), ".dkw_api_token")
+    had_token = os.path.exists(token_file)
+    if not had_token:
+        open(token_file, "w").write("tok-123")
+    env = {**os.environ, "WAREHOUSE_DIR": wh, "DKW_TIME_TRAVEL_SQL": os.path.join(ROOT, "web", "time_travel_sql.py"),
+           "DKW_KERNEL_API_URL": f"http://127.0.0.1:{srv.server_address[1]}"}
     km, kc = jupyter_client.manager.start_new_kernel(kernel_name="python3", env=env)
 
     def run(code):
@@ -64,7 +89,7 @@ else:
     try:
         before = run("print(spark.read.table('warehouse.dbo.orders').count())")
         print(f"  (before the startup file: spark.read.table('warehouse.dbo.orders') -> {before[:120]})")
-        r = run(f"exec(open({os.path.join(ROOT, 'web', 'kernel_time_travel.py')!r}).read()); print('loaded')")
+        r = run(f"exec(open({STARTUP!r}).read()); print('loaded')")
         check("the startup file loads", r == "loaded", r)
         r = run("print(conn.sql('SELECT count(*) FROM warehouse.dbo.orders').fetchall()[0][0])")
         check("the latest version (sanity)", r == "2", r)
@@ -88,11 +113,35 @@ else:
         check("a read without options behaves as before the startup file", r == before, (r, before))
         r = run("conn.sql('SELECT * FROM warehouse.dbo.orders VERSION AS OF 9')")
         check("a missing version says which exist", "ERROR" in r and "0 to 2" in r, r)
+        print("   tables of a catalog the kernel does not have (a bucket) are read through the studio")
+        seen.clear()
+        r = run("print(conn.sql('SELECT v FROM lake.dbo.t VERSION AS OF 0').fetchall())")
+        check("conn.sql on a bucket table goes to the studio", r == "[(10,), (20,)]", r)
+        check("...as one request with the kernel's token and the query as written",
+              seen[-1:] == [("/api/kernel/sql", "Bearer " + open(token_file).read().strip(), "SELECT v FROM lake.dbo.t VERSION AS OF 0")], seen)
+        r = run("print(spark.read.option('versionAsOf', 3).table('lake.dbo.t').count())")
+        check("spark.read.option('versionAsOf').table on a bucket table", r == "2" and "VERSION AS OF 3" in (seen[-1][2] or ""), (r, seen[-1:]))
+        r = run("print(spark.read.table('lake.dbo.t').count())")
+        check("...and without options (the latest)", r == "2" and seen[-1][2] == "SELECT * FROM lake.dbo.t", (r, seen[-1:]))
+        r = run("print(spark.sql(\"SELECT * FROM table_changes('lake.dbo.t', 1)\").count())")
+        check("table_changes of a bucket table in spark.sql", r == "2" and "table_changes" in seen[-1][2], (r, seen[-1:]))
+        r = run("get_ipython().run_line_magic('sql', 'SELECT * FROM lake.dbo.t'); print('ok')")
+        check("%sql on a bucket table", r.endswith("ok") and "ERROR" not in r, r)
+        n = len(seen)
+        r = run("conn.sql('SELECT * FROM lake.dbo.t JOIN warehouse.dbo.orders USING (id)')")
+        check("a bucket table next to a local one says how to do it", "cannot be combined" in r and len(seen) == n, (r, seen[n:]))
+        r = run("print(conn.sql('SELECT count(*) FROM warehouse.dbo.orders').fetchall()[0][0])")
+        check("a local table never goes to the studio", r == "2" and len(seen) == n, (r, seen[n:]))
+        r = run("conn.sql('SELECT refuse_me FROM lake.dbo.t')")
+        check("the studio's refusal is shown", "Access denied: the studio says no" in r, r)
         r = run("print(list(k for k in globals() if 'time_travel' in k or k == 'tt'))")
         check("nothing new in the notebook's namespace", r == "[]", r)
     finally:
         km.shutdown_kernel(now=True)
         shutil.rmtree(top, ignore_errors=True)
+        srv.shutdown()
+        if not had_token:
+            os.unlink(token_file)
 
 print(f"\n{'ALL PASSED' if not FAIL else f'{len(FAIL)} FAILED: ' + ', '.join(FAIL)}")
 sys.exit(1 if FAIL else 0)

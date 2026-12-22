@@ -208,6 +208,34 @@ check("...a time before the first version is a plain error without an internal p
       not r.get("success") and "before the first version" in str(r.get("error")) and "/workspace" not in str(r), r)
 r = sql(ALICE, "RESTORE TABLE lake.dbo.good TO VERSION AS OF 1"); check("...refused without write access", not r.get("success"), r)
 
+print("the notebook door: read-only SQL with a notebook's token (POST /api/kernel/sql)")
+import pyarrow as pa_ipc
+from web import kernel_api_token
+def ksql(name, q, token=None):
+    tok = token if token is not None else kernel_api_token.mint(name)
+    c = TestClient(app_module.app, client=("203.0.113.7", 50000))
+    return c.post("/api/kernel/sql", json={"sql": q}, headers={"Authorization": f"Bearer {tok}"})
+def krows(r):
+    return pa_ipc.ipc.open_stream(r.content).read_all().to_pylist() if r.status_code == 200 else []
+r = ksql("admin", "SELECT v FROM lake.dbo.good VERSION AS OF 0")
+check("an old version of a bucket table, with a notebook's token", sorted(str(x["v"]) for x in krows(r)) == ["0", "10"], (r.status_code, r.text[:200]))
+r = ksql("admin", "SELECT v FROM lake.dbo.good")
+check("the latest version too", r.status_code == 200 and len(krows(r)) >= 2, (r.status_code, r.text[:200]))
+r = ksql("alice", "SELECT p, v FROM lake.dbo.good VERSION AS OF 0")
+check("masked as for that user", r.status_code == 200 and krows(r) and not any(x["p"] for x in krows(r)), (r.status_code, r.text[:200]))
+r = ksql("bob", "SELECT v FROM lake.dbo.good")
+check("no right on the catalog: refused", r.status_code in (403, 400) and not krows(r), (r.status_code, r.text[:200]))
+for q in ("INSERT INTO lake.dbo.good SELECT 'a b', 5", "DROP TABLE lake.dbo.good", "CREATE TABLE lake.dbo.x AS SELECT 1 AS a",
+          "SELECT 1; DROP TABLE lake.dbo.good", "SET threads = 1"):
+    r = ksql("admin", q)
+    check(f"read only: {q[:40]} is refused", r.status_code == 400 and "read" in r.text.lower(), (r.status_code, r.text[:200]))
+check("...and the table is still there", vals(sql(ADMIN, "SELECT v FROM lake.dbo.good")) != [])
+r = ksql("admin", "SELECT v FROM lake.dbo.good", token="not-a-token")
+check("a bad token is refused", r.status_code == 401, (r.status_code, r.text[:200]))
+c = TestClient(app_module.app, client=("203.0.113.7", 50000))
+r = c.post("/api/sql/execute", json={"query": "SELECT 1"}, headers={"Authorization": "Bearer " + kernel_api_token.mint("admin")})
+check("the token still reaches no other SQL route", r.status_code == 401, (r.status_code, r.text[:200]))
+
 print("a view over a local table")
 from web.governance import enforce
 shutil.copytree(f"{WH}/catalogs/private/dbo/t", f"{WH}/dbo/later")
