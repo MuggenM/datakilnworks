@@ -603,6 +603,7 @@ changes = spark.sql("SELECT * FROM table_changes('warehouse.dbo.silver_employees
         <ul>
           <li>In the notebook sandbox (everyone but admins) the studio reads the old version, with the same rights, masks and row filters as in the SQL editor. Read it into a DataFrame first when you want to join it with your own DataFrames: one query cannot mix an old version with local data.</li>
           <li>In an admin's own kernel, <code>spark.read.format("delta").option("versionAsOf", 2).load("&lt;table folder&gt;")</code> works too.</li>
+          <li>Tables in an S3 bucket mounted as a catalog (current and old versions) are read through the studio in every notebook, so the bucket's credentials never reach the notebook. One query cannot mix them with the notebook's own tables or DataFrames: read them into a DataFrame first.</li>
         </ul>
 
         <p>

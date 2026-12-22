@@ -53,8 +53,9 @@ def _user_from_request(request: Request) -> dict:
     return dict(user)
 
 
-def _run(sql: str, user: dict, max_rows: int):
-    """Governed execution on a private cursor; returns (arrow table, masked-column payload)."""
+def _run(sql: str, user: dict, max_rows: int, client: str = "NOTEBOOK_SANDBOX", record_reads: bool = True):
+    """Governed execution on a private cursor; returns (arrow table, masked-column payload). `client` labels the history rows;
+    `record_reads` notes the tables for the sandbox's tag carry-over (sandbox_reads: sandboxed kernels only)."""
     from web import app as app_module
     from web.audit import log_query
     from web.app import enforce_sql_permissions
@@ -66,7 +67,7 @@ def _run(sql: str, user: dict, max_rows: int):
     username = user.get("username", "anonymous")
     if gov.blocked:
         log_query(query_text=sql, duration_ms=0, rows_produced=0, status="FAILED", error_message=gov.blocked,
-                  client="NOTEBOOK_SANDBOX", user=username)
+                  client=client, user=username)
         raise HTTPException(status_code=403 if gov.blocked_by_policy else 400, detail=gov.blocked)
     masked = gateway.masked_columns_payload(gov)
     started = time.perf_counter()
@@ -95,12 +96,14 @@ def _run(sql: str, user: dict, max_rows: int):
             from web import scan_pins
             reason = scan_pins.public_text(str(exc))
             log_query(query_text=sql, duration_ms=(time.perf_counter() - started) * 1000, rows_produced=0, status="FAILED",
-                      error_message=reason, client="NOTEBOOK_SANDBOX", user=username)
+                      error_message=reason, client=client, user=username)
             raise HTTPException(status_code=400, detail=reason)
     finally:
         cur.close()
     log_query(query_text=sql, duration_ms=(time.perf_counter() - started) * 1000, rows_produced=table.num_rows,
-              status="SUCCESS", client="NOTEBOOK_SANDBOX", user=username, masked_columns=len(masked))
+              status="SUCCESS", client=client, user=username, masked_columns=len(masked))
+    if not record_reads:
+        return table, masked
     try:
         from web import sandbox_reads
         sandbox_reads.record(username, set(gov.tables or []) | set(sandbox_reads.tables_in(sql)))
@@ -137,6 +140,10 @@ async def sandbox_sql(payload: SandboxSql, request: Request):
         table, masked = await _write(payload.sql, user), []
     else:
         table, masked = await asyncio.to_thread(_run, payload.sql, user, max_rows)
+    return arrow_response(table, masked)
+
+
+def arrow_response(table: pa.Table, masked) -> Response:
     sink = io.BytesIO()
     with pa.ipc.new_stream(sink, table.schema) as writer:
         writer.write_table(table)
@@ -144,6 +151,24 @@ async def sandbox_sql(payload: SandboxSql, request: Request):
     header = json.dumps([f"{m['table']}.{m['column']}:{m['mask']}" for m in masked], ensure_ascii=True)[:4000]
     return Response(content=sink.getvalue(), media_type="application/vnd.apache.arrow.stream",
                     headers={"X-Masked-Columns": header})
+
+
+def kernel_read(sql: str, user: dict, max_rows: Optional[int]) -> Response:
+    """POST /api/kernel/sql (app.py): one READING statement for a local notebook kernel, as the kernel's owner, governed like the SQL
+    editor. Local kernels have no bucket credentials (they never get the studio's keys), so their reads of bucket tables come here
+    (web/kernel_time_travel.py). Never a write: those stay with the kernel's own connection, or the SQL editor."""
+    from web import pg_readonly
+    from web.permissions import _plain_query
+    try:
+        kind = pg_readonly.classify(sql)
+    except pg_readonly.ReadOnlyError as exc:
+        raise HTTPException(status_code=400, detail=f"Only one reading query can go to the studio from a notebook: {exc}")
+    if getattr(kind, "kind", None) not in (None, "query") or not _plain_query(sql):
+        raise HTTPException(status_code=400, detail="Only one reading query (SELECT) can go to the studio from a notebook.")
+    table, masked = _run(sql, user, min(max_rows or MAX_ROWS_CEILING, MAX_ROWS_CEILING), client="NOTEBOOK_KERNEL")
+    # (reads are recorded as on the sandbox door: a sandboxed kernel can reach /api/kernel/ too, and its later
+    # saveAsTable copies the tags of what it read)
+    return arrow_response(table, masked)
 
 
 @router.post("/tables/write")

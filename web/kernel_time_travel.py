@@ -10,6 +10,11 @@ IPython startup file of local notebook kernels (installed as `03_dkw_time_travel
 A local kernel runs as its own user (admins only; everyone else is sandboxed, sandbox/shim.py sends such queries to the studio),
 so the log is read in place, with that user's file rights. Everything lives inside one function: nothing but the patched objects
 reaches the notebook's namespace.
+
+Tables of a catalog this kernel does not have (a bucket mounted as a catalog: the kernel never gets the bucket's credentials) are
+read through the studio: a query that names only such tables goes whole to POST /api/kernel/sql with the kernel's API token
+(~/.dkw_api_token), which runs it read-only as the kernel's owner, governed like the SQL editor; the rows come back as a local
+table. A query that mixes them with this kernel's own tables or DataFrames is refused with a hint.
 """
 
 
@@ -53,20 +58,120 @@ def _dkw_time_travel():
 
     names = itertools.count(1)
 
+    def local_catalogs():
+        return {str(r[0]).lower() for r in raw.execute("SELECT database_name FROM duckdb_databases()").fetchall()}
+
+    def catalogs_named(query):
+        """(catalogs of the tables `query` names with a catalog, count of tables named without one) or None (not parsable)."""
+        try:
+            trees = [t for t in sqlglot.parse(query, read="duckdb") if t is not None]
+        except Exception:
+            return None
+        named, bare = set(), 0
+        for tree in trees:
+            ctes = {c.alias_or_name.lower() for c in tree.find_all(exp.CTE)}
+            for t in tree.find_all(exp.Table):
+                fn = t.this
+                if isinstance(fn, exp.Anonymous) and fn.name.lower() == "table_changes":
+                    arg = fn.expressions[0] if fn.expressions else None
+                    if isinstance(arg, exp.Literal) and arg.is_string:
+                        try:
+                            ref = exp.to_table(arg.this, dialect="duckdb")
+                        except Exception:
+                            continue
+                        if ref.catalog:
+                            named.add(ref.catalog.lower())
+                        else:
+                            bare += 1
+                    continue
+                if not isinstance(fn, exp.Identifier):
+                    continue
+                if t.catalog:
+                    named.add(t.catalog.lower())
+                elif not (not t.db and t.name.lower() in ctes):
+                    bare += 1
+        return named, bare
+
+    def needs_studio(query):
+        """True when `query` names tables of a catalog this kernel does not have, and only those."""
+        if not isinstance(query, str):
+            return False
+        found = catalogs_named(query)
+        if not found:
+            return False
+        named, bare = found
+        missing = named - local_catalogs() - {"temp", "system", "memory"}
+        if not missing:
+            return False
+        if bare or named - missing:
+            raise RuntimeError("Tables of " + ", ".join(sorted(missing)) + " are read through the studio and cannot be combined with "
+                               "this notebook's own tables or DataFrames in one query: read them into a DataFrame first, e.g. "
+                               "df = spark.sql(\"SELECT ... FROM " + sorted(missing)[0] + ".dbo.<table>\"), then join the DataFrames.")
+        return True
+
+    def from_studio(query):
+        """Runs `query` in the studio (POST /api/kernel/sql) as this kernel's owner; returns the name of a local table with the rows."""
+        import json
+        import urllib.error
+        import urllib.request
+        import pyarrow as pa
+        base = (os.environ.get("DKW_KERNEL_API_URL") or "").rstrip("/")
+        if not base:
+            raise RuntimeError("Tables in a bucket are read through the studio, and this notebook has no studio address.")
+        try:
+            with open(os.path.join(os.path.expanduser("~"), ".dkw_api_token")) as f:
+                token = f.read().strip()
+        except OSError:
+            raise RuntimeError("This notebook's API token (~/.dkw_api_token) is missing: run the cell again.") from None
+        req = urllib.request.Request(f"{base}/api/kernel/sql", data=json.dumps({"sql": query}).encode(), method="POST",
+                                     headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"})
+        try:
+            with urllib.request.urlopen(req, timeout=600) as r:
+                table = pa.ipc.open_stream(r.read()).read_all()
+        except urllib.error.HTTPError as e:
+            try:
+                detail = json.loads(e.read()).get("detail")
+            except Exception:
+                detail = None
+            raise RuntimeError(str(detail) if detail else f"the studio answered {e.code}") from None
+        except urllib.error.URLError as e:
+            raise RuntimeError(f"Cannot reach the studio: {e.reason}") from None
+        name = f"__dkw_studio_{next(names)}"
+        raw.register("__dkw_studio_in", table)
+        try:
+            raw.execute(f'CREATE OR REPLACE TEMP TABLE "{name}" AS SELECT * FROM __dkw_studio_in').fetchall()
+        finally:
+            raw.unregister("__dkw_studio_in")
+        return name
+
     def view_of(sql):
         name = f"__dkw_time_travel_{next(names)}"
         raw.execute(f'CREATE OR REPLACE TEMP VIEW "{name}" AS {sql}').fetchall()
         return name
 
     conn_sql = conn.sql
-    conn.sql = lambda query, *a, **k: conn_sql(expand(query), *a, **k)
+
+    def studio_or_local_sql(query, *a, **k):
+        if not a and not k and needs_studio(query):
+            return conn_sql(f'SELECT * FROM "{from_studio(query)}"')
+        return conn_sql(expand(query), *a, **k)
+
+    conn.sql = studio_or_local_sql
     if hasattr(conn, "execute"):
         conn_execute = conn.execute
-        conn.execute = lambda query, *a, **k: conn_execute(expand(query), *a, **k)
+
+        def studio_or_local_execute(query, *a, **k):
+            if not a and not k and needs_studio(query):
+                return conn_execute(f'SELECT * FROM "{from_studio(query)}"')
+            return conn_execute(expand(query), *a, **k)
+
+        conn.execute = studio_or_local_execute
 
     spark_sql = spark.sql
 
     def time_travel_spark_sql(query, *a, **k):
+        if not a and not k and needs_studio(query):
+            return spark_sql(f'SELECT * FROM "{from_studio(query)}"')
         expanded = expand(query)
         if expanded == query:
             return spark_sql(query, *a, **k)
@@ -90,9 +195,12 @@ def _dkw_time_travel():
 
         def table(self, tableName):
             version, timestamp = self._as_of()
-            if version is None and timestamp is None:
-                return super().table(tableName)
             name = exp.to_table(tableName, dialect="duckdb").sql(dialect="duckdb")
+            as_of = f" {clause(version, timestamp)}" if version is not None or timestamp is not None else ""
+            if needs_studio(f"SELECT * FROM {name}"):
+                return spark_sql(f'SELECT * FROM "{from_studio(f"SELECT * FROM {name}{as_of}")}"')
+            if not as_of:
+                return super().table(tableName)
             return spark_sql(f'SELECT * FROM "{view_of(expand(f"SELECT * FROM {name} {clause(version, timestamp)}"))}"')
 
         def load(self, path=None, format=None, schema=None, **options):

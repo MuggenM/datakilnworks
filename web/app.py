@@ -9832,6 +9832,23 @@ async def kernel_model_functions_endpoint(request: Request, payload: Dict[str, A
         raise HTTPException(status_code=422, detail=str(e))
 
 
+@app.post("/api/kernel/sql")
+async def kernel_sql_endpoint(request: Request, payload: Dict[str, Any]):
+    """One reading query for a notebook, answered as an Arrow stream: local kernels send their reads of tables they cannot reach
+    themselves (tables in a bucket) here with their API token (web/kernel_api_token.PATH_PREFIXES; web/kernel_time_travel.py).
+    Governed for the token's owner like the SQL editor; anything but one SELECT is refused (sandbox_gateway.kernel_read)."""
+    user = await get_current_user(request)
+    if not user:
+        raise HTTPException(status_code=401, detail="Not signed in.")
+    sql_text, max_rows = payload.get("sql"), payload.get("max_rows")
+    if not isinstance(sql_text, str) or not sql_text.strip():
+        raise HTTPException(status_code=400, detail="sql must be the text of one query")
+    if max_rows is not None and (not isinstance(max_rows, int) or max_rows < 1):
+        raise HTTPException(status_code=400, detail="max_rows must be a positive number")
+    from web import sandbox_gateway
+    return await asyncio.to_thread(sandbox_gateway.kernel_read, sql_text, dict(user), max_rows)
+
+
 @app.post("/api/models/{name}/score")
 async def score_model_endpoint(name: str, payload: Dict[str, Any], version: Optional[int] = None):
     from web.serving import PredictionError, score_model
