@@ -153,7 +153,8 @@ def _dkw_time_travel():
 
     def studio_or_local_sql(query, *a, **k):
         if not a and not k and needs_studio(query):
-            return conn_sql(f'SELECT * FROM "{from_studio(query)}"')
+            # the raw connection, past the shim's history wrapper: the studio already recorded this read as the owner's
+            return raw.sql(f'SELECT * FROM "{from_studio(query)}"')
         return conn_sql(expand(query), *a, **k)
 
     conn.sql = studio_or_local_sql
@@ -162,7 +163,7 @@ def _dkw_time_travel():
 
         def studio_or_local_execute(query, *a, **k):
             if not a and not k and needs_studio(query):
-                return conn_execute(f'SELECT * FROM "{from_studio(query)}"')
+                return raw.execute(f'SELECT * FROM "{from_studio(query)}"')
             return conn_execute(expand(query), *a, **k)
 
         conn.execute = studio_or_local_execute
