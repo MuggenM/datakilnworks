@@ -3119,7 +3119,7 @@ async def _execute_restore_statement(payload, query: str, stmt: Dict[str, Any], 
         path, cat_id = _versioned_table(user, schema_name, table_name, cat, "WRITE")
         version = stmt["version"]
         if version is None:
-            version = sql_restore.version_for_time(path, stmt["timestamp_sql"], f"{cat_id}.{schema_name}.{table_name}")
+            version = sql_restore.version_for_time(path, stmt["timestamp_sql"], f"{cat_id}.{schema_name}.{table_name}", catalog=cat_id)
         res = restore_table_to_version(path, version, user=user["username"], catalog=cat_id, log=False)
         try:
             from web.lineage import record_query_lineage

@@ -324,6 +324,26 @@ def public_text(text: str) -> str:
     return _MIRROR.sub(lambda m: _load(os.path.join(logs_dir(), m.group(1))).get("url") or "the table", text)
 
 
+def url_of(path: str) -> Optional[str]:
+    """The address of the bucket table whose checked log `path` is (exactly `<logs_dir>/<table key>/<generation>`), else None. Any
+    generation counts: the caller reads `mirror(url, con)` again, never the folder it was given."""
+    p = (path or "").rstrip("/")
+    head = logs_dir().rstrip("/") + "/"
+    m = re.fullmatch(r"([0-9a-f]{32})/[0-9a-f]{32}", p[len(head):]) if p.startswith(head) else None
+    if not m:
+        return None
+    url = _load(os.path.join(logs_dir(), m.group(1))).get("url")
+    return url if url and _key(url) == m.group(1) else None
+
+
+def without_copies(text: str) -> str:
+    """`text` without the checked log copies url_of() recognises (time travel writes them into the SQL it governs): what is left
+    is checked for any other mention of the metadata folder."""
+    if "remote_logs" not in text:
+        return text
+    return _MIRROR.sub(lambda m: "" if url_of(m.group(0)) else m.group(0), text)
+
+
 def literal(text: str) -> str:
     return "'" + text.replace("'", "''") + "'"
 

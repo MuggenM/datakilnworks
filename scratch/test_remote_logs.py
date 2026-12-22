@@ -162,6 +162,52 @@ for label, q in {"by name": "SELECT p, v FROM lake.dbo.good", "by path": f"SELEC
     r = sql(ADMIN, q); check(f"{label}: not for the admin", vals(r) == want and all(x["p"] for x in r["rows"]), r)
 r = sql(ALICE, "SELECT v FROM lake.dbo.bad_file"); check("a bad log is refused here too", not leaks(r) and not r.get("success"), r)
 
+print("time travel on a table in a bucket")
+auth.create_user("bob", "userpass1234", "Bob", role="user")
+with auth.get_db_connection() as c: c.execute("UPDATE users SET must_change_password = 0")
+BOB = client("bob")
+r = sql(ADMIN, "SELECT v FROM lake.dbo.good VERSION AS OF 0"); check("VERSION AS OF on a bucket table", vals(r) == ["0", "10"], r)
+r = sql(ADMIN, "SELECT v FROM lake.dbo.good AT (VERSION => 1)"); check("AT (VERSION => 1), after the checkpoint", vals(r) == sorted(["0", "10", "1", "11"]), r)
+r = sql(ADMIN, "SELECT v FROM lake.dbo.good TIMESTAMP AS OF now()"); check("TIMESTAMP AS OF now() = the latest", vals(r) == want, r)
+r = sql(ALICE, "SELECT p, v FROM lake.dbo.good VERSION AS OF 0")
+check("today's mask applies to an old version", vals(r) == ["0", "10"] and not any(x["p"] for x in r["rows"]), r)
+r = sql(ADMIN, "SELECT p, v FROM lake.dbo.good VERSION AS OF 0"); check("...not for the admin", all(x["p"] for x in r.get("rows") or [{}]), r)
+r = sql(BOB, "SELECT v FROM lake.dbo.good VERSION AS OF 0"); check("no right on the catalog: refused", not r.get("success") and not r.get("rows"), r)
+r = sql(ADMIN, "SELECT v FROM lake.dbo.good VERSION AS OF 9")
+check("a missing version says which exist", not r.get("success") and "versions 0 to 2" in str(r.get("error")) and r.get("governance_blocked") is False, r)
+check("...without an internal path", "remote_logs" not in str(r) and ".metadata" not in str(r), r)
+r = sql(ADMIN, "SELECT v, _change_type FROM table_changes('lake.dbo.good', 2)")
+check("table_changes on a bucket table", [(x["v"], x["_change_type"]) for x in r.get("rows") or []] == [(99, "insert")], r)
+r = sql(ADMIN, "SELECT v FROM lake.dbo.bad_file VERSION AS OF 0")
+check("a bad log is refused for an old version too", not leaks(r) and not r.get("success"), r)
+from web.governance.policies import Principal
+from web.governance import enforce
+for label, who in (("the system principal (no rewrite)", Principal.system() if hasattr(Principal, "system") else None),):
+    if who is None: continue
+    res = enforce.govern("SELECT v FROM lake.dbo.good VERSION AS OF 0", who, app_module.get_duckrun_conn().con.cursor(), default_catalog="warehouse")
+    check(f"{label}: the expanded scan names the checked copy, never the bucket", "s3://" not in res.sql and "remote_logs" in res.sql, res.sql)
+os.environ["GOVERNANCE_ENFORCEMENT"] = "off"
+try:
+    r = sql(ADMIN, "SELECT v FROM lake.dbo.good VERSION AS OF 0"); check("governance off: still the checked copy, same rows", vals(r) == ["0", "10"], r)
+    res = enforce.govern("SELECT v FROM lake.dbo.good VERSION AS OF 0", Principal.from_user(auth.get_user_by_username("admin")),
+                         app_module.get_duckrun_conn().con.cursor(), default_catalog="warehouse")
+    check("governance off: the expanded scan never names the bucket", "s3://" not in res.sql, res.sql)
+finally:
+    os.environ.pop("GOVERNANCE_ENFORCEMENT", None)
+
+r = sql(ADMIN, "RESTORE TABLE lake.dbo.good TO VERSION AS OF 0")
+check("RESTORE ... TO VERSION AS OF on a bucket table", r.get("success") and vals(sql(ADMIN, "SELECT v FROM lake.dbo.good")) == ["0", "10"], r)
+import datetime
+t1 = next(h["timestamp"] for h in DeltaTable(GOOD, storage_options=SO).history() if h.get("version") == 1)
+at1 = datetime.datetime.fromtimestamp(t1 / 1000, datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")
+r = sql(ADMIN, f"RESTORE TABLE lake.dbo.good TO TIMESTAMP AS OF '{at1}'")
+check("RESTORE ... TO TIMESTAMP AS OF on a bucket table (version 1's commit time)",
+      r.get("success") and vals(sql(ADMIN, "SELECT v FROM lake.dbo.good")) == sorted(["0", "10", "1", "11"]), r)
+r = sql(ADMIN, "RESTORE TABLE lake.dbo.good TO TIMESTAMP AS OF '2000-01-01'")
+check("...a time before the first version is a plain error without an internal path",
+      not r.get("success") and "before the first version" in str(r.get("error")) and "/workspace" not in str(r), r)
+r = sql(ALICE, "RESTORE TABLE lake.dbo.good TO VERSION AS OF 1"); check("...refused without write access", not r.get("success"), r)
+
 print("a view over a local table")
 from web.governance import enforce
 shutil.copytree(f"{WH}/catalogs/private/dbo/t", f"{WH}/dbo/later")
