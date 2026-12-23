@@ -10135,6 +10135,58 @@ async def delete_volume_file_endpoint(
     return {"success": True, "message": f"Deleted '{path}'"}
 
 
+def _attachment_header(name: str) -> str:
+    """Content-Disposition for a download: a plain-ASCII fallback name (quotes, backslashes, control and non-ASCII characters
+    replaced) plus the exact name in RFC 5987 form."""
+    from urllib.parse import quote as _q
+    plain = "".join(ch if 32 <= ord(ch) < 127 and ch not in '"\\' else "_" for ch in name)[:150] or "download"
+    return f"attachment; filename=\"{plain}\"; filename*=UTF-8''{_q(name, safe='')}"
+
+
+@app.get("/api/volumes/{catalog}/{schema}/{volume_name}/download")
+async def download_volume_file_endpoint(catalog: str, schema: str, volume_name: str, path: str, request: Request):
+    """A volume file as an attachment, for anyone who may read the volume's catalog. Opened through the checked directory chain
+    without following links, sent as application/octet-stream (never rendered by the browser) and audited (VOLUME_DOWNLOAD)."""
+    from fastapi.responses import StreamingResponse
+    from web.volumes import open_volume_file
+    user = await resolve_principal(request)
+    rec = _volume_for(user, catalog, schema, volume_name, "READ")
+    try:
+        fd, name, size = await asyncio.to_thread(open_volume_file, rec["catalog"], rec["schema"], rec["name"], path)
+    except Exception as e:
+        _volume_errors(e, "downloading the volume file")
+
+    def _audit():
+        from web.governance import store
+        store.init_governance_db()
+        conn = store.get_db()
+        try:
+            store.write_audit(conn, user.get("username", "unknown"), "VOLUME_DOWNLOAD",
+                              f"volume:{rec['catalog']}.{rec['schema']}.{rec['name']}", {"path": path, "bytes": size})
+            conn.commit()
+        finally:
+            conn.close()
+    try:
+        await asyncio.to_thread(_audit)
+    except Exception:
+        os.close(fd)
+        logger.exception("volume download: the audit row could not be written")
+        raise HTTPException(status_code=500, detail="The download could not be recorded.")
+
+    def _chunks():
+        try:
+            while True:
+                block = os.read(fd, 1024 * 1024)
+                if not block:
+                    break
+                yield block
+        finally:
+            os.close(fd)
+    return StreamingResponse(_chunks(), media_type="application/octet-stream",
+                             headers={"Content-Disposition": _attachment_header(name), "Content-Length": str(size),
+                                      "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"})
+
+
 @app.get("/api/volumes/{catalog}/{schema}/{volume_name}/preview")
 async def preview_volume_file_endpoint(
     catalog: str,

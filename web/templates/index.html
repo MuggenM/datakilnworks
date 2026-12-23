@@ -2290,6 +2290,9 @@
                             </td>
                             <td class="p-3 text-slate-400 text-[11px]" x-text="f.modified_at"></td>
                             <td class="p-3 text-right space-x-1">
+                              <a x-show="!f.is_directory" :href="volumeDownloadUrl(f)" :download="f.name" data-testid="volume-file-download" title="Download the file" class="inline-block px-2 py-1 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-emerald-700 dark:text-emerald-400 rounded text-[11px] font-semibold transition">
+                                Download
+                              </a>
                               <button x-show="!f.is_directory" @click="previewVolumeFile(f)" title="Preview Data Rows" class="px-2 py-1 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-sky-600 dark:text-sky-400 rounded text-[11px] font-semibold transition">
                                 Preview
                               </button>
@@ -32102,6 +32105,13 @@
           } catch (e) {
             this.showToast('Error deleting file', 'error');
           }
+        },
+
+        // A plain link: the browser streams the file to disk itself (READ on the catalog, audited on the server).
+        volumeDownloadUrl(file) {
+          const v = this.selectedVolume;
+          if (!v || !file) return '#';
+          return `/api/volumes/${encodeURIComponent(v.catalog)}/${encodeURIComponent(v.schema)}/${encodeURIComponent(v.name)}/download?path=${encodeURIComponent(file.relative_path)}`;
         },
 
         async previewVolumeFile(file) {
