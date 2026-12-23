@@ -1,6 +1,7 @@
 import os
 import time
 import uuid
+import copy
 import json
 import logging
 import sqlite3
@@ -393,6 +394,26 @@ def execute_task(task: Dict[str, Any], conn, principal=None) -> Dict[str, Any]:
                     "status": "SUCCESS", "started_at": started_at, "finished_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                     "duration_sec": duration_sec, "output_log": log_output, "output": log_output}
 
+        elif task_type == "quality":
+            # The table's data quality checks (web/quality.py), as the job's owner; any rule not passing fails the task.
+            from web import quality
+            ref = str(params.get("table") or "")
+            account = _task_account(principal)
+            if account is None:
+                raise ValueError("A quality step needs a job owner with a studio account.")
+            out = quality.run_table(ref, account, f"job:{task.get('_job_id') or ''}")
+            quality.after_run(ref, out)
+            texts = {r["id"]: r["text"] for r in quality.list_rules(ref)}
+            bad = [f"{texts.get(r['rule_id'], r['rule_id'])}: {r['status']}" + (f" ({r['message']})" if r.get("message") else "")
+                   for r in out["results"] if r["status"] != "PASS"]
+            if bad:
+                raise RuntimeError(f"Data quality of {ref} is {out['state']}: " + "; ".join(bad))
+            duration_sec = round(time.perf_counter() - t0, 3)
+            log_output = f"Data quality of {ref}: {len(out['results'])} rule(s) passed."
+            return {"task_id": task["id"], "task_name": task_name, "name": task_name, "task_type": task_type, "type": task_type,
+                    "status": "SUCCESS", "started_at": started_at, "finished_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                    "duration_sec": duration_sec, "output_log": log_output, "output": log_output}
+
         elif task_type == "notebook":
             nb_rel = params.get("notebook_path", "").strip()
             if not nb_rel:
@@ -610,7 +631,7 @@ def execute_task(task: Dict[str, Any], conn, principal=None) -> Dict[str, Any]:
 # =====================================================================================================================
 
 RUN_IF = ("all_success", "all_done", "at_least_one_failed", "all_failed", "at_least_one_success", "none_failed")
-TASK_TYPES = ("sql", "optimize", "notebook", "ingest", "dbt", "materialize")   # materialize: supplier-portal copies, managed jobs only
+TASK_TYPES = ("sql", "optimize", "notebook", "ingest", "dbt", "materialize", "quality")   # materialize: supplier-portal copies, managed jobs only; quality: a table's data quality checks
 MAX_CHAIN_DEPTH = 5
 DEFAULT_PARAM_PATTERN = re.compile(r"^[A-Za-z0-9_.:@\- ]{0,100}$")
 _PARAM_REF = re.compile(r"\{\{\s*params\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
@@ -703,6 +724,8 @@ def _task_write_targets(task: Dict[str, Any]) -> Optional[List[str]]:
     if ttype in ("optimize", "ingest"):
         t = str(params.get("target_table") or "").strip().lower()
         return [t] if t else None
+    if ttype == "quality":
+        return []                                        # it only reads
     if ttype == "materialize":
         try:
             from web import portal_store
@@ -798,6 +821,12 @@ def validate_job(job: Dict[str, Any]) -> Dict[str, Any]:
                 raise JobValidationError(f"{who}: materialize tasks belong to the jobs the supplier portal manages.")
             if not re.match(r"^ds_[0-9a-f]{10}$", str((t.get("parameters") or {}).get("dataset_id") or "")):
                 raise JobValidationError(f"{who}: a materialize task names a dataset id.")
+        if str(t.get("type", "sql")).lower() == "quality":
+            from web import quality
+            try:
+                (t.setdefault("parameters", {}))["table"] = ".".join(quality.parse_ref((t.get("parameters") or {}).get("table")))
+            except quality.QualityError:
+                raise JobValidationError(f"{who}: a quality step names its table as catalog.schema.table.")
         deps = t.get("depends_on") or []
         if not isinstance(deps, list) or any(d not in seen or d == t["id"] for d in deps):
             raise JobValidationError(f"{who}: depends_on must list other tasks of this job.")
@@ -1289,7 +1318,9 @@ def _run_tasks_parallel(job: Dict[str, Any], tasks: List[Dict[str, Any]], run_pa
 
 def run_pipeline(job_id: str, trigger: str = "MANUAL", conn=None, principal=None, params: Optional[Dict[str, Any]] = None,
                  run_id: Optional[str] = None, repair_of: Optional[str] = None, ctx: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    job = get_job(job_id)
+    job = copy.deepcopy(get_job(job_id))                 # a copy: load_jobs can hand out DEFAULT_JOBS itself
+    for _t in (job or {}).get("tasks") or []:
+        _t["_job_id"] = job_id                           # a quality step records its run as this job's (not saved: a run never saves the job)
     if not job:
         raise ValueError(f"Job {job_id} not found")
     principal = principal or job_principal(job)

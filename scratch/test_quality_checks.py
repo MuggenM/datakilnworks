@@ -315,6 +315,47 @@ with quality._conn() as c:
     c.execute("UPDATE quality_tables SET last_run_at = '2026-01-01 00:00:00' WHERE ref = ?", (REF,))
 check("due_refs lists a table whose hour has passed", REF in quality.due_refs(datetime.datetime.now()))
 
+print("5. the job step")
+from web import workflow as wf  # noqa: E402
+for r_ in quality.list_rules(REF):
+    quality.delete_rule(r_["id"], ADMIN)
+quality.add_rule(REF, {"kind": "row_count", "params": {"min": 1}}, ADMIN)
+qtask = {"id": "q", "name": "q", "type": "quality", "parameters": {"table": REF}}
+after = {"id": "after", "name": "after", "type": "sql", "depends_on": ["q"],
+         "parameters": {"query": "create or replace table dbo.after_quality as select 1 as a"}}
+wf.create_or_update_job({"id": "qjob", "name": "qjob", "enabled": True, "tasks": [qtask, after], "created_by": "admin"})
+res = wf.run_pipeline("qjob")
+tr = {t["task_id"]: t for t in res["task_runs"]}
+check("a quality step on a passing table succeeds", res["status"] == "SUCCESS" and tr["q"]["status"] == "SUCCESS", res.get("status"))
+with quality._conn() as c:
+    trig = c.execute("SELECT triggered_by FROM quality_runs WHERE ref = ? ORDER BY started_at DESC, rowid DESC LIMIT 1", (REF,)).fetchone()[0]
+check("...and records the run as the job's", trig == "job:qjob", trig)
+quality.add_rule(REF, {"kind": "row_count", "params": {"min": 1000}}, ADMIN)
+res = wf.run_pipeline("qjob")
+tr = {t["task_id"]: t for t in res["task_runs"]}
+check("on a failing table the step fails", res["status"] == "FAILED" and tr["q"]["status"] == "FAILED", (res.get("status"), tr["q"]["status"]))
+check("...naming the failing rule in its log", "At least 1000 rows" in (tr["q"].get("output_log") or tr["q"].get("error") or ""), tr["q"])
+check("...and the next step does not run", tr["after"]["status"] == "SKIPPED", tr["after"]["status"])
+e = None
+try:
+    wf.validate_job({"name": "x", "tasks": [{"id": "q", "type": "quality", "parameters": {}}]})
+except wf.JobValidationError as exc:
+    e = str(exc)
+check("a quality step without a table is refused", e is not None and "table" in e.lower(), e)
+writer = {"id": "w", "name": "w", "type": "sql", "parameters": {"query": "create or replace table dbo.other as select 1 as a"}}
+e = None
+try:
+    wf.validate_job({"name": "p", "parallel": True, "tasks": [qtask, writer]})
+except wf.JobValidationError as exc:
+    e = str(exc)
+check("a parallel job with a quality step next to a writing task saves", e is None, e)
+e = None
+try:
+    wf.validate_job({"name": "x", "tasks": [{"id": "q", "type": "quality", "parameters": {"table": "dbo.orders"}}]})
+except wf.JobValidationError as exc:
+    e = str(exc)
+check("a quality step names catalog.schema.table", e is not None, e)
+
 if FAIL:
     print(f"\n{len(FAIL)} FAILED: {FAIL}")
     sys.exit(1)
