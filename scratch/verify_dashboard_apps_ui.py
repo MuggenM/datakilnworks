@@ -30,7 +30,7 @@ try:
         page.on("pageerror", lambda e: errors.append(str(e))); page.on("dialog", lambda d: d.accept(d.default_value or "Extra page") if d.type == "prompt" else d.accept())
         page.on("console", lambda m: errors.append(m.text[:200]) if m.type == "error" and "Failed to load resource" not in m.text else None)
         check("logged in", ctx.request.post(f"{BASE}/api/auth/login", data={"username": "admin", "password": "adminpassword123"}).ok)
-        page.goto(BASE, wait_until="networkidle"); time.sleep(1)
+        _ui_slow.open_studio(page, BASE); time.sleep(1)
         ev = lambda code: page.evaluate(code)
 
         print("the Apps catalogue")
@@ -217,7 +217,7 @@ try:
         bctx = b.new_context(viewport={"width": 1700, "height": 1100}); bpage = _ui_slow.apply(bctx.new_page())
         bpage.on("dialog", lambda d: d.accept())
         check("bob logged in", bctx.request.post(f"{BASE}/api/auth/login", data={"username": "bob", "password": "bobpass1234"}).ok)
-        bpage.goto(BASE, wait_until="networkidle"); time.sleep(1)
+        _ui_slow.open_studio(bpage, BASE); time.sleep(1)
         bpage.click("[data-testid=nav-apps]"); bpage.wait_for_selector("[data-testid=dash-app-card]", state="visible", timeout=15000)
         check("bob sees the shared app in the catalogue", bpage.locator("[data-testid=dash-app-card]").count() == 1)
         bpage.locator("[data-testid=dash-app-open]").click(); bpage.wait_for_selector("[data-testid=page-tab]", state="visible", timeout=20000); bpage.wait_for_timeout(1500)
@@ -234,7 +234,7 @@ try:
         nctx = b.new_context(viewport={"width": 1700, "height": 1100}); npage = _ui_slow.apply(nctx.new_page())
         npage.route("**/cdnjs.cloudflare.com/**monaco-editor**", lambda r: r.abort())
         nctx.request.post(f"{BASE}/api/auth/login", data={"username": "admin", "password": "adminpassword123"})
-        npage.goto(BASE, wait_until="networkidle"); time.sleep(1)
+        _ui_slow.open_studio(npage, BASE); time.sleep(1)
         npage.evaluate("async () => { const d = Alpine.$data(document.body); d.currentView = 'dashboards'; await d.selectDashboard(d.dashboards.find(x => x.name === 'My sales').id); }")
         npage.wait_for_timeout(1500)
         ncard = npage.locator("div.bg-dbx-panel:has(h4:text-is('Mean order'))").first

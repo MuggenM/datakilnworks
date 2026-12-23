@@ -34,7 +34,7 @@ try:
         b = p.chromium.launch(); ctx = b.new_context(viewport={"width": 1500, "height": 1300}); page = _ui_slow.apply(ctx.new_page())
         errs = []; page.on("pageerror", lambda e: errs.append(str(e)))
         check("login", ctx.request.post(f"{BASE}/api/auth/login", data={"username": "admin", "password": "adminpassword123"}).ok)
-        page.goto(BASE, wait_until="networkidle"); time.sleep(1)
+        _ui_slow.open_studio(page, BASE); time.sleep(1)
         page.evaluate("async () => { const d = Alpine.$data(document.body); d.currentView = 'dbt'; await d.fetchDbtAll(); }")
         page.click("button:has-text('Project files'):visible")
         panel = page.locator("[data-testid=git-panel]:visible"); panel.wait_for(timeout=10000); time.sleep(1)
@@ -64,9 +64,17 @@ try:
 
         print("merged on the server, then finish")
         check("(merged on the forge by a reviewer)", forge_merge("/repos/ga/dbt-ui/pulls/1/merge") in ("200", "201", "204"))
-        panel.locator("[data-testid=git-refresh]").click(); time.sleep(4)
+        panel.locator("[data-testid=git-refresh]").click()
+        try:   # Gitea records the merge in the background: wait for the panel to say so, not a fixed time
+            page.wait_for_function("() => [...document.querySelectorAll('[data-testid=git-pr-state]')].some(e => e.offsetParent && e.innerText.includes('merged'))", timeout=30000)
+        except Exception:
+            pass
         check("Refresh shows it merged", "merged" in blk.locator("[data-testid=git-pr-state]").inner_text(), blk.locator("[data-testid=git-pr-state]").inner_text())
-        blk.locator("[data-testid=git-pr-finish]").click(); time.sleep(5)
+        blk.locator("[data-testid=git-pr-finish]").click()
+        try:
+            blk.wait_for(state="hidden", timeout=30000)
+        except Exception:
+            pass
         check("Finish returns to the base branch", not blk.is_visible() and "on dkw/" not in panel.locator("[data-testid=git-mode]").inner_text(), panel.inner_text()[:300])
         check("the merged file is there", studio("test -f /tmp/dbt_ui/models/marts/ui_model.sql && echo yes").stdout.strip() == "yes")
         check("no page errors", not errs, errs)

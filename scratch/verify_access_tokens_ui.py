@@ -76,6 +76,10 @@ with sync_playwright() as p:
     dlg.wait_for(state="visible", timeout=8000)
     page.wait_for_function("() => Alpine.$data(document.body).atok.loaded", timeout=8000)
     conn = dlg.locator("[data-testid=tokens-connection]")
+    try:   # `loaded` is set before Alpine has written the values into the box: wait for them, not for the flag alone
+        page.wait_for_function("(fp) => (document.querySelector('[data-testid=tokens-connection]')?.innerText || '').includes(fp)", arg=FP, timeout=10000)
+    except Exception:
+        pass
     check("connection details: host from the certificate, the user's name, the fingerprint",
           conn.is_visible() and "pg.example.org" in conn.inner_text() and "bob" in conn.inner_text() and FP in conn.inner_text(), conn.inner_text()[:400])
     check("...and a psql line with sslmode=require", 'psql "host=pg.example.org port=5433 dbname=warehouse user=bob sslmode=require"' in conn.inner_text())

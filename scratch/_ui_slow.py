@@ -16,3 +16,11 @@ def apply(page):
         page.wait_for_timeout = lambda ms: original(ms * FACTOR)
         page._ui_slow_patched = True
     return page
+
+
+def open_studio(page, url, timeout_s=90):
+    """The studio page, ready to use: a first load on a busy gate machine (Monaco and the other scripts) took longer than Playwright's
+    30 s, and a page.evaluate right after goto found no Alpine yet ("Alpine is not defined"). Waits for both, up to `timeout_s`."""
+    page.goto(url, wait_until="networkidle", timeout=timeout_s * 1000)
+    page.wait_for_function("() => !!(window.Alpine && Alpine.$data(document.body))", timeout=timeout_s * 1000)
+    return page

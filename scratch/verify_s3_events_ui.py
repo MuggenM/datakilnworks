@@ -58,7 +58,7 @@ def main():
             b = p.chromium.launch(); ctx = b.new_context(viewport={"width": 1440, "height": 1300}); page = _ui_slow.apply(ctx.new_page()); errors = []
             page.on("pageerror", lambda e: errors.append(str(e)))
             check("logged in", ctx.request.post(f"{BASE}/api/auth/login", data={"username": "admin", "password": "adminpassword123"}).ok)
-            page.goto(BASE, wait_until="networkidle"); time.sleep(1)
+            _ui_slow.open_studio(page, BASE); time.sleep(1)
             act = lambda code: page.evaluate(f"async () => {{ const d = Alpine.$data(document.body); {code} }}")
             act("d.currentView = 'autoloader'; await d.initAutoLoader();")
             page.click("[data-testid=open-s3events]"); page.wait_for_selector("[data-testid=s3events-modal]", state="visible")
