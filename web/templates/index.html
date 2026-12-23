@@ -29089,33 +29089,37 @@
           }
         },
 
+        // A chart widget as a PNG: ECharts' own image (or Chart.js' for the fallback renderer), on the page's background, named
+        // after the widget's title.
         exportChartPNG(widgetId) {
           try {
-            const chartInstance = this.chartInstances[widgetId];
-            if (!chartInstance) {
-              alert('Chart not found or not rendered yet');
-              return;
+            const chart = this.chartInstances[widgetId];
+            if (!chart) { this.showToast('The chart is not drawn yet', 'error'); return; }
+            const bg = this.isDarkMode ? '#0b111e' : '#ffffff';
+            let dataURL;
+            if (typeof chart.getDataURL === 'function') {
+              dataURL = chart.getDataURL({ type: 'png', pixelRatio: 2, backgroundColor: bg });
+            } else if (typeof chart.toBase64Image === 'function') {
+              const src = chart.canvas;
+              const out = document.createElement('canvas');
+              out.width = src.width; out.height = src.height;
+              const ctx = out.getContext('2d');
+              ctx.fillStyle = bg; ctx.fillRect(0, 0, out.width, out.height);
+              ctx.drawImage(src, 0, 0);
+              dataURL = out.toDataURL('image/png');
+            } else {
+              this.showToast('This widget has no chart image', 'error'); return;
             }
-
-            // Use ECharts built-in getDataURL to export as PNG
-            const dataURL = chartInstance.getDataURL({
-              type: 'png',
-              pixelRatio: 2, // Higher quality
-              backgroundColor: '#0b111e' // Match dark theme
-            });
-
-            // Trigger download
+            const w = (this.currentDashboard?.widgets || []).find(x => x.id === widgetId);
+            const base = String(w?.title || 'chart').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 60) || 'chart';
             const link = document.createElement('a');
             link.href = dataURL;
-            link.download = `${widgetId}_${Date.now()}.png`;
+            link.download = `${base}_${dkwIsoLocal(new Date()).slice(0, 10).replace(/-/g, '')}.png`;
             document.body.appendChild(link);
             link.click();
             document.body.removeChild(link);
-
-            console.log(`Exported chart ${widgetId} as PNG`);
           } catch (e) {
-            console.error('Failed to export chart as PNG:', e);
-            alert('PNG export failed: ' + e.message);
+            this.showToast('Could not make the image: ' + e.message, 'error');
           }
         },
 

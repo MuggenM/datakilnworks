@@ -94,6 +94,16 @@ try:
         page.mouse.click(pos["x"], pos["y"]); page.wait_for_timeout(1800)
         check("clicking the same bar again clears it", page.input_value("[data-param=region]") == "ALL")
 
+        print("chart as an image")
+        chart_card = page.locator("div.bg-dbx-panel:has(h4:has-text('Revenue by region'))").first
+        chart_card.hover(); chart_card.locator("[data-testid=widget-export] > button").click()
+        with page.expect_download(timeout=15000) as dl:
+            chart_card.locator("button:has-text('PNG Image')").click()
+        png_path = dl.value.path(); png = open(png_path, "rb").read()
+        check("PNG Image downloads a PNG file", png[:8] == b"\x89PNG\r\n\x1a\n" and len(png) > 2000, (png[:8], len(png)))
+        check("...named after the widget", dl.value.suggested_filename.lower().startswith("revenue_by_region") and dl.value.suggested_filename.endswith(".png"), dl.value.suggested_filename)
+        page.keyboard.press("Escape")
+
         print("pages and export")
         page.locator("[data-testid=page-tab]").nth(1).click(); page.wait_for_timeout(800)
         check("the second page shows its table and not the first page's text", page.locator("h4:text-is('Orders (latest 200)')").first.is_visible() and page.locator("[data-testid=text-widget]:visible").count() == 0)

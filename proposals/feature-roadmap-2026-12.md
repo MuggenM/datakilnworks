@@ -25,7 +25,7 @@ Checked against the code on 2026-12-23: none of these exist yet.
 |---|---|---|---|---|
 | 1 | Grants that expire | small | Snowflake temporary role grants | Closes a governance gap for suppliers, auditors and testers; builds on the existing grant code |
 | 2 | Download files from volumes | small | Unity Catalog volumes (download) | The one missing operation of volumes; reuses their access rules and link-safe file opening |
-| 3 | Download a chart as PNG | small | Dashboard image export | The routes exist (`/api/widgets/{id}/export/png|svg`); only a button and its wiring are missing |
+| 3 | Download a chart as PNG | small | Dashboard image export | **Turned out to exist** (export menu > PNG Image); fixed: file named after the widget, background follows the theme, Chart.js fallback |
 | 4 | Text AI functions | medium | Databricks AI functions | Useful at once with a local model server; same path, budget and rights as `ai_query` |
 | 5 | Quality checks while loading | medium | Databricks pipeline expectations | Builds directly on `web/quality.py`; catches bad data before it lands |
 | 6 | Column lineage in the lineage view | medium | Unity Catalog column lineage | sqlglot column lineage already runs for the dbt tag carry-over |
@@ -57,11 +57,11 @@ Recommended order: 1 to 3 as one batch (one gate run, one deployment), then 4 an
 - **Optional:** a link that works without signing in and expires after a set time (signed like Delta Sharing's file links, bound to the
   file's inode and size so a replaced file is not served). Admin and power users only, audited, short default lifetime.
 
-### 3.3 Download a chart as PNG (small)
+### 3.3 Download a chart as PNG (small) — existed, improved
 
-- **What the user gets:** *Download as image* in a chart widget's menu (dashboards and apps), PNG with the widget's title.
-- **How:** Chart.js `toBase64Image()` in the browser, a client-side download; no server round trip is needed. The existing routes stay
-  for scheduled exports. KPI and table widgets get no image option.
+The widget's export menu already had *PNG Image* (ECharts' own image); the earlier review missed it. Fixed on 2026-12-23: the file
+is named after the widget's title instead of its id, the background follows the light or dark theme (it was always dark), and charts
+drawn by the Chart.js fallback export too. Test: the "chart as an image" section of `scratch/verify_dashboard_apps_ui.py`.
 
 ### 3.4 Text AI functions (medium)
 
