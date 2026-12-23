@@ -66,6 +66,26 @@ with sync_playwright() as p:
     state = page.evaluate("() => ({open: Alpine.$data(document.body).grantPick.open, dialog: Alpine.$data(document.body).showCatalogPermissionsModal})")
     check("Escape closes the list, not the dialog", page.locator("[data-testid=cat-grant-user-list]:visible").count() == 0 and box.is_visible(), state)
 
+    print("when the account list cannot be loaded")
+    VISIBLE_LIST = "() => [...document.querySelectorAll('[data-testid=cat-grant-user-list]')].find(e => e.offsetParent)?.innerText || ''"
+    page.route("**/api/principals*", lambda route: route.abort())
+    box.fill("hand")
+    try:
+        page.wait_for_function(f"() => ({VISIBLE_LIST})().includes('Could not load the accounts')", timeout=10000)
+        said = True
+    except Exception:
+        said = False
+    check("a failed request says so instead of an empty list", said, page.evaluate(VISIBLE_LIST) + " | " + page.evaluate(STATE))
+    page.unroute("**/api/principals*")
+    box.fill("handt")
+    try:
+        page.wait_for_function("() => [...document.querySelectorAll('[data-testid=cat-grant-user-option]')].filter(e => e.offsetParent).length === 2", timeout=10000)
+        again = True
+    except Exception:
+        again = False
+    check("...and the next keystroke tries again", again, page.evaluate(VISIBLE_LIST))
+    box.press("Escape")
+
     print("granting")
     box.fill("handtest1"); box.press("Escape")
     page.locator("[data-testid=cat-grant-submit]:visible").click()
