@@ -34,8 +34,8 @@ colorama==0.4.6
 colorful==0.5.8
 comm==0.2.3
 confluent-kafka==2.16.2
-croniter==7.0.0
-cryptography==50.0.2
+croniter==8.0.1
+cryptography==51.0.1
 daff==1.4.2
 dbt-adapters==1.25.0
 dbt-common==1.39.0
@@ -153,7 +153,7 @@ pytimeparse==1.1.10
 pytz==2026.6
 PyYAML==6.0.4
 pyzmq==27.3.0
-RapidFuzz==3.14.7
+RapidFuzz==4.0.1
 ray==2.61.0
 referencing==0.37.0
 requests==2.34.2
