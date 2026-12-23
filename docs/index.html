@@ -813,7 +813,7 @@ SELECT name, region FROM warehouse.hr.employees;
               <tr><td>Never empty</td><td>The percentage of rows where the column is empty (NULL)</td><td>At most the percentage you allow (default 0)</td></tr>
               <tr><td>Unique</td><td>Values that occur more than once (empty values do not count)</td><td>None</td></tr>
               <tr><td>Between limits</td><td>Rows whose value is below the minimum or above the maximum</td><td>None</td></tr>
-              <tr><td>Only these values</td><td>Rows with a value that is not in your list</td><td>None</td></tr>
+              <tr><td>Only these values</td><td>Rows with a value that is not in your list (a number column compares as numbers, so <code>1</code> accepts 1.0)</td><td>None</td></tr>
               <tr><td>New data in time</td><td>Hours since the table's newest commit, or since the newest time in a column you choose</td><td>At most the hours you allow</td></tr>
               <tr><td>Custom condition</td><td>Rows for which your condition (one SQL expression over the table's columns, such as <code>amount &gt;= 0</code>) is not true</td><td>None</td></tr>
             </tbody>
@@ -824,8 +824,8 @@ SELECT name, region FROM warehouse.hr.employees;
           <li>The table's state is <em>FAILING</em> when a rule failed, <em>ERROR</em> when a rule could not run, otherwise <em>OK</em>. A failing table gets a red dot in the catalog tree and its header, an error an amber one. The last 500 runs are kept; each rule shows its last 30.</li>
           <li><strong>Schedule</strong>: every hour, every N hours, every day at a time (server time) or a cron line. The first scheduled run comes after the first period; use <em>Run now</em> for a result at once.</li>
           <li><strong>Messages</strong> (e-mail, Slack, Teams or another webhook) go out when the state changes, and when it is OK again. They name the table and the rules that did not pass, never a measured value.</li>
-          <li><strong>In a job</strong>: add a <em>Data quality checks</em> task with the table's full name. The job's owner needs the right to manage the table's catalog; the step runs the checks as that owner and fails when a rule does not pass, so the tasks after it do not run.</li>
-          <li><strong>Who</strong>: setting up rules, the schedule and messages needs the right to manage the catalog (administrators, a power user who owns it). Everyone who may read the table sees the rules and their results, but the measured values only when no mask and no row filter applies to them on that table.</li>
+          <li><strong>In a job</strong>: add a <em>Data quality checks</em> task with the table's full name. The job's owner needs the right to manage the table's catalog; the step runs the checks as that owner and fails when a rule does not pass. With a time limit on the task, checks that take too long are stopped and recorded as <em>ERROR</em>, so a retry can start at once, so the tasks after it do not run.</li>
+          <li><strong>Who</strong>: setting up rules, the schedule and messages needs the right to manage the catalog (administrators, a power user who owns it). Everyone who may read the table sees the rules and their results, but the measured values only when no mask and no row filter applies to them on that table. Why a rule could not run is shown only to those who may set up the checks; others read <em>the check could not run</em>.</li>
           <li>Dropping the table or deleting its catalog removes its checks and their history.</li>
         </ul>
         <p><em>Share alert with entire team / workspace</em> is on for a new alert. Turn it off if the query, the threshold or the status itself is confidential.</p>
