@@ -151,6 +151,10 @@
           <i class="ph ph-bell-ringing"></i>
           <span>Alerts & Notifications</span>
         </a>
+        <a href="#data-quality" class="sidebar-nav-item">
+          <i class="ph ph-seal-check"></i>
+          <span>Data quality checks</span>
+        </a>
         <a href="#lakeview-dashboards" class="sidebar-nav-item">
           <i class="ph ph-chart-line-up"></i>
           <span>BI Dashboards</span>
@@ -798,6 +802,31 @@ SELECT name, region FROM warehouse.hr.employees;
             </tbody>
           </table>
         </div>
+        <h3 id="data-quality">Data quality checks</h3>
+        <p>A table's <strong>Quality</strong> tab in the catalog holds rules its data must meet. They run together, on a schedule, when you choose <em>Run now</em>, or as a step of a job.</p>
+        <div class="table-wrapper">
+          <table>
+            <thead><tr><th>Rule</th><th>What is measured</th><th>Passes when</th></tr></thead>
+            <tbody>
+              <tr><td>Number of rows</td><td>The rows of the table</td><td>At least the minimum (and at most the maximum, when given)</td></tr>
+              <tr><td>Never empty</td><td>The percentage of rows where the column is empty (NULL)</td><td>At most the percentage you allow (default 0)</td></tr>
+              <tr><td>Unique</td><td>Values that occur more than once (empty values do not count)</td><td>None</td></tr>
+              <tr><td>Between limits</td><td>Rows whose value is below the minimum or above the maximum</td><td>None</td></tr>
+              <tr><td>Only these values</td><td>Rows with a value that is not in your list</td><td>None</td></tr>
+              <tr><td>New data in time</td><td>Hours since the table's newest commit, or since the newest time in a column you choose</td><td>At most the hours you allow</td></tr>
+              <tr><td>Custom condition</td><td>Rows for which your condition (one SQL expression over the table's columns, such as <code>amount &gt;= 0</code>) is not true</td><td>None</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <ul>
+          <li>The checks run as their <strong>owner</strong> (whoever saved the schedule last) with the owner's rights, masks and row filters. An owner without an active account, a table the owner can no longer read, a column that is gone or a query that fails gives <em>ERROR</em>, never a pass.</li>
+          <li>The table's state is <em>FAILING</em> when a rule failed, <em>ERROR</em> when a rule could not run, otherwise <em>OK</em>. A failing table gets a red dot in the catalog tree and its header, an error an amber one. The last 500 runs are kept; each rule shows its last 30.</li>
+          <li><strong>Schedule</strong>: every hour, every N hours, every day at a time (server time) or a cron line. The first scheduled run comes after the first period; use <em>Run now</em> for a result at once.</li>
+          <li><strong>Messages</strong> (e-mail, Slack, Teams or another webhook) go out when the state changes, and when it is OK again. They name the table and the rules that did not pass, never a measured value.</li>
+          <li><strong>In a job</strong>: add a <em>Data quality checks</em> task with the table's full name. It runs the checks as the job's owner and fails when a rule does not pass, so the tasks after it do not run.</li>
+          <li><strong>Who</strong>: setting up rules, the schedule and messages needs the right to manage the catalog (administrators, a power user who owns it). Everyone who may read the table sees the rules and their results, but the measured values only when no mask and no row filter applies to them on that table.</li>
+          <li>Dropping the table or deleting its catalog removes its checks and their history.</li>
+        </ul>
         <p><em>Share alert with entire team / workspace</em> is on for a new alert. Turn it off if the query, the threshold or the status itself is confidential.</p>
         <h4 id="notification-channels">Notification channels</h4>
         <p>Administrators manage the channels under <em>Platform Settings</em>. Turn each channel on and save before you use it.</p>
@@ -2103,6 +2132,7 @@ curl -X POST http://localhost:8891/api/models/tip_predictor/score \
         <li class="toc-item"><a href="#monaco-sql-editor" class="toc-link">SQL & BI</a></li>
         <li class="toc-item"><a href="#saved-queries" class="toc-link" style="padding-left: 1rem;">Saved Queries</a></li>
         <li class="toc-item"><a href="#alerts-webhooks" class="toc-link" style="padding-left: 1rem;">Alerts &amp; Notifications</a></li>
+        <li class="toc-item"><a href="#data-quality" class="toc-link" style="padding-left: 1rem;">Data quality checks</a></li>
         <li class="toc-item"><a href="#lakeview-dashboards" class="toc-link" style="padding-left: 1rem;">Dashboards & Exports</a></li>
         <li class="toc-item"><a href="#genie-spaces-ai" class="toc-link" style="padding-left: 1rem;">Ask Data (AI)</a></li>
         <li class="toc-item"><a href="#postgres-access" class="toc-link" style="padding-left: 1rem;">Postgres Access</a></li>

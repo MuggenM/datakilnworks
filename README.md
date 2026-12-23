@@ -529,6 +529,13 @@ spec:
   value. Administrators and power users set them up. The same roles set job notifications and the email of scheduled exports, and the
   owner's role is checked again at every send.
 
+* **Data quality checks** (`web/quality.py`, a table's *Quality* tab): rules without SQL (at least N rows, a column never or at most X % empty,
+  unique, between limits, only listed values, new data within N hours by commit time or a time column) plus one custom condition. A
+  table's rules run together on a schedule (hourly, every N hours, daily at a time, a cron line), by hand, or as a job step that fails
+  the job, always as their owner with the owner's rights, masks and row filters; a rule that cannot run is an error, never a pass. Every
+  run is kept (500 per table), a failing table gets a red dot in the catalog, and messages go out when the state changes (never a
+  value). Setting up needs the right to manage the catalog; a measured value is shown only to those no mask or row filter applies to.
+
 ### 27. 📂 Volumes & File Ingestion (automatic file loading)
 * **Volumes** (`/Volumes/<catalog>/<schema>/<volume>/`): create, browse, upload, preview and delete files; admins and power users can delete a volume with its files (*Delete volume*; refused while an ingestion pipeline reads it); paths are traversal-guarded and stored under `warehouse/volumes/`.
 * **Ingestion pipelines**: a background daemon polls a volume folder (`*.csv`, `*.tsv`, `*.json`, `*.jsonl`, `*.parquet`) every 5s or more, or on a 5-field cron schedule (UTC; missed ticks run once on catch-up), and loads new files into a Delta table.

@@ -173,6 +173,7 @@ This was the least accurate part of the earlier version: it gave DKW 9 out of 9.
 | Slack, Teams, PagerDuty and webhooks | ✅ [All four][dbx-notify] | ✅ [Through webhooks][sf-hook] | ✅ Also a Discord template |
 | Delivery history | Not checked | ✅ [Every attempt, up to 14 days][sf-hist] | ⚠️ For webhooks (about 1,000 entries) and in each job run, not one history for every channel |
 | Who can send | Not compared | [Needs rights on the integration or its secret][sf-hook] | ✅ Admins and power users: direct messages, alerts, jobs and scheduled exports. Alerts, jobs and exports check their owner's role again when sending |
+| Scheduled data quality checks on a table | ✅ [Expectations in pipelines][dbx-expect] (warn, drop or fail per record) and [data quality monitoring][dbx-dqm] (freshness and completeness learned from history) | ✅ [Data metric functions][sf-dmf] (NULL_COUNT, FRESHNESS and others) on a [schedule per table][sf-dmfwork], with [expectations][sf-dmfexp] | ⚠️ Fixed rules per table (row count, never empty, unique, range, accepted values, freshness, a custom condition) on a schedule, run as their owner, with history, a mark in the catalog, messages and a job step; no checks at write time and nothing learned from history |
 
 ## 11. New since 1 December 2026
 
@@ -265,6 +266,8 @@ own rows while much larger cloud features did not, and 121% and 143% were ratios
 [dbx-embed]: https://docs.databricks.com/aws/en/dashboards/share/embedding/
 [dbx-dbt]: https://docs.databricks.com/aws/en/jobs/how-to/use-dbt-in-workflows
 [dbx-notify]: https://docs.databricks.com/aws/en/admin/workspace-settings/notification-destinations
+[dbx-expect]: https://docs.databricks.com/aws/en/ldp/expectations
+[dbx-dqm]: https://docs.databricks.com/aws/en/lakehouse-monitoring/data-quality-monitoring
 [dbx-share]: https://docs.databricks.com/aws/en/data-sharing/
 [dbx-play]: https://docs.databricks.com/aws/en/large-language-models/ai-playground
 [dbx-net]: https://docs.databricks.com/aws/en/security/network/context-based-policies
@@ -302,6 +305,9 @@ own rows while much larger cloud features did not, and 121% and 143% were ratios
 [sf-email]: https://docs.snowflake.com/en/user-guide/email-stored-procedures.html
 [sf-hook]: https://docs.snowflake.com/en/user-guide/notifications/webhook-notifications
 [sf-hist]: https://docs.snowflake.com/en/sql-reference/functions/notification_history
+[sf-dmf]: https://docs.snowflake.com/en/user-guide/data-quality-system-dmfs
+[sf-dmfwork]: https://docs.snowflake.com/en/user-guide/data-quality-working
+[sf-dmfexp]: https://docs.snowflake.com/en/user-guide/data-quality-expectations
 [sf-coco]: https://www.snowflake.com/en/product/snowflake-coco/
 [sf-cowork]: https://www.snowflake.com/en/product/snowflake-cowork/
 [sf-pg]: https://docs.snowflake.com/en/release-notes/2026/other/2026-02-24-snowflake-postgres-ga
