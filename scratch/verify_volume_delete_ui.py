@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Delete volume button (Playwright, host /usr/bin/python3): only admins and power users have it; the question names the volume and how
+"""Download a volume file, and the Delete volume button (Playwright, host /usr/bin/python3): only admins and power users have it; the question names the volume and how
 many files go with it; "no" changes nothing; a volume a pipeline reads is refused with the pipeline's name, without a question; the last
 volume can go too. Throwaway studio `vdui` on 8143 (locally with DOCKER_NETWORK=datakilnworks_default).
 ARTIFACT_DIR receives screenshots."""
@@ -44,6 +44,12 @@ with sync_playwright() as p:
 
     alice = volumes_page("alice", "userpass1234")
     check("a plain user has no button", alice.locator(BTN + ":visible").count() == 0)
+    pick(alice, "hand")
+    row = alice.locator("tr:has-text('a.csv')").first; row.wait_for(timeout=10000)
+    with alice.expect_download(timeout=15000) as dl:
+        row.locator("[data-testid=volume-file-download]").click()
+    check("a reader downloads a volume file with its own name and bytes",
+          dl.value.suggested_filename == "a.csv" and open(dl.value.path(), "rb").read() == b"a\n1\n", dl.value.suggested_filename)
     page = volumes_page("pat", "userpass1234")
     pick(page, "hand"); page.locator(BTN).wait_for(state="visible", timeout=10000)
     page.screenshot(path=f"{ART}/volume_delete.png")

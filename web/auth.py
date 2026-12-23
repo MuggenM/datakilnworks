@@ -238,6 +238,8 @@ def init_auth_db():
                 UNIQUE(catalog_id, user_id)
             );
             """)
+            if "expires_at" not in {r[1] for r in conn.execute("PRAGMA table_info(catalog_permissions)")}:
+                conn.execute("ALTER TABLE catalog_permissions ADD COLUMN expires_at TEXT")      # web/grant_expiry.py
 
             # Server-side sessions (web/sessions.py): every session token names a row, so signing out really ends it.
             from web import sessions as _sessions

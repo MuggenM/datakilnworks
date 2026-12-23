@@ -2290,6 +2290,9 @@
                             </td>
                             <td class="p-3 text-slate-400 text-[11px]" x-text="f.modified_at"></td>
                             <td class="p-3 text-right space-x-1">
+                              <a x-show="!f.is_directory" :href="volumeDownloadUrl(f)" :download="f.name" data-testid="volume-file-download" title="Download the file" class="inline-block px-2 py-1 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-emerald-700 dark:text-emerald-400 rounded text-[11px] font-semibold transition">
+                                Download
+                              </a>
                               <button x-show="!f.is_directory" @click="previewVolumeFile(f)" title="Preview Data Rows" class="px-2 py-1 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-sky-600 dark:text-sky-400 rounded text-[11px] font-semibold transition">
                                 Preview
                               </button>
@@ -3089,6 +3092,7 @@
                           <option value="WRITE">WRITE (Query, Ingest & Create Tables)</option>
                           <option value="ADMIN">ADMIN (Full Catalog Control)</option>
                         </select>
+                        <label class="flex items-center gap-1 text-[11px] text-slate-500" title="Optional: the last day of access (your local time). Empty = no end.">until <input type="date" x-model="newGrantUntil" data-testid="cat-grant-until" :min="dkwIsoLocal(new Date()).slice(0, 10)" class="bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-2 py-1 text-xs text-slate-900 dark:text-white"></label>
                         <button @click="submitGrantPermission(selectedTable?.catalog || 'warehouse')" :disabled="isGrantingPerm || (newGrantKind === 'group' ? !newGrantGroup : !newGrantUser.trim())" data-testid="cat-grant-submit" class="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white rounded text-xs font-semibold flex items-center space-x-1.5 transition shadow-xs">
                           <i class="ph" :class="isGrantingPerm ? 'ph-spinner animate-spin' : 'ph-plus-circle'"></i>
                           <span>Grant Access</span>
@@ -3117,7 +3121,7 @@
                               <td class="py-2.5 px-3">
                                 <span class="text-[10px] font-mono px-2 py-0.5 rounded font-semibold"
                                       :class="perm.permission === 'ADMIN' ? 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300 border border-rose-300 dark:border-rose-800' : (perm.permission === 'WRITE' ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 border border-amber-300 dark:border-amber-800' : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800')"
-                                      x-text="perm.permission"></span>
+                                      x-text="perm.permission"></span> <span x-show="perm.expires_at" data-testid="cat-perm-until" class="block mt-0.5 text-[10px] text-amber-700 dark:text-amber-400" :title="'Access ends at this time (your local time)'" x-text="'ends ' + grantEndsText(perm.expires_at)"></span>
                               </td>
                               <td class="py-2.5 px-3 font-mono text-slate-500" x-text="perm.granted_by"></td>
                               <td class="py-2.5 px-3 font-mono text-slate-500 text-[11px]" x-text="perm.created_at"></td>
@@ -3155,7 +3159,7 @@
                               <tr data-testid="table-grant-row">
                                 <td class="py-2 px-3 font-mono" x-text="g.resource_id"></td>
                                 <td><span class="font-semibold" x-text="g.name"></span> <span class="text-[9px] px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-700" x-text="g.principal_type"></span></td>
-                                <td class="font-mono"><span x-text="g.permission"></span> <span x-show="g.grantable" title="Granted WITH GRANT OPTION (see SQL GRANT in the editor)" class="text-[9px] px-1 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 font-sans">GRANT OPTION</span></td>
+                                <td class="font-mono"><span x-text="g.permission"></span> <span x-show="g.expires_at" data-testid="table-grant-until" class="text-[10px] font-sans text-amber-700 dark:text-amber-400" x-text="'ends ' + grantEndsText(g.expires_at)"></span> <span x-show="g.grantable" title="Granted WITH GRANT OPTION (see SQL GRANT in the editor)" class="text-[9px] px-1 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 font-sans">GRANT OPTION</span></td>
                                 <td class="text-right px-3"><button @click="removeTableGrant(g)" class="px-2 py-1 bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 rounded" data-testid="table-grant-revoke">Revoke</button></td>
                               </tr>
                             </template>
@@ -12380,9 +12384,9 @@
         <template x-for="g in shareDlg.grants" :key="g.principal">
           <div class="flex items-center justify-between py-1.5 border-b border-slate-100 dark:border-dbx-border/40" data-testid="share-grant">
             <span><span class="font-semibold text-slate-900 dark:text-white" x-text="g.name"></span>
-              <span class="ml-1 text-[9px] px-1.5 py-0.5 rounded border" :class="g.principal_type === 'group' ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-300 dark:border-slate-700'" x-text="g.principal_type"></span></span>
+              <span class="ml-1 text-[9px] px-1.5 py-0.5 rounded border" :class="g.principal_type === 'group' ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-300 dark:border-slate-700'" x-text="g.principal_type"></span><span x-show="g.expires_at" data-testid="share-grant-until" class="block text-[10px] text-amber-700 dark:text-amber-400" x-text="'ends ' + grantEndsText(g.expires_at)"></span></span>
             <span class="flex items-center space-x-1.5">
-              <select :value="g.permission" @change="setShareGrant(g.principal, $event.target.value)" class="bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded px-1.5 py-1">
+              <select :value="g.permission" @change="setShareGrant(g.principal, $event.target.value, g.expires_at)" class="bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded px-1.5 py-1">
                 <template x-for="p in shareDlg.permissions" :key="p"><option :value="p" x-text="p"></option></template></select>
               <button @click="removeShareGrant(g.principal)" class="px-2 py-1 bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded text-rose-600" data-testid="share-remove">Remove</button>
             </span>
@@ -12395,10 +12399,11 @@
           <input type="text" x-model="shareDlg.q" @input.debounce.250ms="searchSharePrincipals()" placeholder="Group name, or 2+ letters of a user name" data-testid="share-search" class="flex-1 w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-2.5 py-1.5 text-slate-900 dark:text-white">
           <select x-model="shareDlg.perm" data-testid="share-perm" class="bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-2 py-1.5">
             <template x-for="p in shareDlg.permissions" :key="p"><option :value="p" x-text="p"></option></template></select>
+          <input type="date" x-model="shareDlg.until" data-testid="share-until" :min="dkwIsoLocal(new Date()).slice(0, 10)" title="Optional: the last day of access (your local time). Empty = no end." class="bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-2 py-1.5">
         </div>
         <div class="max-h-40 overflow-y-auto divide-y divide-slate-100 dark:divide-dbx-border/40">
           <template x-for="r in shareDlg.results" :key="r.principal">
-            <button @click="setShareGrant(r.principal, shareDlg.perm)" class="w-full text-left py-1.5 px-1 hover:bg-slate-100 dark:hover:bg-dbx-hover/40 flex items-center justify-between" data-testid="share-result">
+            <button @click="setShareGrant(r.principal, shareDlg.perm, grantUntilIso(shareDlg.until))" class="w-full text-left py-1.5 px-1 hover:bg-slate-100 dark:hover:bg-dbx-hover/40 flex items-center justify-between" data-testid="share-result">
               <span><span class="font-semibold" x-text="r.name"></span> <span x-show="r.display_name" class="text-slate-400" x-text="'· ' + r.display_name"></span></span>
               <span class="text-[10px] text-slate-500" x-text="r.type === 'group' ? (r.member_count + ' members') : 'user'"></span>
             </button>
@@ -16804,6 +16809,7 @@
             <option value="WRITE">WRITE (Query, Ingest & Create)</option>
             <option value="ADMIN">ADMIN (Full Catalog Control)</option>
           </select>
+          <label class="flex items-center gap-1 text-[11px] text-slate-500" title="Optional: the last day of access (your local time). Empty = no end.">until <input type="date" x-model="newGrantUntil" data-testid="cat-grant-until" :min="dkwIsoLocal(new Date()).slice(0, 10)" class="bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-2 py-1 text-xs text-slate-900 dark:text-white"></label>
           <button @click="submitGrantPermission(activeCatalogForPerms)" data-testid="cat-grant-submit" :disabled="isGrantingPerm || (newGrantKind === 'group' ? !newGrantGroup : !newGrantUser.trim())" class="px-3.5 py-1.5 bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white rounded text-xs font-semibold flex items-center space-x-1.5 transition shadow-xs">
             <i class="ph" :class="isGrantingPerm ? 'ph-spinner animate-spin' : 'ph-plus-circle'"></i>
             <span>Grant Access</span>
@@ -16831,7 +16837,7 @@
                 <td class="py-2.5 px-3">
                   <span class="text-[10px] font-mono px-2 py-0.5 rounded font-semibold"
                         :class="perm.permission === 'ADMIN' ? 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300 border border-rose-300 dark:border-rose-800' : (perm.permission === 'WRITE' ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 border border-amber-300 dark:border-amber-800' : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800')"
-                        x-text="perm.permission"></span>
+                        x-text="perm.permission"></span> <span x-show="perm.expires_at" data-testid="cat-perm-until" class="block mt-0.5 text-[10px] text-amber-700 dark:text-amber-400" :title="'Access ends at this time (your local time)'" x-text="'ends ' + grantEndsText(perm.expires_at)"></span>
                 </td>
                 <td class="py-2.5 px-3 font-mono text-slate-500" x-text="perm.granted_by"></td>
                 <td class="py-2.5 px-3 text-right">
@@ -19602,7 +19608,7 @@
         iamUsers: [],
         iamTab: 'users',
         tableGrants: [],
-        shareDlg: { open: false, type: '', id: '', name: '', grants: [], permissions: [], perm: '', q: '', results: [], error: '' },
+        shareDlg: { open: false, type: '', id: '', name: '', grants: [], permissions: [], perm: '', until: '', q: '', results: [], error: '' },
         // Embedded HTML apps (web/apps.py)
         apps: [],
         newAppForm: { open: false, name: '', visibility: 'private', file: null, busy: false, error: '' },
@@ -19652,6 +19658,7 @@
         newGrantKind: 'user',
         newGrantGroup: '',
         newGrantPermission: 'READ',
+        newGrantUntil: '',              // grant forms: last day of access (local), '' = no end
         isGrantingPerm: false,
 
         // Platform Settings State
@@ -22076,7 +22083,7 @@
         },
 
         async openShare(type, id, name) {
-          this.shareDlg = { open: true, type, id, name, grants: [], permissions: [], perm: '', q: '', results: [], error: '' };
+          this.shareDlg = { open: true, type, id, name, grants: [], permissions: [], perm: '', until: '', q: '', results: [], error: '' };
           await this.loadShareGrants();
           this.shareDlg.perm = this.shareDlg.permissions[0] || '';
           await this.searchSharePrincipals();
@@ -22551,9 +22558,24 @@
           this.shareDlg.results = [...(data.groups || []), ...(data.users || [])].filter(r => !already.has(r.principal));
         },
 
-        async setShareGrant(principal, permission) {
+        // An until date (web/grant_expiry.py): the picked day is the last day of access in the viewer's own time, so the page sends the
+        // next local midnight as an exact UTC time; the server stores UTC and the lists show it back in local time.
+        grantUntilIso(day) {
+          if (!day) return null;
+          const [y, m, d] = String(day).split('-').map(Number);
+          const end = new Date(y, m - 1, d + 1);
+          return isNaN(end.getTime()) ? null : end.toISOString();
+        },
+
+        grantEndsText(stored) {
+          if (!stored) return '';
+          const t = new Date(String(stored).replace(' ', 'T') + 'Z');
+          return isNaN(t.getTime()) ? String(stored) : dkwIsoLocal(t).slice(0, 16);
+        },
+
+        async setShareGrant(principal, permission, expires_at = null) {
           const d = this.shareDlg; d.error = '';
-          const res = await fetch(`/api/grants/${d.type}/${encodeURIComponent(d.id)}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ principal, permission }) });
+          const res = await fetch(`/api/grants/${d.type}/${encodeURIComponent(d.id)}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ principal, permission, expires_at }) });
           const data = await res.json().catch(() => ({}));
           if (!res.ok) { d.error = typeof data.detail === 'string' ? data.detail : 'Could not share.'; return; }
           await this.loadShareGrants();
@@ -22976,9 +22998,8 @@
             const res = await fetch(`/api/catalogs/${catId}/permissions`, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(isGroup
-                ? { user_id: 'group:' + this.newGrantGroup, permission: this.newGrantPermission }
-                : { username: this.newGrantUser.trim(), permission: this.newGrantPermission })
+              body: JSON.stringify({ ...(isGroup ? { user_id: 'group:' + this.newGrantGroup } : { username: this.newGrantUser.trim() }),
+                                     permission: this.newGrantPermission, expires_at: this.grantUntilIso(this.newGrantUntil) })
             });
             const data = await res.json();
             if (!res.ok) {
@@ -22986,7 +23007,7 @@
               return;
             }
             this.showToast(`Granted ${this.newGrantPermission} access on ${catId} to ${label}`, 'success');
-            this.newGrantUser = ''; this.newGrantGroup = '';
+            this.newGrantUser = ''; this.newGrantGroup = ''; this.newGrantUntil = '';
             await this.fetchCatalogPermissions(catId);
           } catch (e) {
             this.showToast('Error granting permission: ' + e.message, 'error');
@@ -29089,33 +29110,37 @@
           }
         },
 
+        // A chart widget as a PNG: ECharts' own image (or Chart.js' for the fallback renderer), on the page's background, named
+        // after the widget's title.
         exportChartPNG(widgetId) {
           try {
-            const chartInstance = this.chartInstances[widgetId];
-            if (!chartInstance) {
-              alert('Chart not found or not rendered yet');
-              return;
+            const chart = this.chartInstances[widgetId];
+            if (!chart) { this.showToast('The chart is not drawn yet', 'error'); return; }
+            const bg = this.isDarkMode ? '#0b111e' : '#ffffff';
+            let dataURL;
+            if (typeof chart.getDataURL === 'function') {
+              dataURL = chart.getDataURL({ type: 'png', pixelRatio: 2, backgroundColor: bg });
+            } else if (typeof chart.toBase64Image === 'function') {
+              const src = chart.canvas;
+              const out = document.createElement('canvas');
+              out.width = src.width; out.height = src.height;
+              const ctx = out.getContext('2d');
+              ctx.fillStyle = bg; ctx.fillRect(0, 0, out.width, out.height);
+              ctx.drawImage(src, 0, 0);
+              dataURL = out.toDataURL('image/png');
+            } else {
+              this.showToast('This widget has no chart image', 'error'); return;
             }
-
-            // Use ECharts built-in getDataURL to export as PNG
-            const dataURL = chartInstance.getDataURL({
-              type: 'png',
-              pixelRatio: 2, // Higher quality
-              backgroundColor: '#0b111e' // Match dark theme
-            });
-
-            // Trigger download
+            const w = (this.currentDashboard?.widgets || []).find(x => x.id === widgetId);
+            const base = String(w?.title || 'chart').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 60) || 'chart';
             const link = document.createElement('a');
             link.href = dataURL;
-            link.download = `${widgetId}_${Date.now()}.png`;
+            link.download = `${base}_${dkwIsoLocal(new Date()).slice(0, 10).replace(/-/g, '')}.png`;
             document.body.appendChild(link);
             link.click();
             document.body.removeChild(link);
-
-            console.log(`Exported chart ${widgetId} as PNG`);
           } catch (e) {
-            console.error('Failed to export chart as PNG:', e);
-            alert('PNG export failed: ' + e.message);
+            this.showToast('Could not make the image: ' + e.message, 'error');
           }
         },
 
@@ -32098,6 +32123,13 @@
           } catch (e) {
             this.showToast('Error deleting file', 'error');
           }
+        },
+
+        // A plain link: the browser streams the file to disk itself (READ on the catalog, audited on the server).
+        volumeDownloadUrl(file) {
+          const v = this.selectedVolume;
+          if (!v || !file) return '#';
+          return `/api/volumes/${encodeURIComponent(v.catalog)}/${encodeURIComponent(v.schema)}/${encodeURIComponent(v.name)}/download?path=${encodeURIComponent(file.relative_path)}`;
         },
 
         async previewVolumeFile(file) {

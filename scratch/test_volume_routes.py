@@ -193,6 +193,39 @@ with TestClient(app_module.app) as cl:
     res = volumes.upload_file_to_volume("warehouse", "raw", "iot_stream", "seeded.csv", b"a\n1\n")
     check("upload with content_bytes still works (the demo seed)", res.get("success") and os.path.isfile(os.path.join(iot, "seeded.csv")), res)
 
+    print("6b. downloads")
+    DL = lambda cat, sch, vol, path, who: cl.get(f"/api/volumes/{cat}/{sch}/{vol}/download", headers=H[who], params={"path": path})
+    r = DL("sales", "landing", "drops", "x.csv", "reader")
+    check("READ downloads the file's exact bytes", r.status_code == 200 and r.content == b"a\n1\n2\n", f"{r.status_code} {r.content[:60]!r}")
+    cd = r.headers.get("content-disposition", "")
+    check("...as an attachment with its name", cd.startswith("attachment") and "x.csv" in cd, cd)
+    check("...never shown in the browser (octet-stream, nosniff)", r.headers.get("content-type", "").startswith("application/octet-stream")
+          and r.headers.get("x-content-type-options") == "nosniff", dict(r.headers))
+    r = DL("sales", "landing", "drops", "x.csv", "plain")
+    check("downloading without rights: 404", r.status_code == 404, r.status_code)
+    r = DL("warehouse", "raw", "iot_stream", "file_link.csv", "admin")
+    check("a linked file is refused, even for an admin", r.status_code == 400 and b"OUTSIDE-SECRET" not in r.content, f"{r.status_code} {r.content[:80]!r}")
+    for path in ("../../../.metadata/probe_secret.txt", "../drops/x.csv", ".hidden.csv"):
+        r = DL("warehouse", "raw", "iot_stream", path, "admin")
+        check(f"download path {path!r} is refused", r.status_code == 400 and b"SECRET" not in r.content, r.status_code)
+    r = DL("warehouse", "raw", "iot_stream", "nosuch.csv", "admin")
+    check("a missing file is 404", r.status_code == 404, r.status_code)
+    r = DL("warehouse", "raw", "iot_stream", "2026", "admin")
+    check("a folder is not downloaded", r.status_code in (400, 404), r.status_code)
+    r = DL("warehouse", "raw", "iot_stream", f"{sub}/{name}", "admin")
+    cd = r.headers.get("content-disposition", "")
+    check("a name with quotes and spaces gives a safe header", r.status_code == 200 and "\n" not in cd and cd.count('"') == 2
+          and "filename*=UTF-8''" in cd, cd)
+    up("admin", "warehouse", "raw", "iot_stream", "page.html", b"<script>alert(1)</script>")
+    r = DL("warehouse", "raw", "iot_stream", "page.html", "admin")
+    check("an HTML file downloads as bytes, not as a page", r.status_code == 200 and r.headers.get("content-type", "").startswith("application/octet-stream")
+          and r.headers.get("content-disposition", "").startswith("attachment"), dict(r.headers))
+    from web.governance import store as _gstore
+    _gc = _gstore.get_db()
+    rows = _gc.execute("SELECT actor, action, detail FROM governance_audit WHERE action = 'VOLUME_DOWNLOAD'").fetchall()
+    _gc.close()
+    check("downloads are audited with who and which file", any(r_[0] == "reader" and "x.csv" in (r_[2] or "") for r_ in rows), rows[:3])
+
     print("7. deleting a volume")
     from web import autoloader
     D = "/api/volumes/sales/landing/drops"

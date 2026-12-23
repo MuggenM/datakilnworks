@@ -8,7 +8,7 @@ import re
 import stat as stat_mod
 import threading
 import uuid
-from typing import Dict, Any, List, Optional, BinaryIO
+from typing import Dict, Any, List, Optional, BinaryIO, Tuple
 import duckdb
 
 logger = logging.getLogger("localspark.volumes")
@@ -557,6 +557,33 @@ def delete_file_from_volume(catalog: str, schema: str, volume_name: str, rel_pat
         return True
     finally:
         os.close(dir_fd)
+
+
+def open_volume_file(catalog: str, schema: str, volume_name: str, rel_path: str) -> Tuple[int, str, int]:
+    """(fd, file name, size) of a regular file in a volume, opened through the checked directory chain with O_NOFOLLOW (a link
+    anywhere is refused, never followed) and O_NONBLOCK (a FIFO cannot hang the open). The caller closes the fd. A folder or any
+    other non-regular file is refused; a missing one is FileNotFoundError."""
+    parts = split_path(rel_path)
+    if not parts:
+        raise FileNotFoundError(f"File not found: {rel_path}")
+    try:
+        dir_fd = open_volume_dir(catalog, schema, volume_name, parts[:-1])
+    except FileNotFoundError:
+        raise FileNotFoundError(f"File not found: {rel_path}")
+    try:
+        try:
+            fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0), dir_fd=dir_fd)
+        except FileNotFoundError:
+            raise FileNotFoundError(f"File not found: {rel_path}")
+        except OSError as exc:
+            raise VolumePathError("Symbolic links are not followed.") from exc
+    finally:
+        os.close(dir_fd)
+    st = os.fstat(fd)
+    if not stat_mod.S_ISREG(st.st_mode):
+        os.close(fd)
+        raise VolumePathError("Only files can be downloaded.")
+    return fd, parts[-1], st.st_size
 
 
 def preview_volume_file(catalog: str, schema: str, volume_name: str, rel_path: str, limit: int = 10) -> Dict[str, Any]:

@@ -159,6 +159,8 @@ async def startup_event():
     _portal_publish.start()                                      # what the supplier portal may read, published every few seconds (own thread)
     asyncio.create_task(_portal_build.portal_watch_loop())       # supplier-portal copies made stale by a rule change: rebuilt at once
     asyncio.create_task(cron_scheduler_loop())
+    from web import grant_expiry as _grant_expiry
+    asyncio.create_task(_grant_expiry.expiry_loop())                # grants past their until date: deleted, audited GRANT_EXPIRED
     asyncio.create_task(pg_wire_module.sweep_loop())               # Postgres gateway sessions idle too long: ended
     if pg_wire_module.enabled():
         # The gateway sends no token while the file is missing, so only the studio's start can make it (not a request).
@@ -681,6 +683,7 @@ class CatalogPermissionRequest(BaseModel):
     user_id: Optional[str] = None
     username: Optional[str] = None
     permission: str = "READ"  # READ, WRITE, ADMIN
+    expires_at: Optional[str] = None  # until date (web/grant_expiry.py); None = no end
 
 
 # A hash nothing can match, checked whenever no real one is: an unknown username then costs as much time as a wrong password, so
@@ -2429,7 +2432,8 @@ async def grant_catalog_permission_endpoint(
         catalog_id=cat_id,
         target_user_id=target,
         permission=payload.permission,
-        granted_by_user=current_user
+        granted_by_user=current_user,
+        expires_at=payload.expires_at
     )
 
 
@@ -10135,6 +10139,58 @@ async def delete_volume_file_endpoint(
     return {"success": True, "message": f"Deleted '{path}'"}
 
 
+def _attachment_header(name: str) -> str:
+    """Content-Disposition for a download: a plain-ASCII fallback name (quotes, backslashes, control and non-ASCII characters
+    replaced) plus the exact name in RFC 5987 form."""
+    from urllib.parse import quote as _q
+    plain = "".join(ch if 32 <= ord(ch) < 127 and ch not in '"\\' else "_" for ch in name)[:150] or "download"
+    return f"attachment; filename=\"{plain}\"; filename*=UTF-8''{_q(name, safe='')}"
+
+
+@app.get("/api/volumes/{catalog}/{schema}/{volume_name}/download")
+async def download_volume_file_endpoint(catalog: str, schema: str, volume_name: str, path: str, request: Request):
+    """A volume file as an attachment, for anyone who may read the volume's catalog. Opened through the checked directory chain
+    without following links, sent as application/octet-stream (never rendered by the browser) and audited (VOLUME_DOWNLOAD)."""
+    from fastapi.responses import StreamingResponse
+    from web.volumes import open_volume_file
+    user = await resolve_principal(request)
+    rec = _volume_for(user, catalog, schema, volume_name, "READ")
+    try:
+        fd, name, size = await asyncio.to_thread(open_volume_file, rec["catalog"], rec["schema"], rec["name"], path)
+    except Exception as e:
+        _volume_errors(e, "downloading the volume file")
+
+    def _audit():
+        from web.governance import store
+        store.init_governance_db()
+        conn = store.get_db()
+        try:
+            store.write_audit(conn, user.get("username", "unknown"), "VOLUME_DOWNLOAD",
+                              f"volume:{rec['catalog']}.{rec['schema']}.{rec['name']}", {"path": path, "bytes": size})
+            conn.commit()
+        finally:
+            conn.close()
+    try:
+        await asyncio.to_thread(_audit)
+    except Exception:
+        os.close(fd)
+        logger.exception("volume download: the audit row could not be written")
+        raise HTTPException(status_code=500, detail="The download could not be recorded.")
+
+    def _chunks():
+        try:
+            while True:
+                block = os.read(fd, 1024 * 1024)
+                if not block:
+                    break
+                yield block
+        finally:
+            os.close(fd)
+    return StreamingResponse(_chunks(), media_type="application/octet-stream",
+                             headers={"Content-Disposition": _attachment_header(name), "Content-Length": str(size),
+                                      "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"})
+
+
 @app.get("/api/volumes/{catalog}/{schema}/{volume_name}/preview")
 async def preview_volume_file_endpoint(
     catalog: str,
@@ -10200,6 +10256,7 @@ class GroupMembersPayload(BaseModel):
 class GrantPayload(BaseModel):
     principal: str            # user:<id or username> | group:<id>
     permission: str
+    expires_at: Optional[str] = None      # until date (web/grant_expiry.py); None = no end
 
 
 def _groups_call(fn, *args, **kw):
@@ -10338,7 +10395,8 @@ async def set_grant_endpoint(resource_type: str, resource_id: str, payload: Gran
     from web import groups
     if not _may_manage_grants(current_user, resource_type, resource_id):
         raise HTTPException(status_code=403, detail="Only the owner or an administrator can share this.")
-    return _groups_call(groups.grant, resource_type, resource_id, payload.principal, payload.permission, current_user.get("username", "admin"))
+    return _groups_call(groups.grant, resource_type, resource_id, payload.principal, payload.permission, current_user.get("username", "admin"),
+                        expires_at=payload.expires_at)
 
 @app.delete("/api/grants/{resource_type}/{resource_id}")
 async def revoke_grant_endpoint(resource_type: str, resource_id: str, principal: str, current_user: Dict[str, Any] = Depends(get_current_user)):
