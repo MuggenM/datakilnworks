@@ -96,7 +96,11 @@ try:
 
         print("chart as an image")
         chart_card = page.locator("div.bg-dbx-panel:has(h4:has-text('Revenue by region'))").first
-        chart_card.hover(); chart_card.locator("[data-testid=widget-export] > button").click()
+        page.mouse.move(0, 0)
+        op = chart_card.locator("[data-testid=widget-export] > button").evaluate(
+            "b => { let o = 1; for (let e = b; e; e = e.parentElement) o *= parseFloat(getComputedStyle(e).opacity); return o; }")
+        check("the export button is visible without hovering (touch screens cannot hover)", op >= 0.5, op)
+        chart_card.locator("[data-testid=widget-export] > button").click()
         with page.expect_download(timeout=15000) as dl:
             chart_card.locator("button:has-text('PNG Image')").click()
         png_path = dl.value.path(); png = open(png_path, "rb").read()

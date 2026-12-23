@@ -105,12 +105,22 @@ with sync_playwright() as p:
     check("the date field is cleared after granting", page.locator("[data-testid=cat-grant-until]:visible").input_value() == "")
     page.evaluate("() => { const d = Alpine.$data(document.body); d.showCatalogPermissionsModal = false; d.openShare('schema', 'lake.dbo', 'dbo'); }")
     page.locator("[data-testid=share-dialog]").wait_for(state="visible", timeout=10000)
-    page.locator("[data-testid=share-until]").fill(day)
+    page.locator("[data-testid=share-until]").fill(f"{day[8:10]}/{day[5:7]}/{day[:4]}")      # day/month/year, as typed in Europe
     page.locator("[data-testid=share-search]").fill("handtest1")
     page.locator("[data-testid=share-result]:has-text('handtest1')").click()
     page.locator("[data-testid=share-grant-until]").wait_for(state="visible", timeout=10000)
     check("the Share dialog grants with an end date", page.locator("[data-testid=share-grant-until]").inner_text() == f"ends {ends}",
           page.locator("[data-testid=share-grant-until]").inner_text())
+    check("the date fields are text, not the browser's own date control (it shows the browser's language format)",
+          page.locator("[data-testid=share-until]").get_attribute("type") == "text"
+          and page.locator("[data-testid=cat-grant-until]").first.get_attribute("type") == "text")
+    page.locator("[data-testid=share-until]").fill("31.31.2026")
+    page.locator("[data-testid=share-search]").fill("handtest2")
+    page.locator("[data-testid=share-result]:has-text('handtest2')").click()
+    page.wait_for_function("() => Alpine.$data(document.body).shareDlg.error", timeout=10000)
+    check("a date that is no date is refused with a message, nothing shared",
+          "date" in page.locator("[data-testid=share-error]").inner_text().lower() and page.locator("[data-testid=share-grant]").count() == 1,
+          page.locator("[data-testid=share-error]").inner_text())
     page.locator("[data-testid=share-grant] select").select_option("MODIFY")
     page.wait_for_function("() => Alpine.$data(document.body).shareDlg.grants[0]?.permission === 'MODIFY'", timeout=10000)
     check("changing the permission keeps the end date", page.locator("[data-testid=share-grant-until]").inner_text() == f"ends {ends}")

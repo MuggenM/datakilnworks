@@ -3092,7 +3092,7 @@
                           <option value="WRITE">WRITE (Query, Ingest & Create Tables)</option>
                           <option value="ADMIN">ADMIN (Full Catalog Control)</option>
                         </select>
-                        <label class="flex items-center gap-1 text-[11px] text-slate-500" title="Optional: the last day of access (your local time). Empty = no end.">until <input type="date" x-model="newGrantUntil" data-testid="cat-grant-until" :min="dkwIsoLocal(new Date()).slice(0, 10)" class="bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-2 py-1 text-xs text-slate-900 dark:text-white"></label>
+                        <label class="flex items-center gap-1 text-[11px] text-slate-500" >until <span class="inline-flex items-center gap-1"><input type="text" x-model="newGrantUntil" data-testid="cat-grant-until" placeholder="YYYY-MM-DD" autocomplete="off" title="Optional: the last day of access (your local time), as 2026-12-31 or 31/12/2026. Empty = no end." class="w-28 bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-2 py-1 text-xs text-slate-900 dark:text-white"><button type="button" @click="const p = $refs.grantUntilPickA; p.value = grantDayIso(newGrantUntil) || ''; p.showPicker ? p.showPicker() : p.click()" title="Pick a day" class="px-1.5 py-1 text-slate-500 hover:text-amber-600 border border-slate-300 dark:border-dbx-border rounded"><i class="ph ph-calendar-blank"></i></button><input type="date" x-ref="grantUntilPickA" tabindex="-1" aria-hidden="true" class="sr-only" :min="dkwIsoLocal(new Date()).slice(0, 10)" @change="newGrantUntil = $event.target.value"></span></label>
                         <button @click="submitGrantPermission(selectedTable?.catalog || 'warehouse')" :disabled="isGrantingPerm || (newGrantKind === 'group' ? !newGrantGroup : !newGrantUser.trim())" data-testid="cat-grant-submit" class="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white rounded text-xs font-semibold flex items-center space-x-1.5 transition shadow-xs">
                           <i class="ph" :class="isGrantingPerm ? 'ph-spinner animate-spin' : 'ph-plus-circle'"></i>
                           <span>Grant Access</span>
@@ -6379,8 +6379,8 @@
                       <span class="text-[10px] text-slate-500 uppercase font-mono" x-show="widget.type !== 'text'" x-text="widget.type"></span>
                     </div>
                   </div>
-                  <div class="flex items-center space-x-1 opacity-0 group-hover:opacity-100 transition">
-                    <!-- Export Dropdown -->
+                  <div class="flex items-center space-x-1 opacity-70 hover:opacity-100 group-hover:opacity-100 focus-within:opacity-100 transition">
+                    <!-- Export Dropdown (always visible: a touch screen cannot hover) -->
                     <div class="relative" x-data="{ exportOpen: false }" x-show="widget.type !== 'text' && !widget.result?.portal_preview" data-testid="widget-export">
                       <button @click="exportOpen = !exportOpen" class="text-slate-500 hover:text-blue-400 p-1 rounded transition" title="Export Data">
                         <i class="ph ph-download text-xs"></i>
@@ -12399,11 +12399,11 @@
           <input type="text" x-model="shareDlg.q" @input.debounce.250ms="searchSharePrincipals()" placeholder="Group name, or 2+ letters of a user name" data-testid="share-search" class="flex-1 w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-2.5 py-1.5 text-slate-900 dark:text-white">
           <select x-model="shareDlg.perm" data-testid="share-perm" class="bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-2 py-1.5">
             <template x-for="p in shareDlg.permissions" :key="p"><option :value="p" x-text="p"></option></template></select>
-          <input type="date" x-model="shareDlg.until" data-testid="share-until" :min="dkwIsoLocal(new Date()).slice(0, 10)" title="Optional: the last day of access (your local time). Empty = no end." class="bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-2 py-1.5">
+          <span class="inline-flex items-center gap-1"><input type="text" x-model="shareDlg.until" data-testid="share-until" placeholder="YYYY-MM-DD" autocomplete="off" title="Optional: the last day of access (your local time), as 2026-12-31 or 31/12/2026. Empty = no end." class="w-28 bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-2 py-1.5"><button type="button" @click="const p = $refs.shareUntilPick; p.value = grantDayIso(shareDlg.until) || ''; p.showPicker ? p.showPicker() : p.click()" title="Pick a day" class="px-1.5 py-1 text-slate-500 hover:text-amber-600 border border-slate-300 dark:border-dbx-border rounded"><i class="ph ph-calendar-blank"></i></button><input type="date" x-ref="shareUntilPick" tabindex="-1" aria-hidden="true" class="sr-only" :min="dkwIsoLocal(new Date()).slice(0, 10)" @change="shareDlg.until = $event.target.value"></span>
         </div>
         <div class="max-h-40 overflow-y-auto divide-y divide-slate-100 dark:divide-dbx-border/40">
           <template x-for="r in shareDlg.results" :key="r.principal">
-            <button @click="setShareGrant(r.principal, shareDlg.perm, grantUntilIso(shareDlg.until))" class="w-full text-left py-1.5 px-1 hover:bg-slate-100 dark:hover:bg-dbx-hover/40 flex items-center justify-between" data-testid="share-result">
+            <button @click="shareGrantNew(r.principal)" class="w-full text-left py-1.5 px-1 hover:bg-slate-100 dark:hover:bg-dbx-hover/40 flex items-center justify-between" data-testid="share-result">
               <span><span class="font-semibold" x-text="r.name"></span> <span x-show="r.display_name" class="text-slate-400" x-text="'· ' + r.display_name"></span></span>
               <span class="text-[10px] text-slate-500" x-text="r.type === 'group' ? (r.member_count + ' members') : 'user'"></span>
             </button>
@@ -16809,7 +16809,7 @@
             <option value="WRITE">WRITE (Query, Ingest & Create)</option>
             <option value="ADMIN">ADMIN (Full Catalog Control)</option>
           </select>
-          <label class="flex items-center gap-1 text-[11px] text-slate-500" title="Optional: the last day of access (your local time). Empty = no end.">until <input type="date" x-model="newGrantUntil" data-testid="cat-grant-until" :min="dkwIsoLocal(new Date()).slice(0, 10)" class="bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-2 py-1 text-xs text-slate-900 dark:text-white"></label>
+          <label class="flex items-center gap-1 text-[11px] text-slate-500" >until <span class="inline-flex items-center gap-1"><input type="text" x-model="newGrantUntil" data-testid="cat-grant-until" placeholder="YYYY-MM-DD" autocomplete="off" title="Optional: the last day of access (your local time), as 2026-12-31 or 31/12/2026. Empty = no end." class="w-28 bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-2 py-1 text-xs text-slate-900 dark:text-white"><button type="button" @click="const p = $refs.grantUntilPickB; p.value = grantDayIso(newGrantUntil) || ''; p.showPicker ? p.showPicker() : p.click()" title="Pick a day" class="px-1.5 py-1 text-slate-500 hover:text-amber-600 border border-slate-300 dark:border-dbx-border rounded"><i class="ph ph-calendar-blank"></i></button><input type="date" x-ref="grantUntilPickB" tabindex="-1" aria-hidden="true" class="sr-only" :min="dkwIsoLocal(new Date()).slice(0, 10)" @change="newGrantUntil = $event.target.value"></span></label>
           <button @click="submitGrantPermission(activeCatalogForPerms)" data-testid="cat-grant-submit" :disabled="isGrantingPerm || (newGrantKind === 'group' ? !newGrantGroup : !newGrantUser.trim())" class="px-3.5 py-1.5 bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white rounded text-xs font-semibold flex items-center space-x-1.5 transition shadow-xs">
             <i class="ph" :class="isGrantingPerm ? 'ph-spinner animate-spin' : 'ph-plus-circle'"></i>
             <span>Grant Access</span>
@@ -22560,17 +22560,40 @@
 
         // An until date (web/grant_expiry.py): the picked day is the last day of access in the viewer's own time, so the page sends the
         // next local midnight as an exact UTC time; the server stores UTC and the lists show it back in local time.
-        grantUntilIso(day) {
+        // The until fields are text (a browser date field shows the browser's language format, e.g. mm/dd/yyyy): 2026-12-31 or
+        // 31/12/2026 (also 31-12-2026, 31.12.2026). '' = no date, null = not a date.
+        grantDayIso(text) {
+          const t = String(text || '').trim();
+          if (!t) return '';
+          let m = t.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/), y, mo, d;
+          if (m) { [y, mo, d] = [m[1], m[2], m[3]].map(Number); }
+          else if ((m = t.match(/^(\d{1,2})[\/.\-](\d{1,2})[\/.\-](\d{4})$/))) { [d, mo, y] = [m[1], m[2], m[3]].map(Number); }
+          else return null;
+          const dt = new Date(y, mo - 1, d);
+          if (dt.getFullYear() !== y || dt.getMonth() !== mo - 1 || dt.getDate() !== d) return null;
+          return dkwIsoLocal(dt).slice(0, 10);
+        },
+
+        // The picked day is the last day of access in the viewer's own time: the next local midnight goes to the server as UTC.
+        // Throws for text that is no date, so nothing is granted with a wrong end.
+        grantUntilIso(text) {
+          const day = this.grantDayIso(text);
+          if (day === null) throw new Error('The until date is not a date: write it as 2026-12-31 or 31/12/2026.');
           if (!day) return null;
-          const [y, m, d] = String(day).split('-').map(Number);
-          const end = new Date(y, m - 1, d + 1);
-          return isNaN(end.getTime()) ? null : end.toISOString();
+          const [y, m, d] = day.split('-').map(Number);
+          return new Date(y, m - 1, d + 1).toISOString();
         },
 
         grantEndsText(stored) {
           if (!stored) return '';
           const t = new Date(String(stored).replace(' ', 'T') + 'Z');
           return isNaN(t.getTime()) ? String(stored) : dkwIsoLocal(t).slice(0, 16);
+        },
+
+        shareGrantNew(principal) {
+          let until;
+          try { until = this.grantUntilIso(this.shareDlg.until); } catch (e) { this.shareDlg.error = e.message; return; }
+          return this.setShareGrant(principal, this.shareDlg.perm, until);
         },
 
         async setShareGrant(principal, permission, expires_at = null) {
@@ -22992,6 +23015,8 @@
         async submitGrantPermission(catId) {
           const isGroup = this.newGrantKind === 'group';
           if (!catId || (isGroup ? !this.newGrantGroup : !this.newGrantUser.trim())) return;
+          let until;
+          try { until = this.grantUntilIso(this.newGrantUntil); } catch (e) { this.showToast(e.message, 'error'); return; }
           this.isGrantingPerm = true;
           const label = isGroup ? ((this.groupsList.find(g => g.id === this.newGrantGroup) || {}).name || 'group') : this.newGrantUser.trim();
           try {
@@ -22999,7 +23024,7 @@
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ ...(isGroup ? { user_id: 'group:' + this.newGrantGroup } : { username: this.newGrantUser.trim() }),
-                                     permission: this.newGrantPermission, expires_at: this.grantUntilIso(this.newGrantUntil) })
+                                     permission: this.newGrantPermission, expires_at: until })
             });
             const data = await res.json();
             if (!res.ok) {
