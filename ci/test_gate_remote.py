@@ -42,5 +42,21 @@ check("it starts the gate detached, with the job count", "setsid" in s and "--ga
 check("the script is valid bash", subprocess.run(["bash", "-n"], input=s, text=True).returncode == 0)
 check("a folder with spaces stays one word", "'my ci'" in gr.start_script("development", "my ci", "https://x/y.git", 4))
 
+print("free memory")
+GB = 1024 * 1024          # /proc/meminfo counts kB
+def meminfo(avail_gb, total_gb=124):
+    return f"MemTotal: {total_gb * GB} kB\nMemFree: 1000 kB\nMemAvailable: {avail_gb * GB} kB\n"
+TOP = "  RSS COMMAND\n23700000 llama-server\n 120000 unsloth\n  90000 dockerd\n"
+low = gr.memory_problem(meminfo(2), TOP, min_gb=48)
+check("too little free memory refuses to start", low is not None, low)
+check("...says how much is free and how much the gate needs", low and "2 GB" in low and "48 GB" in low, low)
+check("...names the biggest programs (the model server)", low and "llama-server" in low, low)
+check("...and how to go on anyway", low and "--min-free-gb 0" in low, low)
+check("enough free memory is fine", gr.memory_problem(meminfo(70), TOP, min_gb=48) is None)
+check("--min-free-gb 0 switches the check off", gr.memory_problem(meminfo(2), TOP, min_gb=0) is None)
+check("an answer without MemAvailable does not block the gate", gr.memory_problem("garbage", TOP, min_gb=48) is None)
+check("the default is DKW_GATE_MIN_FREE_GB, else 48", gr.min_free_gb({"DKW_GATE_MIN_FREE_GB": "30"}) == 30 and gr.min_free_gb({}) == 48)
+check("a bad DKW_GATE_MIN_FREE_GB falls back to 48", gr.min_free_gb({"DKW_GATE_MIN_FREE_GB": "lots"}) == 48)
+
 print(f"\n{len(FAIL)} FAILED: {FAIL}" if FAIL else "\nALL PASSED")
 sys.exit(1 if FAIL else 0)
