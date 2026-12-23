@@ -8,6 +8,10 @@ runs the 157 jobs in ~20 minutes. It gates what ORIGIN has, so push first; the g
     ci/gate_remote.py --check [REF]      exit 0 when origin/REF has passed the gate there
     ci/gate_remote.py -j 10              jobs at once there (default 10; at most 3 browser tests among them, run_local's default)
 
+Before it starts a gate it checks the machine's free memory (MemAvailable): below --min-free-gb (DKW_GATE_MIN_FREE_GB, default 48) it
+refuses and names the biggest programs there. A model server holding the memory failed 4 jobs of one run (Ray out of memory, the kind
+cluster, two browser tests losing their studio); --min-free-gb 0 skips the check.
+
 The machine: --host, else DKW_GATE_HOST, else the first line of ci/.local/gate-host (git-ignored), an SSH name from ~/.ssh/config.
 It needs Docker (rootful is fine), git, python3 and, once, Chromium's system packages (ci/README.md). The checkout there
 (--dir, default ~/datakilnworks-ci) is cloned from origin on the first run and moved to origin/REF on every run: do not work in it.
@@ -45,6 +49,47 @@ def push_problem(ref, local, remote):
     if local and local != remote:
         return f"your {ref} ({local[:9]}) is not what origin has ({remote[:9]}): push first (the gate tests what origin has)"
     return None
+
+
+DEFAULT_MIN_FREE_GB = 48
+
+
+def min_free_gb(env=os.environ):
+    try:
+        return max(0, int(env.get("DKW_GATE_MIN_FREE_GB", DEFAULT_MIN_FREE_GB)))
+    except ValueError:
+        return DEFAULT_MIN_FREE_GB
+
+
+def memory_problem(meminfo, top, min_gb):
+    """A message when the machine has less than `min_gb` GB available (from /proc/meminfo's text), else None. `top` is
+    `ps -eo rss,comm --sort=-rss` output, for naming what holds the memory. An unreadable answer never blocks the gate."""
+    if not min_gb:
+        return None
+    m = re.search(r"^MemAvailable:\s+(\d+)\s*kB", meminfo or "", re.M)
+    if not m:
+        return None
+    free = int(m.group(1)) / (1024 * 1024)
+    if free >= min_gb:
+        return None
+    big = []
+    for line in (top or "").splitlines()[1:]:
+        parts = line.split(None, 1)
+        if len(parts) == 2 and parts[0].isdigit() and int(parts[0]) >= 1024 * 1024:   # 1 GB or more
+            big.append(f"{parts[1].strip()} ({int(parts[0]) / (1024 * 1024):.0f} GB)")
+    held = (" The biggest programs there: " + ", ".join(big[:5]) + ".") if big else ""
+    return (f"Only {free:.0f} GB of memory is free on the gate machine; the gate needs {min_gb} GB.{held} "
+            f"Stop what holds it (a model server?) and run this again, or pass --min-free-gb 0 to start anyway.")
+
+
+def free_memory_problem(host, min_gb):
+    if not min_gb:
+        return None
+    r = _ssh(host, "cat /proc/meminfo; echo ---DKW---; ps -eo rss,comm --sort=-rss | head -8", capture_output=True)
+    if r.returncode:
+        return None
+    meminfo, _, top = (r.stdout or "").partition("---DKW---")
+    return memory_problem(meminfo, top.strip("\n"), min_gb)
 
 
 def _qdir(d):
@@ -120,6 +165,8 @@ def main(argv=None):
     ap.add_argument("--host")
     ap.add_argument("--dir", default=DEFAULT_DIR)
     ap.add_argument("-j", "--jobs", type=int, default=10)
+    ap.add_argument("--min-free-gb", type=int, default=None, help=f"refuse to start below this much free memory there (default "
+                    f"DKW_GATE_MIN_FREE_GB or {DEFAULT_MIN_FREE_GB}; 0 = no check)")
     g = ap.add_mutually_exclusive_group()
     g.add_argument("--detach", action="store_true", help="start and return")
     g.add_argument("--follow", action="store_true", help="follow the gate running there")
@@ -151,6 +198,10 @@ tail -n 15 ci/.local/gate.out 2>/dev/null""").returncode
     if problem:
         print(problem)
         return 2
+    low = free_memory_problem(host, min_free_gb() if a.min_free_gb is None else max(0, a.min_free_gb))
+    if low:
+        print(low)
+        return 3
     url = _git("remote", "get-url", "origin") or ""
     url = re.sub(r"^git@github\.com:", "https://github.com/", url)
     r = _ssh(host, start_script(a.ref, a.dir, url, a.jobs))
