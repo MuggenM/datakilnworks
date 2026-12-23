@@ -907,8 +907,8 @@
   <header class="h-12 bg-dbx-sidebar border-b border-dbx-border flex items-center justify-between px-2 md:px-4 select-none shrink-0 z-20">
     <!-- Left branding -->
     <div class="flex items-center space-x-2 md:space-x-3 min-w-0">
-      <!-- Phone: the left menu is a drawer -->
-      <button type="button" @click="navOpen = !navOpen" data-testid="nav-toggle" class="md:hidden p-1.5 bg-dbx-panel hover:bg-dbx-hover rounded border border-dbx-border text-slate-300 flex items-center justify-center" :aria-expanded="navOpen" aria-label="Menu" title="Menu">
+      <!-- The left menu: a drawer on a phone, a column that folds away from 768 px (md) -->
+      <button type="button" @click="toggleNav()" data-testid="nav-toggle" class="p-1.5 bg-dbx-panel hover:bg-dbx-hover rounded border border-dbx-border text-slate-300 flex items-center justify-center" :aria-expanded="navWide() ? !navCollapsed : navOpen" aria-label="Menu" :title="navWide() ? (navCollapsed ? 'Show the menu' : 'Hide the menu') : 'Menu'">
         <i class="ph text-base" :class="navOpen ? 'ph-x' : 'ph-list'"></i>
       </button>
       <!-- DataKilnWorks Original Emblem: The Geometric Forge Prism -->
@@ -1146,7 +1146,7 @@
     <div x-show="navOpen" x-cloak @click="navOpen = false" data-testid="nav-backdrop" class="md:hidden fixed inset-x-0 top-12 bottom-0 bg-black/50 z-30"></div>
 
     <!-- Left Navigation Sidebar: fixed column from 768 px (md), a drawer below -->
-    <aside class="w-56 bg-dbx-sidebar border-r border-dbx-border flex flex-col justify-between py-2 select-none shrink-0 overflow-y-auto fixed top-12 bottom-0 left-0 z-40 transition-transform duration-200 md:static md:z-auto md:translate-x-0 md:transition-none" :class="navOpen ? 'translate-x-0 shadow-2xl md:shadow-none' : '-translate-x-full'" @click="if ($event.target.closest('button')) navOpen = false">
+    <aside class="w-56 bg-dbx-sidebar border-r border-dbx-border flex flex-col justify-between py-2 select-none shrink-0 overflow-y-auto fixed top-12 bottom-0 left-0 z-40 transition-transform duration-200 md:static md:z-auto md:translate-x-0 md:transition-none" :class="(navOpen ? 'translate-x-0 shadow-2xl md:shadow-none' : '-translate-x-full') + (navCollapsed ? ' md:hidden' : '')" @click="if ($event.target.closest('button')) navOpen = false">
       <!-- A release approver (supplier portal) reaches only the release review in the studio (_approver_gate in app.py) -->
       <div x-show="currentUser?.role === 'release_approver'" class="space-y-0.5 px-2" data-testid="approver-nav">
         <div class="px-2.5 py-1 text-[10px] font-bold tracking-wider text-slate-500 uppercase">Supplier portal</div>
@@ -2313,12 +2313,12 @@
       <div x-show="currentView === 'catalog'" class="flex-1 flex overflow-hidden">
         <!-- Catalog Navigation Tree Pane -->
         <div class="w-80 bg-dbx-panel border-r border-dbx-border flex flex-col shrink-0">
-          <div class="p-3 border-b border-dbx-border flex items-center justify-between">
-            <div class="flex items-center space-x-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200">
+          <div class="p-3 border-b border-dbx-border flex flex-wrap items-center justify-between gap-y-1.5">
+            <div class="flex items-center space-x-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200 mr-2">
               <i class="ph ph-tree-structure text-sm text-dbx-blue"></i>
               <span>Catalog</span>
             </div>
-            <div class="flex items-center space-x-1">
+            <div class="flex flex-wrap items-center justify-end gap-1 ml-auto" data-testid="catalog-toolbar">
               <button @click="toggleAllSchemas()" class="text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white text-xs p-1 rounded hover:bg-slate-100 dark:hover:bg-dbx-hover transition" :title="allSchemasExpanded ? 'Collapse All Schemas' : 'Expand All Schemas'">
                 <i class="ph" :class="allSchemasExpanded ? 'ph-arrows-in-line-vertical' : 'ph-arrows-out-line-vertical'"></i>
               </button>
@@ -19438,7 +19438,14 @@
   function dataKilnWorks() {
       return {
         currentView: localStorage.getItem('dbx_current_view') || 'workspace',
-        navOpen: false,                       // the left menu as a drawer below 768 px (md); always shown above
+        navOpen: false,                       // the left menu as a drawer below 768 px (md)
+        navCollapsed: (() => { try { return localStorage.getItem('dkwNavCollapsed') === '1'; } catch (e) { return false; } })(),   // folded away from 768 px
+        navWide() { return window.matchMedia('(min-width: 768px)').matches; },
+        toggleNav() {
+          if (!this.navWide()) { this.navOpen = !this.navOpen; return; }
+          this.navCollapsed = !this.navCollapsed;
+          try { localStorage.setItem('dkwNavCollapsed', this.navCollapsed ? '1' : '0'); } catch (e) {}
+        },
         activeCatalogTab: 'schema',
         semKnow: { open: false, loading: false, error: '', data: null, tab: 'examples', form: { kind: 'examples', id: null }, formOpen: false, saving: false, test: { running: false, result: '', error: '' } },
         semDesc: { loading: false, error: '', data: null, edit: { description: '', synonyms: '', columns: {} }, saving: false, saved: false, ref: '' },
