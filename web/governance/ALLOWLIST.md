@@ -44,6 +44,7 @@ reason it does not need to. `file.py::*` covers every function in a file.
 | semantics.py::table_description | sqlite | Business-definitions store: reads one table's descriptions (the route checks that the caller may read the table) |
 | semantics.py::tables_of_query | sqlite | Parses an example's SQL with sqlglot to list its tables; executes nothing |
 | quality.py::_check_condition | sqlite | Parses a custom rule's condition to validate it; executes nothing |
+| quality.py::_condition_sql | sqlite | Writes a stored condition back through sqlglot before a check runs it; executes nothing (the check query is governed in `_governed`) |
 | quality.py::_ensure_table_row | sqlite | Quality-check store (quality.db): creates a table's check-set row; no warehouse data |
 | quality.py::due_refs | sqlite | Quality-check store: reads the schedules to find the tables that are due |
 | quality.py::_governed | executor | Runs a quality rule's query: `_governed_sql` applies `enforce_sql_permissions` and `gateway.govern_sql` as the checks' owner first |

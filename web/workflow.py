@@ -410,7 +410,10 @@ def execute_task(task: Dict[str, Any], conn, principal=None) -> Dict[str, Any]:
                 # The same text whether or not the table exists, is readable or has checks: a run writes the table's state and
                 # sends its messages, which needs the right to set the checks up (as Run now does).
                 raise ValueError(f"The job's owner may not run the quality checks of {ref}: that needs the right to manage its catalog.")
-            out = quality.run_table(ref, account, f"job:{task.get('_job_id') or ''}")
+            limit = task.get("_timeout") or 0
+            # stop the checks a little before the step is abandoned, so the run is recorded and the table freed for a retry
+            out = quality.run_table(ref, account, f"job:{task.get('_job_id') or ''}",
+                                    timeout_s=max(0.5, limit - min(2.0, limit * 0.2)) if limit else None)
             quality.after_run(ref, out)
             texts = {r["id"]: r["text"] for r in quality.list_rules(ref)}
             bad = [f"{texts.get(r['rule_id'], r['rule_id'])}: {r['status']}" + (f" ({r['message']})" if r.get("message") else "")
@@ -1146,6 +1149,7 @@ def mark_orphaned_runs() -> int:
 # ---------------------------------------------------------------- one attempt, with retries
 
 def _run_attempt(task: Dict[str, Any], conn, principal, timeout: int) -> Dict[str, Any]:
+    task["_timeout"] = timeout or 0                        # a step that can stop itself (quality) does so before it is abandoned
     if not timeout:
         return execute_task(task, conn, principal=principal)
     ex = concurrent.futures.ThreadPoolExecutor(max_workers=1)

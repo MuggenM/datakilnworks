@@ -8,6 +8,8 @@ import json
 import logging
 import os
 import sqlite3
+import threading
+import time
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -133,7 +135,18 @@ def _check_condition(cond: str, columns: Dict[str, str]) -> str:
     for col in node.find_all(exp.Column):
         if col.table or col.name.lower() not in names:
             raise QualityError(f"the table has no column {col.sql()!r}")
-    return text
+    return node.sql(dialect="duckdb")
+
+
+def _condition_sql(cond: str) -> str:
+    """The stored condition as the engine must read it: written back by sqlglot (rules saved before that kept a trailing comment,
+    which commented out the rest of the check's query)."""
+    import sqlglot
+    from sqlglot import exp
+    try:
+        return sqlglot.parse_one(cond, read="duckdb", into=exp.Condition).sql(dialect="duckdb")
+    except Exception:
+        raise QualityError("the condition cannot be read; save the rule again") from None
 
 
 def clean_rule(data: Dict[str, Any], columns: Dict[str, str]) -> Dict[str, Any]:
@@ -399,8 +412,16 @@ def _hours_since(value: Any) -> float:
     return round(max(0.0, (now - value).total_seconds() / 3600), 1)
 
 
-def _measure(rule: Dict[str, Any], ref: str, owner: Dict[str, Any], cur) -> Tuple[Any, bool]:
-    """(measured value, passes) of one rule; QualityError when it cannot run."""
+_NUMBER_TYPES = ("TINYINT", "SMALLINT", "INTEGER", "BIGINT", "HUGEINT", "UTINYINT", "USMALLINT", "UINTEGER", "UBIGINT", "UHUGEINT",
+                 "FLOAT", "REAL", "DOUBLE", "DECIMAL", "NUMERIC", "INT")
+
+
+def _is_number_type(t: Optional[str]) -> bool:
+    return bool(t) and str(t).upper().split("(")[0].strip() in _NUMBER_TYPES
+
+
+def _measure(rule: Dict[str, Any], ref: str, owner: Dict[str, Any], cur, types: Optional[Dict[str, str]] = None) -> Tuple[Any, bool]:
+    """(measured value, passes) of one rule; QualityError when it cannot run. `types`: the table's column types (name -> type)."""
     kind, p, t = rule["kind"], rule["params"], _table_sql(ref)
     c = quote(rule["column"]) if rule.get("column") else None
     if kind == "row_count":
@@ -422,11 +443,24 @@ def _measure(rule: Dict[str, Any], ref: str, owner: Dict[str, Any], cur) -> Tupl
         n = _governed(f"SELECT count(*) FROM {t} WHERE {c} IS NOT NULL AND ({' OR '.join(sides)})", owner, cur)[0][0]
         return n, n == 0
     if kind == "accepted_values":
-        vals = ", ".join(_literal(v) for v in p["values"])
-        n = _governed(f"SELECT count(*) FROM {t} WHERE {c} IS NOT NULL AND CAST({c} AS VARCHAR) NOT IN ({vals})", owner, cur)[0][0]
+        ctype = next((v for k, v in (types or {}).items() if k.lower() == rule["column"].lower()), None)
+        if _is_number_type(ctype):
+            # '1' accepts 1.0: compared as numbers; a listed value that is no number cannot match a number
+            nums = []
+            for v in p["values"]:
+                try:
+                    f = float(v)
+                except ValueError:
+                    continue
+                if f == f and f not in (float("inf"), float("-inf")):
+                    nums.append(f)
+            cond = f"CAST({c} AS DOUBLE) NOT IN ({', '.join(_literal(x) for x in dict.fromkeys(nums))})" if nums else "true"
+        else:
+            cond = f"CAST({c} AS VARCHAR) NOT IN ({', '.join(_literal(v) for v in p['values'])})"
+        n = _governed(f"SELECT count(*) FROM {t} WHERE {c} IS NOT NULL AND {cond}", owner, cur)[0][0]
         return n, n == 0
     if kind == "custom":
-        n = _governed(f"SELECT count(*) FROM {t} WHERE NOT coalesce(({p['condition']}), false)", owner, cur)[0][0]
+        n = _governed(f"SELECT count(*) FROM {t} WHERE NOT coalesce(({_condition_sql(p['condition'])}), false)", owner, cur)[0][0]
         return n, n == 0
     if kind == "freshness":
         if c:
@@ -481,9 +515,10 @@ def _state_of(statuses: List[str]) -> str:
     return "OK" if statuses else "UNKNOWN"
 
 
-def run_table(ref: str, account: Dict[str, Any], triggered_by: str) -> Dict[str, Any]:
+def run_table(ref: str, account: Dict[str, Any], triggered_by: str, timeout_s: Optional[float] = None) -> Dict[str, Any]:
     """Run every rule of the table now as `account` (re-resolved). {run_id, state, old_state, results: [{rule_id, status, value,
-    message}]}. QualityError when the table has no checks or a run of it is going on."""
+    message}]}. QualityError when the table has no checks or a run of it is going on. With `timeout_s`, a run still going after
+    that many seconds has its query interrupted and every rule not done yet is ERROR; the run is recorded and the table freed."""
     ref = _ref(ref)
     with _conn() as c:
         got = c.execute("UPDATE quality_tables SET running = 1 WHERE ref = ? AND running = 0", (ref,)).rowcount
@@ -491,9 +526,13 @@ def run_table(ref: str, account: Dict[str, Any], triggered_by: str) -> Dict[str,
             exists = c.execute("SELECT 1 FROM quality_tables WHERE ref = ?", (ref,)).fetchone()
             raise QualityError("the checks of this table are running already" if exists else "this table has no quality checks")
         old_state = c.execute("SELECT state FROM quality_tables WHERE ref = ?", (ref,)).fetchone()[0]
+    t_start = time.monotonic()
     started = _now()
     results: List[Dict[str, Any]] = []
     duck = None
+    timer = None
+    out_of_time = threading.Event()
+    late = "the checks ran out of time"
     try:
         rules = list_rules(ref)
         problem = None
@@ -506,6 +545,20 @@ def run_table(ref: str, account: Dict[str, Any], triggered_by: str) -> Dict[str,
                 raise QualityError("the checks' owner may not read this table")
             duck = _open_connection()
             cur = duck.con.cursor()
+            if timeout_s:
+                def _stop():
+                    out_of_time.set()
+                    try:
+                        cur.interrupt()
+                    except Exception:
+                        pass
+                left = timeout_s - (time.monotonic() - t_start)
+                if left <= 0:
+                    _stop()
+                else:
+                    timer = threading.Timer(left, _stop)
+                    timer.daemon = True
+                    timer.start()
             try:
                 cols = table_columns(ref, owner, cur)
             except QualityError:
@@ -522,18 +575,25 @@ def run_table(ref: str, account: Dict[str, Any], triggered_by: str) -> Dict[str,
             problem = f"the checks could not start ({type(exc).__name__})"
         for rule in rules:
             status, value, message = "ERROR", None, problem
-            if problem is None:
+            if problem is None and out_of_time.is_set():
+                message = late
+            elif problem is None:
                 try:
                     if rule.get("column") and not any(k.lower() == rule["column"].lower() for k in cols):
                         raise QualityError(f"the column {rule['column']} is no longer in the table")
                     hidden = [k for k in _rule_columns(rule, cols) if k.lower() in masked]
                     if hidden:
                         raise QualityError(f"the column {hidden[0]} is masked for the checks' owner, so the rule cannot check it")
-                    value, ok = _measure(rule, ref, owner, cur)
+                    value, ok = _measure(rule, ref, owner, cur, cols)
                     status, message = ("PASS" if ok else "FAIL"), None
+                    if out_of_time.is_set():
+                        status, value, message = "ERROR", None, late
                 except QualityError as exc:
-                    message = str(exc)
+                    message = late if out_of_time.is_set() else str(exc)
                 except Exception as exc:
+                    if out_of_time.is_set():
+                        results.append({"rule_id": rule["id"], "status": "ERROR", "value": None, "message": late})
+                        continue
                     logger.info("quality: rule %s on %s failed: %s", rule["id"], ref, exc)
                     message = f"the check's query failed ({type(exc).__name__})"
             results.append({"rule_id": rule["id"], "status": status, "value": value, "message": message})
@@ -555,6 +615,8 @@ def run_table(ref: str, account: Dict[str, Any], triggered_by: str) -> Dict[str,
                 c.executemany("DELETE FROM quality_runs WHERE id = ?", [(r,) for r in old])
         return {"run_id": run_id, "state": state, "old_state": old_state, "results": results}
     finally:
+        if timer is not None:
+            timer.cancel()
         if duck is not None:
             try:
                 duck.close()
@@ -651,7 +713,9 @@ def view(ref: str, user: Dict[str, Any]) -> Dict[str, Any]:
                              (rule["id"],)).fetchall()
             items = []
             for h in hist:
-                item = {"at": h["started_at"], "status": h["status"], "message": h["message"]}
+                # the reason can name a policy or describe what the owner may see: managers only
+                msg = h["message"] if manage else ("the check could not run" if h["status"] == "ERROR" else None)
+                item = {"at": h["started_at"], "status": h["status"], "message": msg}
                 if values:
                     item["value"] = h["value"]
                 items.append(item)

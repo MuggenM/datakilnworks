@@ -420,6 +420,62 @@ finally:
 check("a failing connection records a run with ERROR", ok, out)
 check("...and does not leave the table marked as running", not quality._table_row(REF)["running"])
 
+print("7. follow-ups")
+import time as _t
+for r_ in quality.list_rules(REF):
+    quality.delete_rule(r_["id"], ADMIN)
+# a custom condition ending in a comment is stored as SQL the engine reads the same way
+rc = quality.add_rule(REF, {"kind": "custom", "params": {"condition": "amount >= 0 --"}}, ADMIN)
+stored = quality.list_rules(REF)[0]["params"]["condition"]
+check("a trailing comment is not stored", "--" not in stored, stored)
+out = quality.run_table(REF, ADMIN, "test")
+check("...and the rule runs instead of failing every time", out["results"][0]["status"] == "PASS", out["results"])
+quality.delete_rule(quality.list_rules(REF)[0]["id"], ADMIN)
+
+# only a manager reads why a rule could not run (the text can name a policy or describe the owner's view)
+quality.add_rule(REF, {"kind": "not_null", "column": "customer_id"}, ADMIN)
+pol = policies.create_policy({"name": "Mask ids 3", "tag_key": "pii", "mask_type": "null", "except_roles": ["admin"]}, "admin")
+quality.run_table(REF, BOB, "test")
+mine = quality.view(REF, ADMIN)["rules"][0]["last"]
+theirs = quality.view(REF, BOB)["rules"][0]["last"]
+check("a manager sees why a rule could not run", mine["status"] == "ERROR" and "masked" in (mine["message"] or ""), mine)
+check("...a reader only that it could not run", theirs["status"] == "ERROR" and "masked" not in (theirs.get("message") or "") and theirs.get("message"), theirs)
+policies.delete_policy(pol["id"], "admin")
+quality.delete_rule(quality.list_rules(REF)[0]["id"], ADMIN)
+
+# accepted values on a number column compare as numbers
+write_deltalake(f"{WH}/dbo/nums", pa.table({"x": [1.0, 2.0, None]}))
+quality.add_rule("warehouse.dbo.nums", {"kind": "accepted_values", "column": "x", "params": {"values": ["1", "2"]}}, ADMIN)
+out = quality.run_table("warehouse.dbo.nums", ADMIN, "test")
+check("'1' and '2' accept the numbers 1.0 and 2.0", out["results"][0]["status"] == "PASS", out["results"])
+quality.update_rule(quality.list_rules("warehouse.dbo.nums")[0]["id"], {"kind": "accepted_values", "column": "x", "params": {"values": ["1", "abc"]}}, ADMIN)
+out = quality.run_table("warehouse.dbo.nums", ADMIN, "test")
+check("...and 2.0 is still refused when only 1 (and a word) is listed", out["results"][0]["status"] == "FAIL" and out["results"][0]["value"] == 1, out["results"])
+
+# a run that takes too long is stopped, recorded and frees the table for the next run
+quality.add_rule(REF, {"kind": "row_count", "params": {"min": 1}}, ADMIN)
+quality.add_rule(REF, {"kind": "unique", "column": "order_id"}, ADMIN)
+slow_orig = quality._measure
+def slow(rule, ref, owner, cur, *a, **k):
+    cur.execute("SELECT count(*) FROM range(100000000000) a")
+    return slow_orig(rule, ref, owner, cur, *a, **k)
+quality._measure = slow
+try:
+    t0 = _t.time()
+    out = quality.run_table(REF, ADMIN, "test", timeout_s=2)
+    took = _t.time() - t0
+    check("a run is stopped at its time limit", took < 15, round(took, 1))
+    check("...its rules are ERROR, saying it ran out of time", all(r["status"] == "ERROR" and "time" in (r["message"] or "") for r in out["results"]), out["results"])
+    check("...and the table is free again", not quality._table_row(REF)["running"])
+    wf.create_or_update_job({"id": "qslow", "name": "qslow", "enabled": True, "created_by": "admin",
+                             "tasks": [{"id": "q", "name": "q", "type": "quality", "timeout_seconds": 3, "parameters": {"table": REF}}]})
+    res = wf.run_pipeline("qslow")
+    check("a job step over its time limit fails", res["task_runs"][0]["status"] == "FAILED", res["task_runs"][0])
+    _t.sleep(1)
+    check("...and the checks can run again at once", not quality._table_row(REF)["running"])
+finally:
+    quality._measure = slow_orig
+
 if FAIL:
     print(f"\n{len(FAIL)} FAILED: {FAIL}")
     sys.exit(1)
