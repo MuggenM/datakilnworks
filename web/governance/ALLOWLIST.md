@@ -45,6 +45,7 @@ reason it does not need to. `file.py::*` covers every function in a file.
 | semantics.py::tables_of_query | sqlite | Parses an example's SQL with sqlglot to list its tables; executes nothing |
 | quality.py::_check_condition | sqlite | Parses a custom rule's condition to validate it; executes nothing |
 | quality.py::_ensure_table_row | sqlite | Quality-check store (quality.db): creates a table's check-set row; no warehouse data |
+| quality.py::due_refs | sqlite | Quality-check store: reads the schedules to find the tables that are due |
 | quality.py::_governed | executor | Runs a quality rule's query: `_governed_sql` applies `enforce_sql_permissions` and `gateway.govern_sql` as the checks' owner first |
 | quality.py::_literal | sqlite | Writes a rule's limit as a SQL literal; executes nothing |
 | quality.py::_rule_row | sqlite | Quality-check store: reads one rule row |
@@ -54,6 +55,7 @@ reason it does not need to. `file.py::*` covers every function in a file.
 | quality.py::purge | sqlite | Quality-check store: removes the checks and history of a dropped table or catalog |
 | quality.py::_table_row | sqlite | Quality-check store: reads a table's check-set row |
 | quality.py::set_schedule | sqlite | Quality-check store: writes a table's schedule, owner and messages |
+| quality.py::scheduler_loop | sqlite | Quality-check store: clears runs a stopped studio left marked as running |
 | quality.py::states_for | sqlite | Quality-check store: reads each table's state, filtered to the tables the caller may read |
 | quality.py::run_table | sqlite | Quality-check store: records a run, its results and the table's state; the rules' queries go through `_governed` |
 | quality.py::table_columns | executor | DESCRIBE of the governed `SELECT * ... LIMIT 0` (`_governed_sql`, as the owner): column names and types only |

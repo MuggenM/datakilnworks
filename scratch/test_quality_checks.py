@@ -5,7 +5,7 @@ measured values, the schedule, the messages and the job step.
     ci/run_test.sh quality_checks
 Throwaway warehouse: warehouse.dbo.orders (5 rows with one empty customer_id, one duplicated order_id, one amount out of range and one
 unknown status), catalog hr (hr.dbo.salaries) that only admin reads."""
-import datetime, os, sqlite3, sys, tempfile
+import datetime, json, os, sqlite3, sys, tempfile
 
 TMP = tempfile.mkdtemp(prefix="qc_")
 WH = os.path.join(TMP, "warehouse")
@@ -256,6 +256,64 @@ r = call("DELETE", "admin", "/api/catalogs/patcat")
 with quality._conn() as c:
     left = c.execute("SELECT count(*) FROM quality_rules WHERE ref LIKE 'patcat.%'").fetchone()[0]
 check("deleting a catalog removes its tables' checks", r.status_code == 200 and left == 0, (r.status_code, r.text[:200], left))
+
+print("4. schedule and messages")
+D = datetime.datetime
+def due(schedule, last, now, enabled=1, running=0, created="2026-01-01 00:00:00"):
+    return quality.is_due({"schedule": schedule, "enabled": enabled, "running": running, "last_run_at": last, "created_at": created},
+                          D.strptime(now, "%Y-%m-%d %H:%M"))
+check("hourly: 61 min after the last run is due", due("hourly", "2026-12-23 09:00:00", "2026-12-23 10:01"))
+check("hourly: 59 min is not", not due("hourly", "2026-12-23 09:00:00", "2026-12-23 09:59"))
+check("every_6h: 6 h is due, 5 h not", due("every_6h", "2026-12-23 03:00:00", "2026-12-23 09:00")
+      and not due("every_6h", "2026-12-23 04:00:00", "2026-12-23 09:00"))
+check("daily@06:00: due after 06:00 when the last run was yesterday", due("daily@06:00", "2026-12-22 07:00:00", "2026-12-23 06:30"))
+check("daily@06:00: not again the same morning", not due("daily@06:00", "2026-12-23 06:10:00", "2026-12-23 06:30"))
+check("daily@06:00: not before 06:00", not due("daily@06:00", "2026-12-22 06:01:00", "2026-12-23 05:59"))
+check("daily: a new check set waits for the first 06:00", not due("daily@06:00", None, "2026-12-23 05:00", created="2026-12-23 04:00:00")
+      and due("daily@06:00", None, "2026-12-23 06:01", created="2026-12-23 04:00:00"))
+check("cron */15: due after the next quarter", due("cron:*/15 * * * *", "2026-12-23 10:00:00", "2026-12-23 10:16"))
+check("cron */15: not before it", not due("cron:*/15 * * * *", "2026-12-23 10:00:00", "2026-12-23 10:14"))
+check("off is never due", not due("off", None, "2026-12-23 10:00"))
+check("a disabled schedule is never due", not due("hourly", "2026-12-20 09:00:00", "2026-12-23 10:00", enabled=0))
+check("a running table is never due", not due("hourly", "2026-12-20 09:00:00", "2026-12-23 10:00", running=1))
+
+from web import email_reports, slack_integration, webhook_alerts  # noqa: E402
+SENT = []
+def rec(kind):
+    def f(*a, **k):
+        SENT.append((kind, a, k)); return {"success": True}
+    return f
+email_reports.send_email, slack_integration.send_notification, webhook_alerts.send_webhook = rec("email"), rec("slack"), rec("webhook")
+ROW = {"ref": REF, "owner": "admin", "notifications": json.dumps([{"channel": "email", "target": "ops@example.com"},
+                                                                  {"channel": "slack", "target": ""}])}
+quality._notify(ROW, "OK", "FAILING", ["customer_id is never empty"])
+text = " ".join(str(x) for s_ in SENT for x in list(s_[1]) + list(s_[2].values()))
+check("OK -> FAILING sends one message per channel", [s_[0] for s_ in SENT] == ["email", "slack"], SENT)
+check("...naming the table and the failing rule", REF in text and "customer_id is never empty" in text, text[:300])
+check("...and no measured value", "20" not in text.replace("2026", ""), text[:300])
+SENT.clear(); quality._notify(ROW, "FAILING", "OK", [])
+check("FAILING -> OK sends", len(SENT) == 2, SENT)
+SENT.clear(); quality._notify(ROW, "UNKNOWN", "OK", [])
+check("a first OK sends nothing", SENT == [], SENT)
+SENT.clear(); quality._notify(ROW, "FAILING", "FAILING", ["x"])
+check("no change sends nothing", SENT == [], SENT)
+SENT.clear(); quality._notify({**ROW, "owner": "bob"}, "OK", "FAILING", ["x"])
+check("an owner who may not send messages (a plain user) sends nothing", SENT == [], SENT)
+SENT.clear(); quality._notify({**ROW, "owner": "nobody"}, "OK", "FAILING", ["x"])
+check("an owner without an account sends nothing", SENT == [], SENT)
+# a run through the route sends on a state change
+for r_ in quality.list_rules(REF):
+    quality.delete_rule(r_["id"], ADMIN)
+quality.add_rule(REF, {"kind": "row_count", "params": {"min": 1}}, ADMIN)
+call("PUT", "admin", T + "/schedule", json={"schedule": "hourly", "notifications": [{"channel": "email", "target": "ops@example.com"}]})
+call("POST", "admin", T + "/run")
+SENT.clear()
+quality.add_rule(REF, {"kind": "row_count", "params": {"min": 1000}}, ADMIN)
+call("POST", "admin", T + "/run")
+check("Run now that turns the table FAILING sends the message", [s_[0] for s_ in SENT] == ["email"], SENT)
+with quality._conn() as c:
+    c.execute("UPDATE quality_tables SET last_run_at = '2026-01-01 00:00:00' WHERE ref = ?", (REF,))
+check("due_refs lists a table whose hour has passed", REF in quality.due_refs(datetime.datetime.now()))
 
 if FAIL:
     print(f"\n{len(FAIL)} FAILED: {FAIL}")

@@ -730,7 +730,133 @@ def _run_now(ref: str, user: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def after_run(ref: str, out: Dict[str, Any]) -> None:
-    """Messages after a run (Task 3 fills this in)."""
+    """The messages a run's state change calls for."""
+    row = _table_row(ref)
+    if row is None:
+        return
+    texts = {r["id"]: r["text"] for r in list_rules(ref)}
+    failing = [texts.get(r["rule_id"], "") for r in out.get("results", []) if r["status"] in ("FAIL", "ERROR")]
+    _notify(dict(row), out.get("old_state") or "UNKNOWN", out["state"], failing)
+
+
+def _notify(row: Dict[str, Any], old_state: str, new_state: str, failing: List[str]) -> None:
+    """One message per channel when the state changes (a first OK is not news). It goes to other services, so it names the table,
+    its state and the rules that did not pass, never a measured value. The owner's role is checked again at each send."""
+    from web import alerts, auth
+    changed = new_state != old_state and not (new_state == "OK" and old_state not in ("FAILING", "ERROR"))
+    try:
+        rules = json.loads(row.get("notifications") or "[]")
+    except ValueError:
+        rules = []
+    if not changed or not rules:
+        return
+    owner = auth.get_user_by_username(row.get("owner") or "") if row.get("owner") else None
+    if not owner or owner.get("is_active", 1) != 1 or owner.get("deleted_at") or owner.get("role") not in alerts.NOTIFY_ROLES:
+        return
+    import html
+    ref = row["ref"]
+    title = f"Data quality {ref}: {new_state}"
+    text = f"The quality checks of {ref} are {new_state} (they were {old_state})."
+    if failing:
+        text += " Not passing: " + "; ".join(f for f in failing if f)[:1500] + "."
+    for rule in rules:
+        try:
+            if rule.get("channel") == "email":
+                from web import email_reports
+                res = email_reports.send_email([a.strip() for a in rule["target"].split(",")], title, f"<p>{html.escape(text)}</p>", text)
+            elif rule.get("channel") == "slack":
+                from web import slack_integration
+                res = slack_integration.send_notification(text, webhook_id=rule.get("target") or None, title=title,
+                                                          color="#36a64f" if new_state == "OK" else "#d9534f")
+            else:
+                from web import webhook_alerts
+                res = webhook_alerts.send_webhook(rule["target"], title, text, data={"table": ref, "state": new_state},
+                                                  severity="info" if new_state == "OK" else "error")
+            if not (res or {}).get("success"):
+                logger.warning("quality %s: the %s message was not delivered", ref, rule.get("channel"))
+        except Exception as exc:
+            logger.warning("quality %s: the %s message failed (%s)", ref, rule.get("channel"), type(exc).__name__)
+
+
+def _parse_time(text: Optional[str]) -> Optional[datetime.datetime]:
+    try:
+        return datetime.datetime.strptime(str(text)[:19], "%Y-%m-%d %H:%M:%S") if text else None
+    except ValueError:
+        return None
+
+
+def is_due(row: Dict[str, Any], now: datetime.datetime) -> bool:
+    """Whether a table's scheduled run is due at `now` (server local time). The baseline is the last run, else the set's creation."""
+    sched = str(row.get("schedule") or "off")
+    if sched == "off" or not row.get("enabled") or row.get("running"):
+        return False
+    base = _parse_time(row.get("last_run_at")) or _parse_time(row.get("created_at")) or now
+    if sched == "hourly" or sched.startswith("every_"):
+        hours = 1 if sched == "hourly" else int(sched[6:-1])
+        return now - base >= datetime.timedelta(hours=hours)
+    if sched.startswith("daily@"):
+        hh, mm = (int(x) for x in sched[6:].split(":"))
+        at = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+        if at > now:
+            at -= datetime.timedelta(days=1)
+        return at > base
+    if sched.startswith("cron:"):
+        try:
+            from croniter import croniter
+            return croniter(sched[5:], base).get_next(datetime.datetime) <= now
+        except Exception:
+            return False
+    return False
+
+
+def due_refs(now: datetime.datetime) -> List[str]:
+    with _conn() as c:
+        rows = [dict(r) for r in c.execute("SELECT * FROM quality_tables WHERE schedule != 'off' AND enabled = 1 AND running = 0")]
+    return [r["ref"] for r in rows if is_due(r, now)]
+
+
+def _scheduled_run(ref: str) -> None:
+    row = _table_row(ref)
+    if row is None:
+        return
+    try:
+        out = run_table(ref, {"username": row["owner"]}, "scheduler")
+    except QualityError as exc:
+        logger.info("quality %s: scheduled run skipped (%s)", ref, exc)
+        return
+    after_run(ref, out)
+
+
+async def scheduler_loop() -> None:
+    """Every 30 s: each due table's checks in a worker thread, one run per table at a time. A run left marked running by a stopped
+    studio is cleared first."""
+    import asyncio
+    try:
+        init_quality_db()
+        with _conn() as c:
+            c.execute("UPDATE quality_tables SET running = 0 WHERE running = 1")
+    except Exception as exc:
+        logger.warning("quality: the scheduler could not start (%s)", exc)
+        return
+    active: set = set()
+
+    async def one(ref: str) -> None:
+        try:
+            await asyncio.to_thread(_scheduled_run, ref)
+        except Exception as exc:
+            logger.warning("quality %s: scheduled run failed (%s)", ref, type(exc).__name__)
+        finally:
+            active.discard(ref)
+
+    while True:
+        try:
+            for ref in await asyncio.to_thread(due_refs, datetime.datetime.now()):
+                if ref not in active:
+                    active.add(ref)
+                    asyncio.create_task(one(ref))
+        except Exception as exc:
+            logger.warning("quality: scheduler tick failed (%s)", type(exc).__name__)
+        await asyncio.sleep(30)
 
 
 @router.post("/api/quality/tables/{catalog}/{schema}/{table}/run")

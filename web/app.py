@@ -178,6 +178,7 @@ async def startup_event():
     init_alerts_db()
     asyncio.create_task(alerts_scheduler_loop())
     quality_module.init_quality_db()                              # data quality checks (web/quality.py)
+    asyncio.create_task(quality_module.scheduler_loop())
     from web.experiments import init_experiments_db
     init_experiments_db()
     from web.playground import init_playground_db
