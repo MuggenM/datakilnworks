@@ -496,6 +496,9 @@
    "name": "semantics"
   },
   {
+   "name": "quality_checks"
+  },
+  {
    "name": "sql_time_travel"
   },
   {

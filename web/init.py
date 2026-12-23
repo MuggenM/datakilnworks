@@ -124,7 +124,8 @@ def _database_steps() -> List[tuple]:
             ("supplier portal store (sessions, passkeys, outbox)", "web.portal_state:migrate"),
             ("supplier portal published folder", "web.portal_publish:publish_at_start"),
             ("sandbox reads", "web.sandbox_reads:init_sandbox_reads_db"),
-            ("business definitions", "web.semantics:init_semantics_db")]
+            ("business definitions", "web.semantics:init_semantics_db"),
+            ("data quality checks", "web.quality:init_quality_db")]
 
 
 def _resolve(path: str) -> Callable[[], Any]:
