@@ -22776,13 +22776,15 @@
             const q = (this.newGrantUser || '').trim();
             try {
               const res = await fetch('/api/principals?q=' + encodeURIComponent(q));
-              const data = res.ok ? await res.json() : { users: [] };
+              if (!res.ok) throw new Error('HTTP ' + res.status);
+              const data = await res.json();
               if (seq !== this.grantPick.seq) return;                       // a later keystroke owns the list
               this.grantPick.items = data.users || [];
               this.grantPick.idx = this.grantPick.items.length ? 0 : -1;
               this.grantPick.hint = !this.grantPick.items.length && q.length < 2 ? 'Type at least 2 letters of a name' : '';
             } catch (e) {
-              if (seq === this.grantPick.seq) this.grantPick.items = [];
+              // never an empty list that reads as "nobody matches": say it failed; the next keystroke asks again
+              if (seq === this.grantPick.seq) { this.grantPick.items = []; this.grantPick.idx = -1; this.grantPick.hint = 'Could not load the accounts. Type to try again.'; }
             } finally {
               if (seq === this.grantPick.seq) this.grantPick.loading = false;
             }
