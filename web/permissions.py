@@ -15,6 +15,8 @@ from web.auth import get_db_connection, get_user_by_username, get_user_by_id
 logger = logging.getLogger("localspark.permissions")
 
 
+from web.grant_expiry import LIVE
+
 def get_all_catalog_ids() -> Set[str]:
     """Returns the set of all registered catalog IDs from catalogs.json and storage_mounts.json."""
     c_ids = set()
@@ -161,7 +163,7 @@ def can_user_access_catalog(user: Dict[str, Any], catalog_id: str, action: str =
     conn = get_db_connection()
     try:
         rows = conn.execute(
-            f"SELECT permission FROM catalog_permissions WHERE catalog_id = ? AND user_id IN ({','.join('?' * len(principals))})",
+            f"SELECT permission FROM catalog_permissions WHERE catalog_id = ? AND {LIVE} AND user_id IN ({','.join('?' * len(principals))})",
             (catalog_id, *principals)).fetchall()
         perms = {r["permission"].upper() for r in rows}
         if not perms:
@@ -184,11 +186,11 @@ def list_catalog_permissions(catalog_id: str) -> Dict[str, Any]:
     conn = get_db_connection()
     try:
         rows = conn.execute("""
-        SELECT cp.id, cp.catalog_id, cp.user_id, cp.permission, cp.granted_by, cp.created_at,
+        SELECT cp.id, cp.catalog_id, cp.user_id, cp.permission, cp.granted_by, cp.created_at, cp.expires_at,
                u.username, u.display_name, u.role
         FROM catalog_permissions cp
         LEFT JOIN users u ON cp.user_id = u.id OR cp.user_id = u.username
-        WHERE cp.catalog_id = ?
+        WHERE cp.catalog_id = ? AND (cp.expires_at IS NULL OR cp.expires_at > strftime('%Y-%m-%d %H:%M:%S','now'))
         ORDER BY cp.created_at DESC
         """, (catalog_id,)).fetchall()
 
@@ -210,7 +212,8 @@ def list_catalog_permissions(catalog_id: str) -> Dict[str, Any]:
                 "role": "group" if is_group else (r["role"] or "user"),
                 "permission": r["permission"],
                 "granted_by": r["granted_by"],
-                "created_at": r["created_at"]
+                "created_at": r["created_at"],
+                "expires_at": r["expires_at"]
             })
 
         return {
@@ -226,9 +229,11 @@ def grant_catalog_permission(
     catalog_id: str,
     target_user_id: str,
     permission: str,
-    granted_by_user: Dict[str, Any]
+    granted_by_user: Dict[str, Any],
+    expires_at: Optional[str] = None
 ) -> Dict[str, Any]:
-    """Grants or updates access for a user on a catalog."""
+    """Grants or updates access for a user on a catalog. `expires_at`: an until date (web/grant_expiry.clean_expiry); granting again
+    replaces it, None = no end."""
     if catalog_id == "portal":
         raise HTTPException(status_code=400, detail="The portal catalog takes no catalog-level permissions; each audience reads its own schema.")
     if not can_user_manage_catalog(granted_by_user, catalog_id):
@@ -240,6 +245,11 @@ def grant_catalog_permission(
     clean_perm = permission.strip().upper()
     if clean_perm not in ("READ", "WRITE", "ADMIN"):
         raise HTTPException(status_code=400, detail="Invalid permission. Must be READ, WRITE, or ADMIN.")
+    from web.grant_expiry import clean_expiry
+    try:
+        expires_at = clean_expiry(expires_at)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
     target_clean = target_user_id.strip()
     if target_clean.startswith("group:"):
@@ -260,13 +270,14 @@ def grant_catalog_permission(
         now_str = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
         with conn:
             conn.execute("""
-            INSERT INTO catalog_permissions (catalog_id, user_id, permission, granted_by, created_at)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO catalog_permissions (catalog_id, user_id, permission, granted_by, created_at, expires_at)
+            VALUES (?, ?, ?, ?, ?, ?)
             ON CONFLICT(catalog_id, user_id) DO UPDATE SET
                 permission = excluded.permission,
                 granted_by = excluded.granted_by,
-                created_at = excluded.created_at
-            """, (catalog_id, effective_user_id, clean_perm, granted_by_user.get("username", "admin"), now_str))
+                created_at = excluded.created_at,
+                expires_at = excluded.expires_at
+            """, (catalog_id, effective_user_id, clean_perm, granted_by_user.get("username", "admin"), now_str, expires_at))
 
         return {
             "success": True,
@@ -274,7 +285,8 @@ def grant_catalog_permission(
             "user_id": effective_user_id,
             "permission": clean_perm,
             "granted_by": granted_by_user.get("username", "admin"),
-            "created_at": now_str
+            "created_at": now_str,
+            "expires_at": expires_at
         }
     finally:
         conn.close()

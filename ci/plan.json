@@ -205,6 +205,10 @@
    "extras": ""
   },
   {
+   "name": "grant_expiry",
+   "extras": ""
+  },
+  {
    "name": "sql_native_inference"
   },
   {

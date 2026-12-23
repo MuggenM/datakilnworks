@@ -48,6 +48,8 @@ _ID_PARTS = {"table": 3, "schema": 2}
 _ID_PART_RE = re.compile(r"^[a-z0-9_]{1,128}$")
 
 
+from web.grant_expiry import LIVE as _LIVE
+
 def _rid(resource_type: str, resource_id: str) -> str:
     """Canonical resource id. Table and schema ids are validated and lower-cased (identifiers are case-insensitive)."""
     if resource_type in _ID_PARTS:
@@ -104,6 +106,8 @@ def _conn() -> sqlite3.Connection:
         # WITH GRANT OPTION (web/sql_grants.py): a table/schema grant made with it lets its holder GRANT (not revoke)
         # the same privilege on the same object to further principals, in addition to an admin/catalog owner.
         conn.execute("ALTER TABLE resource_grants ADD COLUMN grantable INTEGER NOT NULL DEFAULT 0")
+    if "expires_at" not in {r[1] for r in conn.execute("PRAGMA table_info(resource_grants)")}:
+        conn.execute("ALTER TABLE resource_grants ADD COLUMN expires_at TEXT")     # web/grant_expiry.py: past it, the grant gives nothing
     conn.commit()
     return conn
 
@@ -487,13 +491,22 @@ def _parse_principal(principal: str) -> tuple:
     return kind, pid
 
 
-def grant(resource_type: str, resource_id: str, principal: str, permission: str, actor: str, grantable: bool = False) -> Dict[str, Any]:
+def grant(resource_type: str, resource_id: str, principal: str, permission: str, actor: str, grantable: bool = False,
+          expires_at: Optional[str] = None) -> Dict[str, Any]:
+    """`expires_at`: an until date (web/grant_expiry.clean_expiry); granting again replaces it, None = no end."""
     ladder = _ladder(resource_type)
     resource_id = _rid(resource_type, resource_id)
     permission = (permission or "").strip().upper()
     if permission not in ladder:
         raise GroupError(f"The permission for a {resource_type.replace('_', ' ')} must be one of {', '.join(ladder)}.")
     kind, pid = _parse_principal(principal)
+    from web.grant_expiry import clean_expiry
+    try:
+        expires_at = clean_expiry(expires_at)
+    except ValueError as exc:
+        raise GroupError(str(exc))
+    if expires_at and resource_type in ("schema", "table") and resource_id.startswith("portal."):
+        raise GroupError("A grant on the portal catalog takes no until date: the supplier portal manages its audiences' access itself.")
     from web import portal_store
     try:
         portal_store.check_portal_grant(resource_type, resource_id, f"{kind}:{pid}", permission)
@@ -511,10 +524,11 @@ def grant(resource_type: str, resource_id: str, principal: str, permission: str,
             if not u:
                 raise GroupError("That user does not exist.")
             pid, label = u["id"], u["username"]
-        c.execute("""INSERT INTO resource_grants (resource_type, resource_id, principal_type, principal_id, permission, granted_by, created_at, grantable)
-                     VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(resource_type, resource_id, principal_type, principal_id)
-                     DO UPDATE SET permission = excluded.permission, granted_by = excluded.granted_by, created_at = excluded.created_at, grantable = excluded.grantable""",
-                  (resource_type, resource_id, kind, pid, permission, actor, _now(), int(grantable)))
+        c.execute("""INSERT INTO resource_grants (resource_type, resource_id, principal_type, principal_id, permission, granted_by, created_at, grantable, expires_at)
+                     VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(resource_type, resource_id, principal_type, principal_id)
+                     DO UPDATE SET permission = excluded.permission, granted_by = excluded.granted_by, created_at = excluded.created_at, grantable = excluded.grantable,
+                                   expires_at = excluded.expires_at""",
+                  (resource_type, resource_id, kind, pid, permission, actor, _now(), int(grantable), expires_at))
         c.commit()
     finally:
         c.close()
@@ -553,7 +567,7 @@ def grantable_of(user: Dict[str, Any], resource_type: str, resource_id: str) -> 
     c = _conn()
     try:
         best = -1
-        for r in c.execute("SELECT principal_type, principal_id, permission FROM resource_grants WHERE resource_type = ? AND resource_id = ? AND grantable = 1", (resource_type, resource_id)):
+        for r in c.execute("SELECT principal_type, principal_id, permission FROM resource_grants WHERE resource_type = ? AND resource_id = ? AND grantable = 1 AND " + _LIVE, (resource_type, resource_id)):
             if (r["principal_type"] == "user" and r["principal_id"] == uid) or (r["principal_type"] == "group" and r["principal_id"] in gids):
                 if r["permission"] in ladder:
                     best = max(best, ladder.index(r["permission"]))
@@ -587,7 +601,7 @@ def list_grants(resource_type: str, resource_id: str) -> List[Dict[str, Any]]:
     c = _conn()
     try:
         out = []
-        for r in c.execute("SELECT * FROM resource_grants WHERE resource_type = ? AND resource_id = ? ORDER BY created_at", (resource_type, resource_id)):
+        for r in c.execute("SELECT * FROM resource_grants WHERE resource_type = ? AND resource_id = ? AND " + _LIVE + " ORDER BY created_at", (resource_type, resource_id)):
             if r["principal_type"] == "group":
                 g = c.execute("SELECT name FROM user_groups WHERE id = ?", (r["principal_id"],)).fetchone()
                 name, extra = (g["name"] if g else r["principal_id"]), {}
@@ -596,7 +610,7 @@ def list_grants(resource_type: str, resource_id: str) -> List[Dict[str, Any]]:
                 name, extra = (u["username"] if u else r["principal_id"]), {"display_name": u["display_name"] if u else None}
             out.append({"principal": f"{r['principal_type']}:{r['principal_id']}", "principal_type": r["principal_type"], "name": name,
                         "permission": r["permission"], "granted_by": r["granted_by"], "created_at": r["created_at"],
-                        "grantable": bool(r["grantable"]), **extra})
+                        "grantable": bool(r["grantable"]), "expires_at": r["expires_at"], **extra})
         return out
     finally:
         c.close()
@@ -611,7 +625,7 @@ def permission_of(user: Dict[str, Any], resource_type: str, resource_id: str) ->
     c = _conn()
     try:
         best = -1
-        for r in c.execute("SELECT principal_type, principal_id, permission FROM resource_grants WHERE resource_type = ? AND resource_id = ?", (resource_type, resource_id)):
+        for r in c.execute("SELECT principal_type, principal_id, permission FROM resource_grants WHERE resource_type = ? AND resource_id = ? AND " + _LIVE, (resource_type, resource_id)):
             if (r["principal_type"] == "user" and r["principal_id"] == uid) or (r["principal_type"] == "group" and r["principal_id"] in gids):
                 if r["permission"] in ladder:
                     best = max(best, ladder.index(r["permission"]))
@@ -635,7 +649,7 @@ def granted_ids(user: Dict[str, Any], resource_type: str, at_least: str) -> Set[
     c = _conn()
     try:
         out: Set[str] = set()
-        for r in c.execute("SELECT resource_id, principal_type, principal_id FROM resource_grants WHERE resource_type = ? AND permission IN (%s)"
+        for r in c.execute("SELECT resource_id, principal_type, principal_id FROM resource_grants WHERE resource_type = ? AND " + _LIVE + " AND permission IN (%s)"
                            % ",".join("?" * len(allowed)), (resource_type, *allowed)):
             if (r["principal_type"] == "user" and r["principal_id"] == uid) or (r["principal_type"] == "group" and r["principal_id"] in gids):
                 out.add(r["resource_id"])
@@ -661,7 +675,7 @@ def granted_map(user: Dict[str, Any], resource_type: str) -> Dict[str, str]:
     c = _conn()
     try:
         best: Dict[str, int] = {}
-        for r in c.execute("SELECT resource_id, principal_type, principal_id, permission FROM resource_grants WHERE resource_type = ?", (resource_type,)):
+        for r in c.execute("SELECT resource_id, principal_type, principal_id, permission FROM resource_grants WHERE resource_type = ? AND " + _LIVE, (resource_type,)):
             if r["permission"] in ladder and ((r["principal_type"] == "user" and r["principal_id"] == uid) or (r["principal_type"] == "group" and r["principal_id"] in gids)):
                 best[r["resource_id"]] = max(best.get(r["resource_id"], -1), ladder.index(r["permission"]))
         return {rid: ladder[i] for rid, i in best.items()}
@@ -675,7 +689,7 @@ def list_grants_prefix(resource_types, prefix: str) -> List[Dict[str, Any]]:
     try:
         out = []
         for rt in resource_types:
-            for r in c.execute("SELECT resource_id FROM resource_grants WHERE resource_type = ? AND resource_id LIKE ? ESCAPE '\\' GROUP BY resource_id ORDER BY resource_id",
+            for r in c.execute("SELECT resource_id FROM resource_grants WHERE resource_type = ? AND " + _LIVE + " AND resource_id LIKE ? ESCAPE '\\' GROUP BY resource_id ORDER BY resource_id",
                                (rt, prefix.replace("_", "\\_") + "%")):
                 for g in list_grants(rt, r["resource_id"]):
                     out.append({**g, "resource_type": rt, "resource_id": r["resource_id"]})

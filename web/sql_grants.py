@@ -40,7 +40,7 @@ logger = logging.getLogger("localspark.sql_grants")
 READ_WORDS = {"SELECT", "USAGE", "USE", "READ", "USE CATALOG", "USE SCHEMA", "BROWSE"}
 WRITE_WORDS = {"MODIFY", "INSERT", "UPDATE", "DELETE", "CREATE", "WRITE", "CREATE TABLE", "CREATE SCHEMA"}
 ALL_WORDS = {"ALL", "ALL PRIVILEGES", "MANAGE", "ADMIN"}
-_TOKEN = re.compile(r'''\s*(?:(?P<q>"(?:[^"]|"")*"|`(?:[^`]|``)*`)|(?P<w>[A-Za-z0-9_$@\-]+)|(?P<p>[,.;()]))''')
+_TOKEN = re.compile(r'''\s*(?:(?P<q>"(?:[^"]|"")*"|`(?:[^`]|``)*`)|(?P<s>'(?:[^']|'')*')|(?P<w>[A-Za-z0-9_$@\-]+)|(?P<p>[,.;()]))''')
 
 
 class GrantSqlError(ValueError):
@@ -57,6 +57,8 @@ def _tokens(sql: str) -> List[Tuple[str, str]]:
         if m.group("q"):
             raw = m.group("q")
             out.append(("id", raw[1:-1].replace(raw[0] * 2, raw[0])))
+        elif m.group("s"):
+            out.append(("s", m.group("s")[1:-1].replace("''", "'")))
         elif m.group("w"):
             out.append(("w", m.group("w")))
         else:
@@ -210,17 +212,36 @@ def parse(sql: str) -> Optional[Dict[str, Any]]:
     principals = [_principal(p)]
     while p.comma():
         principals.append(_principal(p))
-    grant_option = False
-    if op == "GRANT" and p.word("WITH"):
-        p.expect("GRANT")
-        p.expect("OPTION")
-        if columns:
-            raise GrantSqlError("WITH GRANT OPTION does not apply to a column-level grant.")
-        grant_option = True
+    grant_option, until = False, None
+    while not p.done():
+        if op == "GRANT" and not grant_option and p.word("WITH"):
+            p.expect("GRANT")
+            p.expect("OPTION")
+            if columns:
+                raise GrantSqlError("WITH GRANT OPTION does not apply to a column-level grant.")
+            grant_option = True
+        elif until is None and p.word("UNTIL"):
+            if op != "GRANT":
+                raise GrantSqlError("UNTIL applies to GRANT only; REVOKE ends a grant at once.")
+            if columns:
+                raise GrantSqlError("An until date does not apply to a column-level grant.")
+            tk = p.peek()
+            if not tk or tk[0] not in ("s", "w"):
+                raise GrantSqlError("UNTIL needs a date, e.g. UNTIL '2027-01-31' (valid through that day, UTC).")
+            p.i += 1
+            from web.grant_expiry import clean_expiry
+            try:
+                until = clean_expiry(tk[1])
+            except ValueError as exc:
+                raise GrantSqlError(str(exc))
+            if until is None:
+                raise GrantSqlError("UNTIL needs a date, e.g. UNTIL '2027-01-31' (valid through that day, UTC).")
+        else:
+            break
     if not p.done():
         raise GrantSqlError("Unexpected text at the end of the statement.")
     return {"op": op.lower(), "privileges": privs, "target": target, "principals": principals,
-            "columns": columns[0] if columns else None, "grant_option": grant_option, "grant_option_for": grant_option_for}
+            "columns": columns[0] if columns else None, "grant_option": grant_option, "grant_option_for": grant_option_for, "until": until}
 
 
 # ---------------------------------------------------------------- resolution
@@ -323,22 +344,24 @@ def _may_manage_or_delegate(user: Dict[str, Any], kind: str, rid: str, catalog: 
     raise GrantSqlError(f"Only an administrator, the owner of catalog '{catalog}', or someone holding this {kind} WITH GRANT OPTION can change its access.")
 
 
-def _current(kind: str, rid: str, principal: Tuple[str, str, str]) -> Tuple[Optional[str], bool]:
-    """(level the principal holds directly on the object, whether they hold it WITH GRANT OPTION). (None, False) for nothing."""
+def _current(kind: str, rid: str, principal: Tuple[str, str, str]) -> Tuple[Optional[str], bool, Optional[str]]:
+    """(level the principal holds directly on the object, whether they hold it WITH GRANT OPTION, its until date).
+    (None, False, None) for nothing. Expired grants count as nothing."""
+    from web.grant_expiry import LIVE
     from web.auth import get_db_connection
     if kind == "catalog":
         pid = principal[1] if principal[0] == "user" else f"group:{principal[1]}"
         conn = get_db_connection()
         try:
-            r = conn.execute("SELECT permission FROM catalog_permissions WHERE catalog_id = ? AND (user_id = ? OR user_id = ?)", (rid, pid, principal[2] if principal[0] == "user" else pid)).fetchone()
+            r = conn.execute(f"SELECT permission, expires_at FROM catalog_permissions WHERE catalog_id = ? AND {LIVE} AND (user_id = ? OR user_id = ?)", (rid, pid, principal[2] if principal[0] == "user" else pid)).fetchone()
         finally:
             conn.close()
-        return (r["permission"].upper() if r else None), False       # catalog grants never carry a grant option
+        return (r["permission"].upper() if r else None), False, (r["expires_at"] if r else None)   # catalog grants never carry a grant option
     from web import groups
     for g in groups.list_grants(kind, rid):
         if g["principal"] == f"{principal[0]}:{principal[1]}":
-            return g["permission"], bool(g.get("grantable"))
-    return None, False
+            return g["permission"], bool(g.get("grantable")), g.get("expires_at")
+    return None, False, None
 
 
 _LADDER = {"catalog": ("READ", "WRITE", "ADMIN"), "table": ("SELECT", "MODIFY"), "schema": ("SELECT", "MODIFY")}
@@ -359,24 +382,27 @@ def _audit(actor: str, action: str, obj: str, detail: Dict[str, Any]) -> None:
 
 
 def _apply(op: str, kind: str, rid: str, catalog: str, principal: Tuple[str, str, str], level: str, user: Dict[str, Any],
-          grant_option: bool = False) -> str:
-    """One principal, one object. Returns a sentence describing what changed."""
+          grant_option: bool = False, until: Optional[str] = None) -> str:
+    """One principal, one object. Returns a sentence describing what changed. A GRANT sets the until date to `until`
+    (None = no end), also on a grant already held."""
     ladder = _LADDER[kind]
-    cur, cur_grantable = _current(kind, rid, principal)
+    cur, cur_grantable, cur_until = _current(kind, rid, principal)
     who = f"{principal[0]} {principal[2]}"
     show = {"READ": "SELECT", "WRITE": "MODIFY", "ADMIN": "ALL PRIVILEGES"}.get(level, level)
     if op == "grant":
-        if cur and ladder.index(cur) >= ladder.index(level) and (cur_grantable or not grant_option):
-            return f"{who} already holds {ladder[ladder.index(cur)]} on {kind} {rid}" + (" WITH GRANT OPTION." if cur_grantable else ".")
+        if cur and ladder.index(cur) >= ladder.index(level) and (cur_grantable or not grant_option) and cur_until == until:
+            return f"{who} already holds {ladder[ladder.index(cur)]} on {kind} {rid}" + (" WITH GRANT OPTION" if cur_grantable else "") + \
+                (f" until {until} UTC." if until else ".")
+        # a level already held (adding the grant option or changing the date) keeps that level rather than the newly requested one
+        new_level = ladder[max(ladder.index(cur), ladder.index(level))] if cur else level
         if kind == "catalog":
             from web.permissions import grant_catalog_permission
-            grant_catalog_permission(rid, principal[1] if principal[0] == "user" else f"group:{principal[1]}", level, user)
+            grant_catalog_permission(rid, principal[1] if principal[0] == "user" else f"group:{principal[1]}", new_level, user, expires_at=until)
         else:
             from web import groups
-            # a level already held (just adding the grant option) keeps that level rather than the newly requested one
-            new_level = ladder[max(ladder.index(cur), ladder.index(level))] if cur else level
-            groups.grant(kind, rid, f"{principal[0]}:{principal[1]}", new_level, user.get("username", "admin"), grantable=grant_option or cur_grantable)
-        return f"Granted {show} on {kind} {rid} to {who}" + (" WITH GRANT OPTION." if grant_option else ".")
+            groups.grant(kind, rid, f"{principal[0]}:{principal[1]}", new_level, user.get("username", "admin"), grantable=grant_option or cur_grantable,
+                         expires_at=until)
+        return f"Granted {show} on {kind} {rid} to {who}" + (" WITH GRANT OPTION" if grant_option else "") + (f" until {until} UTC." if until else ".")
     # revoke: the level asked for and everything above it goes; what is left is the level just below it (or nothing)
     if not cur or ladder.index(cur) < ladder.index(level):
         return f"{who} does not hold {show} on {kind} {rid}."
@@ -386,12 +412,12 @@ def _apply(op: str, kind: str, rid: str, catalog: str, principal: Tuple[str, str
         target = principal[1] if principal[0] == "user" else f"group:{principal[1]}"
         revoke_catalog_permission(rid, target, user)
         if remaining:
-            grant_catalog_permission(rid, target, remaining, user)
+            grant_catalog_permission(rid, target, remaining, user, expires_at=cur_until)
     else:
         from web import groups
         actor = user.get("username", "admin")
         if remaining:
-            groups.grant(kind, rid, f"{principal[0]}:{principal[1]}", remaining, actor)   # grantable resets to False on any revoke
+            groups.grant(kind, rid, f"{principal[0]}:{principal[1]}", remaining, actor, expires_at=cur_until)   # grantable resets on any revoke; the date stays
         else:
             groups.revoke(kind, rid, f"{principal[0]}:{principal[1]}", actor)
     return f"Revoked {show} on {kind} {rid} from {who}" + (f" (still holds {remaining})." if remaining else ".")
@@ -427,7 +453,8 @@ def run(stmt: Dict[str, Any], sql: str, user: Dict[str, Any], default_catalog: s
         return {"message": " ".join(notes)}
     if stmt["op"] == "revoke" and any(pv in ALL_WORDS for pv in stmt["privileges"]):
         level = _LADDER[kind][0]                     # REVOKE ALL: the whole grant goes, whatever level it was
-    notes = [_apply(stmt["op"], kind, rid, catalog, pr, level, user, grant_option=stmt.get("grant_option", False)) for pr in principals]
+    notes = [_apply(stmt["op"], kind, rid, catalog, pr, level, user, grant_option=stmt.get("grant_option", False), until=stmt.get("until"))
+             for pr in principals]
     if stmt["target"].get("future") == "FUTURE" or stmt["target"].get("future") == "ALL":
         notes.append("(A schema grant covers the tables in the schema now and any created later.)")
     _audit(user.get("username", "admin"), "SQL_" + stmt["op"].upper(), f"{kind}:{rid}", {"statement": sql.strip()[:300], "principals": [f"{p[0]}:{p[2]}" for p in principals]})
@@ -458,7 +485,7 @@ def _run_column(stmt: Dict[str, Any], sql: str, user: Dict[str, Any], kind: str,
 
 # ---------------------------------------------------------------- SHOW GRANTS
 
-COLUMNS = ["principal", "principal_type", "object_type", "object", "privilege", "grant_option", "granted_by", "granted_at"]
+COLUMNS = ["principal", "principal_type", "object_type", "object", "privilege", "grant_option", "granted_by", "granted_at", "expires_at"]
 
 
 def _show(stmt: Dict[str, Any], user: Dict[str, Any], default_catalog: str) -> Dict[str, Any]:
@@ -488,8 +515,9 @@ def _show(stmt: Dict[str, Any], user: Dict[str, Any], default_catalog: str) -> D
 
     conn = get_db_connection()
     try:
-        q, params = "SELECT catalog_id, user_id, permission, granted_by, created_at FROM catalog_permissions", []
-        conds = []
+        from web.grant_expiry import LIVE
+        q, params = "SELECT catalog_id, user_id, permission, granted_by, created_at, expires_at FROM catalog_permissions", []
+        conds = [LIVE]
         if target:
             conds.append("catalog_id = ?"); params.append(target[2])
         if principal:
@@ -499,31 +527,31 @@ def _show(stmt: Dict[str, Any], user: Dict[str, Any], default_catalog: str) -> D
             n, t = who(r["user_id"])
             if target and target[0] != "catalog":
                 continue                                   # a table/schema was asked for: catalog-wide access is shown below as inherited
-            rows.append([n, t, "catalog", r["catalog_id"], priv.get(r["permission"].upper(), r["permission"]), False, r["granted_by"], r["created_at"]])
+            rows.append([n, t, "catalog", r["catalog_id"], priv.get(r["permission"].upper(), r["permission"]), False, r["granted_by"], r["created_at"], r["expires_at"]])
         for rt in ("schema", "table"):
             for g in (groups.list_grants(rt, target[1]) if target and target[0] == rt else groups.list_grants_prefix((rt,), (target[2] + ".") if target else "")):
                 if principal and g["principal"] != f"{principal[0]}:{principal[1]}":
                     continue
                 pid = g["principal"].split(":", 1)[1]
                 n, t = (gnames.get(pid, pid), "group") if g["principal_type"] == "group" else (g["name"], "user")
-                rows.append([n, t, rt, g.get("resource_id") or target[1], g["permission"], bool(g.get("grantable")), g["granted_by"], g["created_at"]])
+                rows.append([n, t, rt, g.get("resource_id") or target[1], g["permission"], bool(g.get("grantable")), g["granted_by"], g["created_at"], g.get("expires_at")])
         if target and target[0] != "catalog":                # catalog-level grants apply to the object too: show them as inherited
-            for r in conn.execute("SELECT user_id, permission, granted_by, created_at FROM catalog_permissions WHERE catalog_id = ?", (target[2],)):
+            for r in conn.execute(f"SELECT user_id, permission, granted_by, created_at, expires_at FROM catalog_permissions WHERE catalog_id = ? AND {LIVE}", (target[2],)):
                 n, t = who(r["user_id"])
                 if principal and (n, t) != (principal[2], principal[0]):
                     continue
-                rows.append([n, t, "catalog (inherited)", target[2], priv.get(r["permission"].upper(), r["permission"]), False, r["granted_by"], r["created_at"]])
+                rows.append([n, t, "catalog (inherited)", target[2], priv.get(r["permission"].upper(), r["permission"]), False, r["granted_by"], r["created_at"], r["expires_at"]])
         from web import column_grants
         if target and target[0] == "table":
             _cat, sch, tbl = target[1].split(".")
             for cg in column_grants.list_column_grants(target[2], sch, tbl):
                 if principal and (cg["name"], cg["principal_type"]) != (principal[2] if principal[0] == "user" else principal[1], principal[0]):
                     continue
-                rows.append([cg["name"], cg["principal_type"], "column", f"{target[1]}.{cg['column']}", "SELECT", False, cg["granted_by"], cg["created_at"]])
+                rows.append([cg["name"], cg["principal_type"], "column", f"{target[1]}.{cg['column']}", "SELECT", False, cg["granted_by"], cg["created_at"], None])
         elif not target:
             for cg in column_grants.list_column_grants_for_principal(principal[0], principal[1], principal[2]):
                 rows.append([principal[2] if principal[0] == "user" else gnames.get(principal[1], principal[1]), principal[0], "column",
-                            f"{cg['catalog']}.{cg['schema']}.{cg['table']}.{cg['column']}", "SELECT", False, cg["granted_by"], cg["created_at"]])
+                            f"{cg['catalog']}.{cg['schema']}.{cg['table']}.{cg['column']}", "SELECT", False, cg["granted_by"], cg["created_at"], None])
     finally:
         conn.close()
     return {"columns": [{"name": c, "type": "object"} for c in COLUMNS], "rows": rows, "row_count": len(rows)}

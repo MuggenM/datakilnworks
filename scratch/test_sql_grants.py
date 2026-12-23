@@ -144,7 +144,7 @@ check("a missing column is refused (typo protection)", "does not exist" in (rerr
 print("SHOW GRANTS")
 r = rows("show grants on table sales.dbo.orders", U(ADMIN))
 check("on a table: its grants and the inherited catalog grants", any(x[0] == "alice" and x[2] == "table" and x[4] == "SELECT" for x in r), r)
-check("columns are principal, type, object type, object, privilege, grant option, granted by, at", sg.run(P("show grants"), "x", U(ADMIN))["columns"][0]["name"] == "principal" and len(sg.COLUMNS) == 8)
+check("columns are principal, type, object type, object, privilege, grant option, granted by, at, expires at", sg.run(P("show grants"), "x", U(ADMIN))["columns"][0]["name"] == "principal" and len(sg.COLUMNS) == 9)
 sg.run(P("grant select on table sales.dbo.customers to group analysts"), "x", U(ADMIN))
 r = rows("show grants to group analysts", U(ADMIN)); check("for a group", [(x[0], x[1], x[2], x[3], x[4]) for x in r] == [("Analysts", "group", "table", "sales.dbo.customers", "SELECT")], r)
 r = rows("show grants to user alice", U(ADMIN)); check("for a user: every object (catalog, schema and table)", {x[2] for x in r} == {"catalog", "schema", "table"} and all(x[0] == "alice" for x in r), r)
