@@ -211,6 +211,15 @@ def _ports(source):
     return {f"port:{p}" for p in ports}
 
 
+def _containers(source):
+    """The containers a script starts by a fixed name: a studio (`Studio("x"`, `self_started("x"`) or a plain `--name x`. Held like a
+    port: starting one runs `docker rm -f <name>` first, so two jobs with one name removed each other's studio mid-test (the gate's
+    flaky git_pr_ui + grant_user_picker_ui, both `gpui`)."""
+    names = set(re.findall(r"""(?:Studio|self_started)\(\s*["']([a-z0-9_.-]+)["']""", source))
+    names.update(re.findall(r"""["']--name["'],\s*["']([a-z0-9_.-]+)["']""", source))
+    return {f"container:{n}" for n in names}
+
+
 _BEFORE = {"containers": set(), "networks": set()}
 
 
@@ -388,7 +397,7 @@ def build_jobs(plan, kinds=DEFAULT_KINDS, network=None, ui=("/usr/bin/python3", 
             path = os.path.join(ROOT, "scratch", f"test_{name}.py")
             src = open(path).read() if os.path.exists(path) else ""
             jobs.append(Job("host", name, ["/usr/bin/python3", f"scratch/test_{name}.py"], dict(base_env, **net),
-                            frozenset(_ports(src)), TIMEOUTS["host"], _cleanup, _literals(src)))
+                            frozenset(_ports(src) | _containers(src)), TIMEOUTS["host"], _cleanup, _literals(src)))
             continue
         if "tests" not in kinds:
             continue
@@ -405,7 +414,7 @@ def build_jobs(plan, kinds=DEFAULT_KINDS, network=None, ui=("/usr/bin/python3", 
             name, services = u["name"], u.get("services", "")
             path = os.path.join(ROOT, "scratch", f"verify_{name}.py")
             src = open(path).read() if os.path.exists(path) else ""
-            res = set(_ports(src)) | ({"services"} if services else set())
+            res = set(_ports(src)) | _containers(src) | ({"services"} if services else set())
             env = dict(base_env, ARTIFACT_DIR=os.path.join(LOCAL_DIR, "shots", name), **ui[1])
             os.makedirs(env["ARTIFACT_DIR"], exist_ok=True)
             body = f"{shlex.quote(ui[0])} scratch/verify_{shlex.quote(name)}.py"

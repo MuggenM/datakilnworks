@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Pull-request mode in the Git panel of Project files (Playwright, /usr/bin/python3 on the HOST) against the CI services stack's
-Gitea (profile `git`, repo ga/dbt-ui) and a throwaway studio `gpui` (GIT_MODE=pull_request, its dbt project /tmp/dbt_ui;
+Gitea (profile `git`, repo ga/dbt-ui) and a throwaway studio `gprui` (GIT_MODE=pull_request, its dbt project /tmp/dbt_ui;
 project files are added from outside with docker exec; the reviewer's merge goes through Gitea's API from the studio container):
     ci/services/up.sh git; set -a; . ci/services/out/git.env; set +a; /usr/bin/python3 scratch/verify_git_pr_ui.py; ci/services/down.sh"""
 import json, os, sys, time
@@ -12,7 +12,7 @@ BASE = _ui_studio.BASE
 GIT_HOST, TOK = os.environ.get("GIT_HOST", ""), os.environ.get("TOK", "")     # from the stack's git.env; no default
 if not GIT_HOST and not _services.require_or_skip("Gitea", "", 3000):
     sys.exit(0)
-ST = _ui_studio.Studio("gpui", {"DBT_PROJECT_DIR": "/tmp/dbt_ui", "GIT_REMOTE_URL": f"http://{GIT_HOST}/ga/dbt-ui.git", "GIT_TOKEN": TOK, "GIT_MODE": "pull_request"})
+ST = _ui_studio.Studio("gprui", {"DBT_PROJECT_DIR": "/tmp/dbt_ui", "GIT_REMOTE_URL": f"http://{GIT_HOST}/ga/dbt-ui.git", "GIT_TOKEN": TOK, "GIT_MODE": "pull_request"})
 READY = ST.start()
 if READY and not ST.require("Gitea", *_services.host_port(GIT_HOST, 3000)):
     ST.stop(); sys.exit(0)

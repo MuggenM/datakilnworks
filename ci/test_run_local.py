@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests ci/run_local.py (the local CI runner) without Docker: the scheduler with small shell jobs, and the job list built from the real
 ci/plan.json. Run: python3 ci/test_run_local.py (static CI job)."""
-import json, os, sys, tempfile, time
+import collections, json, os, sys, tempfile, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import run_local as rl  # noqa: E402
@@ -65,6 +65,17 @@ check("every browser test", len(by.get("ui", [])) == len(plan["ui"]), len(by.get
 check("no kind or supply-chain job unless asked", "kind" not in by and "supply" not in by)
 find = lambda kind, name: next(j for j in jobs if j.kind == kind and j.name == name)
 check("a browser test on port 8117 holds that port", "port:8117" in find("ui", "jobs_graph_ui").resources, find("ui", "jobs_graph_ui").resources)
+check("a browser test holds its studio container's name", "container:gpui" in find("ui", "grant_user_picker_ui").resources, find("ui", "grant_user_picker_ui").resources)
+check("...found in each way a script names one", rl._containers('Studio("aa1", {}); _ui_studio.self_started("bb2", 8100); ["docker", "run", "--name", "cc3"]')
+      == {"container:aa1", "container:bb2", "container:cc3"}, rl._containers('Studio("aa1"); self_started("bb2", 8100); "--name", "cc3"'))
+_held = collections.Counter(r for j in jobs if j.kind in ("ui", "host") for r in j.resources if r.startswith("container:"))
+_names = {}
+for j in jobs:
+    for r in j.resources:
+        if r.startswith("container:"):
+            _names.setdefault(r, []).append(j.name)
+check("no two browser or host tests start a container of the same name (one removes the other's at start)",
+      not [n for n, c in _held.items() if c > 1], {n: _names[n] for n, c in _held.items() if c > 1})
 check("a test on the services stack holds the stack", "services" in find("tests", "ldap_auth").resources)
 check("...and so does a browser test on it", "services" in find("ui", "git_sync_ui").resources)
 check("an image test without services holds nothing", not find("tests", "sql_ddl").resources, find("tests", "sql_ddl").resources)
