@@ -230,6 +230,15 @@ for q in ("INSERT INTO lake.dbo.good SELECT 'a b', 5", "DROP TABLE lake.dbo.good
     r = ksql("admin", q)
     check(f"read only: {q[:40]} is refused", r.status_code == 400 and "read" in r.text.lower(), (r.status_code, r.text[:200]))
 check("...and the table is still there", vals(sql(ADMIN, "SELECT v FROM lake.dbo.good")) != [])
+
+print("data quality: freshness by commit time on a table in a bucket")
+from web import quality  # noqa: E402
+quality.init_quality_db()
+_qadmin = auth.get_user_by_username("admin")
+quality.add_rule("lake.dbo.good", {"kind": "freshness", "params": {"max_hours": 24}}, _qadmin)
+_qres = quality.run_table("lake.dbo.good", _qadmin, "test")["results"][0]
+check("freshness by commit time on a bucket table: PASS, below an hour",
+      _qres["status"] == "PASS" and _qres["value"] is not None and _qres["value"] < 1, _qres)
 r = ksql("admin", "SELECT v FROM lake.dbo.good", token="not-a-token")
 check("a bad token is refused", r.status_code == 401, (r.status_code, r.text[:200]))
 c = TestClient(app_module.app, client=("203.0.113.7", 50000))
