@@ -819,11 +819,11 @@ SELECT name, region FROM warehouse.hr.employees;
           </table>
         </div>
         <ul>
-          <li>The checks run as their <strong>owner</strong> (whoever saved the schedule last) with the owner's rights, masks and row filters. An owner without an active account, a table the owner can no longer read, a column that is gone or a query that fails gives <em>ERROR</em>, never a pass.</li>
+          <li>The checks run as their <strong>owner</strong> (whoever last saved the schedule or added or changed a rule) with the owner's rights, masks and row filters. An owner without an active account, a table the owner can no longer read, a column that is gone or masked for the owner, or a query that fails gives <em>ERROR</em>, never a pass. Freshness by commit time ignores maintenance commits (OPTIMIZE, VACUUM).</li>
           <li>The table's state is <em>FAILING</em> when a rule failed, <em>ERROR</em> when a rule could not run, otherwise <em>OK</em>. A failing table gets a red dot in the catalog tree and its header, an error an amber one. The last 500 runs are kept; each rule shows its last 30.</li>
           <li><strong>Schedule</strong>: every hour, every N hours, every day at a time (server time) or a cron line. The first scheduled run comes after the first period; use <em>Run now</em> for a result at once.</li>
           <li><strong>Messages</strong> (e-mail, Slack, Teams or another webhook) go out when the state changes, and when it is OK again. They name the table and the rules that did not pass, never a measured value.</li>
-          <li><strong>In a job</strong>: add a <em>Data quality checks</em> task with the table's full name. It runs the checks as the job's owner and fails when a rule does not pass, so the tasks after it do not run.</li>
+          <li><strong>In a job</strong>: add a <em>Data quality checks</em> task with the table's full name. The job's owner needs the right to manage the table's catalog; the step runs the checks as that owner and fails when a rule does not pass, so the tasks after it do not run.</li>
           <li><strong>Who</strong>: setting up rules, the schedule and messages needs the right to manage the catalog (administrators, a power user who owns it). Everyone who may read the table sees the rules and their results, but the measured values only when no mask and no row filter applies to them on that table.</li>
           <li>Dropping the table or deleting its catalog removes its checks and their history.</li>
         </ul>

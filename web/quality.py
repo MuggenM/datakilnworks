@@ -264,6 +264,7 @@ def add_rule(ref: str, data: Dict[str, Any], user: Dict[str, Any]) -> Dict[str, 
         if c.execute("SELECT count(*) FROM quality_rules WHERE ref = ?", (ref,)).fetchone()[0] >= MAX_RULES:
             raise QualityError(f"a table has at most {MAX_RULES} rules")
         _ensure_table_row(c, ref, user)
+        c.execute("UPDATE quality_tables SET owner = ? WHERE ref = ?", (user.get("username", "unknown"), ref))   # rules run as their author
         pos = c.execute("SELECT coalesce(max(position), 0) + 1 FROM quality_rules WHERE ref = ?", (ref,)).fetchone()[0]
         rid = uuid.uuid4().hex[:12]
         c.execute("INSERT INTO quality_rules (id, ref, kind, column_name, params, position, created_by, created_at) "
@@ -289,6 +290,7 @@ def update_rule(rule_id: str, data: Dict[str, Any], user: Dict[str, Any]) -> Dic
     with _conn() as c:
         c.execute("UPDATE quality_rules SET kind = ?, column_name = ?, params = ? WHERE id = ?",
                   (rule["kind"], rule["column"], json.dumps(rule["params"]), old["id"]))
+        c.execute("UPDATE quality_tables SET owner = ? WHERE ref = ?", (user.get("username", "unknown"), old["ref"]))
         row = c.execute("SELECT * FROM quality_rules WHERE id = ?", (old["id"],)).fetchone()
     _audit(user, "QUALITY_RULE_UPDATE", old["ref"], rule["kind"])
     return _row_rule(row)
@@ -439,13 +441,36 @@ def _measure(rule: Dict[str, Any], ref: str, owner: Dict[str, Any], cur) -> Tupl
                 hist = time_travel_sql._history(time_travel_sql._table_path(ident, cur), ident)
             except time_travel_sql.TimeTravelError as exc:
                 raise QualityError(str(exc)) from None
-            stamps = [h["timestamp"] for h in hist[1:] if h.get("timestamp")]
-            if not stamps:
-                raise QualityError("the table's history has no commit time")
-            newest_ms = max(stamps)
+            newest_ms = newest_data_commit(hist)
+            if newest_ms is None:
+                raise QualityError("the table's history has no commit that changed data")
             hours = round(max(0.0, datetime.datetime.now(datetime.timezone.utc).timestamp() - newest_ms / 1000) / 3600, 1)
         return hours, hours <= p["max_hours"]
     raise QualityError(f"unknown rule kind {kind}")
+
+
+def newest_data_commit(hist: List[Dict[str, Any]]) -> Optional[int]:
+    """Epoch ms of the newest commit that changed data (OPTIMIZE, VACUUM and table properties are no new data); `hist` as
+    time_travel_sql._history returns it (its first entry is a header)."""
+    from web.time_travel_sql import _NO_DATA_CHANGE
+    stamps = [h["timestamp"] for h in hist[1:] if h.get("timestamp") and str(h.get("operation") or "").upper() not in _NO_DATA_CHANGE]
+    return max(stamps) if stamps else None
+
+
+def _rule_columns(rule: Dict[str, Any], cols: Dict[str, str]) -> List[str]:
+    """The table's columns a rule reads."""
+    if rule["kind"] == "custom":
+        import sqlglot
+        from sqlglot import exp
+        try:
+            node = sqlglot.parse_one(rule["params"].get("condition") or "", read="duckdb", into=exp.Condition)
+            named = {c.name.lower() for c in node.find_all(exp.Column)}
+        except Exception:
+            return list(cols)
+        return [k for k in cols if k.lower() in named]
+    if rule.get("column"):
+        return [k for k in cols if k.lower() == rule["column"].lower()]
+    return []
 
 
 def _state_of(statuses: List[str]) -> str:
@@ -467,11 +492,12 @@ def run_table(ref: str, account: Dict[str, Any], triggered_by: str) -> Dict[str,
             raise QualityError("the checks of this table are running already" if exists else "this table has no quality checks")
         old_state = c.execute("SELECT state FROM quality_tables WHERE ref = ?", (ref,)).fetchone()[0]
     started = _now()
-    rules = list_rules(ref)
     results: List[Dict[str, Any]] = []
     duck = None
     try:
+        rules = list_rules(ref)
         problem = None
+        masked: set = set()
         try:
             owner = _owner_account(account)
             from web import table_access
@@ -486,14 +512,23 @@ def run_table(ref: str, account: Dict[str, Any], triggered_by: str) -> Dict[str,
                 raise
             except Exception:
                 raise QualityError("the table cannot be read") from None
+            from web.governance import policies
+            masked = {m.column.lower() for m in policies.masks_for_table(
+                cat, sch, tbl, [{"column": k, "type": v} for k, v in cols.items()], policies.Principal.from_user(owner))}
         except QualityError as exc:
             problem = str(exc)
+        except Exception as exc:
+            logger.warning("quality: could not prepare the checks of %s: %s", ref, exc)
+            problem = f"the checks could not start ({type(exc).__name__})"
         for rule in rules:
             status, value, message = "ERROR", None, problem
             if problem is None:
                 try:
                     if rule.get("column") and not any(k.lower() == rule["column"].lower() for k in cols):
                         raise QualityError(f"the column {rule['column']} is no longer in the table")
+                    hidden = [k for k in _rule_columns(rule, cols) if k.lower() in masked]
+                    if hidden:
+                        raise QualityError(f"the column {hidden[0]} is masked for the checks' owner, so the rule cannot check it")
                     value, ok = _measure(rule, ref, owner, cur)
                     status, message = ("PASS" if ok else "FAIL"), None
                 except QualityError as exc:

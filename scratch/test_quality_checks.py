@@ -356,6 +356,70 @@ except wf.JobValidationError as exc:
     e = str(exc)
 check("a quality step names catalog.schema.table", e is not None, e)
 
+print("6. review findings")
+# I1: a job owner who may not manage the catalog cannot run its checks (same text whether or not checks exist)
+with quality._conn() as c:
+    before = c.execute("SELECT (SELECT id FROM quality_runs WHERE ref = ? ORDER BY started_at DESC, rowid DESC LIMIT 1), state FROM quality_tables WHERE ref = ?", (REF, REF)).fetchone()
+msgs = []
+for jid, ref in (("bobjob", REF), ("bobjob2", "hr.dbo.salaries"), ("bobjob3", "warehouse.dbo.odd")):
+    wf.create_or_update_job({"id": jid, "name": jid, "enabled": True, "created_by": "bob",
+                             "tasks": [{"id": "q", "name": "q", "type": "quality", "parameters": {"table": ref}}]})
+    res = wf.run_pipeline(jid)
+    t = res["task_runs"][0]
+    msgs.append((t["status"], (t.get("output_log") or t.get("error") or "").replace(ref, "<t>")))
+with quality._conn() as c:
+    after = c.execute("SELECT (SELECT id FROM quality_runs WHERE ref = ? ORDER BY started_at DESC, rowid DESC LIMIT 1), state FROM quality_tables WHERE ref = ?", (REF, REF)).fetchone()
+check("a job of someone who may not manage the catalog cannot run its checks", all(m[0] == "FAILED" for m in msgs), msgs)
+check("...records no run and leaves the state alone", tuple(before) == tuple(after), (tuple(before), tuple(after)))
+check("...and says the same for a readable table, an unreadable one and one without checks", len({m[1] for m in msgs}) == 1, msgs)
+
+# I2: whoever adds or edits a rule becomes the owner (a rule never runs with someone else's rights)
+os.makedirs(f"{WH}/catalogs/patcat2/dbo", exist_ok=True)
+write_deltalake(f"{WH}/catalogs/patcat2/dbo/t", pa.table({"id": [1, 2]}))
+warehouses.create_catalog("Patcat2", "patcat2", "", None, False, "pat")
+PATU = auth.get_user_by_username("pat")
+quality.set_schedule("patcat2.dbo.t", {"schedule": "off"}, ADMIN)
+quality.add_rule("patcat2.dbo.t", {"kind": "row_count", "params": {"min": 1}}, PATU)
+check("adding a rule makes its author the owner", quality._table_row("patcat2.dbo.t")["owner"] == "pat", quality._table_row("patcat2.dbo.t")["owner"])
+quality.set_schedule("patcat2.dbo.t", {"schedule": "off"}, ADMIN)
+rid = quality.list_rules("patcat2.dbo.t")[0]["id"]
+quality.update_rule(rid, {"kind": "row_count", "params": {"min": 2}}, PATU)
+check("...and so does editing one", quality._table_row("patcat2.dbo.t")["owner"] == "pat")
+
+# I3: a column masked for the owner is an ERROR, never a quiet pass
+for r_ in quality.list_rules(REF):
+    quality.delete_rule(r_["id"], ADMIN)
+pol = policies.create_policy({"name": "Mask ids 2", "tag_key": "pii", "mask_type": "null", "except_roles": ["admin"]}, "admin")
+quality.add_rule(REF, {"kind": "unique", "column": "customer_id"}, ADMIN)
+quality.add_rule(REF, {"kind": "custom", "params": {"condition": "customer_id > 0"}}, ADMIN)
+quality.add_rule(REF, {"kind": "row_count", "params": {"min": 1}}, ADMIN)
+out = quality.run_table(REF, BOB, "test")
+st = [(r["status"], r["message"]) for r in out["results"]]
+check("unique on a column masked for the owner is ERROR", st[0][0] == "ERROR" and "masked" in (st[0][1] or ""), st)
+check("...a custom condition naming it too", st[1][0] == "ERROR" and "masked" in (st[1][1] or ""), st)
+check("...a rule on other columns still runs", st[2][0] == "PASS", st)
+policies.delete_policy(pol["id"], "admin")
+
+# I4: maintenance commits are no new data
+hist = [{"latest": 2}, {"version": 0, "timestamp": 1000, "operation": "WRITE"}, {"version": 1, "timestamp": 5000, "operation": "OPTIMIZE"},
+        {"version": 2, "timestamp": 9000, "operation": "VACUUM END"}]
+check("freshness by commit time ignores OPTIMIZE / VACUUM", quality.newest_data_commit(hist) == 1000, quality.newest_data_commit(hist))
+
+# I5: a failure while setting up is recorded as ERROR
+orig = quality._open_connection
+def boom():
+    raise RuntimeError("attach failed")
+quality._open_connection = boom
+try:
+    out = quality.run_table(REF, ADMIN, "test")
+    ok = out["state"] == "ERROR" and all(r["status"] == "ERROR" for r in out["results"])
+except Exception as exc:
+    ok, out = False, repr(exc)
+finally:
+    quality._open_connection = orig
+check("a failing connection records a run with ERROR", ok, out)
+check("...and does not leave the table marked as running", not quality._table_row(REF)["running"])
+
 if FAIL:
     print(f"\n{len(FAIL)} FAILED: {FAIL}")
     sys.exit(1)

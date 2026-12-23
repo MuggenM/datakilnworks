@@ -401,6 +401,15 @@ def execute_task(task: Dict[str, Any], conn, principal=None) -> Dict[str, Any]:
             account = _task_account(principal)
             if account is None:
                 raise ValueError("A quality step needs a job owner with a studio account.")
+            from web.permissions import can_user_manage_catalog
+            try:
+                cat = quality.parse_ref(ref)[0]
+            except quality.QualityError:
+                cat = ""
+            if not cat or not can_user_manage_catalog(account, cat):
+                # The same text whether or not the table exists, is readable or has checks: a run writes the table's state and
+                # sends its messages, which needs the right to set the checks up (as Run now does).
+                raise ValueError(f"The job's owner may not run the quality checks of {ref}: that needs the right to manage its catalog.")
             out = quality.run_table(ref, account, f"job:{task.get('_job_id') or ''}")
             quality.after_run(ref, out)
             texts = {r["id"]: r["text"] for r in quality.list_rules(ref)}
