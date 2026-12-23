@@ -86,6 +86,39 @@ api("POST", "/api/auth/login", {"username": "admin", "password": "adminpassword1
 '''
 
 
+_EXIT = {"code": 0, "watching": False}
+
+
+def _watch_exit():
+    """Remembers how the script ends (sys.exit's code, or an uncaught exception), for _stop_and_report."""
+    if _EXIT["watching"]:
+        return
+    _EXIT["watching"] = True
+    real_exit, real_hook = sys.exit, sys.excepthook
+
+    def exit_(code=0):
+        _EXIT["code"] = code
+        real_exit(code)
+
+    def hook(*a):
+        _EXIT["code"] = 1
+        real_hook(*a)
+
+    sys.exit, sys.excepthook = exit_, hook
+
+
+def _stop_and_report(st):
+    """At exit: the studio's log tail when the script failed (its answers and tracebacks: a page's "Failed to fetch" alone says
+    nothing about why), then the container goes."""
+    try:
+        if _EXIT["code"] not in (0, None):
+            r = sh("docker", "logs", "--tail", "120", st.name)
+            tail = ((r.stdout or "") + (r.stderr or ""))[-12000:]
+            print("\n--- the throwaway studio's log (last 120 lines) ---\n" + tail + "\n--- end of the studio's log ---")
+    finally:
+        st.stop()
+
+
 def self_started(name, port, setup=""):
     """A self-contained browser script's studio: GIT_UI_URL = one you started and prepared yourself (returns (url, None)); otherwise a
     throwaway one on `port` (network DOCKER_NETWORK, else Docker's default bridge), `setup` (Python, after _PRELUDE) run inside it, and
@@ -96,7 +129,8 @@ def self_started(name, port, setup=""):
     st = Studio(name, port=port, network=os.getenv("DOCKER_NETWORK") or None)
     if not st.start():
         print("the throwaway studio did not start:\n" + st.logs()); st.stop(); sys.exit(1)
-    atexit.register(st.stop)
+    atexit.register(_stop_and_report, st)
+    _watch_exit()
     if setup:
         r = st.py(_PRELUDE + setup)
         if r.returncode != 0:

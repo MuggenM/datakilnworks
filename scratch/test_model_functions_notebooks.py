@@ -168,10 +168,13 @@ import duckdb, requests, uvicorn  # noqa: E402
 PORT = 18000 + os.getpid() % 1000
 server = uvicorn.Server(uvicorn.Config(app_module.app, host="127.0.0.1", port=PORT, log_level="warning"))
 threading.Thread(target=server.run, daemon=True).start()
-for _ in range(100):
+deadline = time.time() + 180          # the studio's start (databases, background loops) took over 20 s on a busy gate machine
+while True:
     try:
         if requests.get(f"http://127.0.0.1:{PORT}/healthz", timeout=1).ok: break
     except requests.RequestException: pass
+    if time.time() > deadline:
+        check("the live studio started (within 180 s)", False); sys.exit(1)
     time.sleep(0.2)
 HOME = f"{TMP}/kernelhome"; os.makedirs(HOME)
 with open(f"{HOME}/.dkw_api_token", "w") as fh: fh.write(kernel_api_token.mint("admin"))
