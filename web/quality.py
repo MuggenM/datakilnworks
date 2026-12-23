@@ -527,3 +527,212 @@ def run_table(ref: str, account: Dict[str, Any], triggered_by: str) -> Dict[str,
                 pass
         with _conn() as c:
             c.execute("UPDATE quality_tables SET running = 0 WHERE ref = ?", (ref,))
+
+
+# ---------------------------------------------------------------- schedule, view
+def clean_schedule(value: Any) -> str:
+    """off | hourly | every_<1-23>h | daily@HH:MM | cron:<5 fields>; QualityError otherwise."""
+    import re
+    s = str(value or "off").strip().lower()
+    if s in ("off", "hourly"):
+        return s
+    m = re.fullmatch(r"every_(\d{1,2})h", s)
+    if m and 1 <= int(m.group(1)) <= 23:
+        return s
+    m = re.fullmatch(r"daily@(\d{2}):(\d{2})", s)
+    if m and int(m.group(1)) < 24 and int(m.group(2)) < 60:
+        return s
+    if s.startswith("cron:"):
+        expr = " ".join(s[5:].split())
+        try:
+            from croniter import croniter
+            ok = len(expr.split()) == 5 and croniter.is_valid(expr)
+        except Exception:
+            ok = False
+        if ok:
+            return "cron:" + expr
+    raise QualityError("the schedule must be off, hourly, every N hours, daily at HH:MM or a five-field cron line")
+
+
+def _table_row(ref: str) -> Optional[sqlite3.Row]:
+    with _conn() as c:
+        return c.execute("SELECT * FROM quality_tables WHERE ref = ?", (ref,)).fetchone()
+
+
+def set_schedule(ref: str, data: Dict[str, Any], user: Dict[str, Any]) -> Dict[str, Any]:
+    from web import alerts
+    ref = _ref(ref)
+    _may_manage(user, ref)
+    _columns_as(ref, user)                       # the table exists and the user reads it
+    schedule = clean_schedule(data.get("schedule"))
+    row = _table_row(ref)
+    stored = json.loads(row["notifications"]) if row else []
+    try:
+        notes = alerts.clean_notifications(data.get("notifications", stored), user, stored)
+    except alerts.AlertError as exc:
+        raise QualityError(str(exc).replace("An alert", "A table")) from None
+    enabled = 1 if data.get("enabled", True) else 0
+    with _conn() as c:
+        _ensure_table_row(c, ref, user)
+        c.execute("UPDATE quality_tables SET owner = ?, schedule = ?, enabled = ?, notifications = ? WHERE ref = ?",
+                  (user.get("username", "unknown"), schedule, enabled, json.dumps(notes), ref))
+    _audit(user, "QUALITY_SCHEDULE", ref, schedule)
+    return {"ref": ref, "schedule": schedule, "enabled": bool(enabled), "owner": user.get("username")}
+
+
+def show_values(ref: str, user: Dict[str, Any], columns: Dict[str, str]) -> bool:
+    """A measured value is shown to who manages the checks, or to a viewer no mask and no row filter applies to on this table."""
+    from web.permissions import can_user_manage_catalog
+    from web.governance import policies, row_filters
+    cat, sch, tbl = parse_ref(ref)
+    if can_user_manage_catalog(user, cat):
+        return True
+    principal = policies.Principal.from_user(user)
+    cols = [{"column": k, "type": v} for k, v in columns.items()]
+    try:
+        return not policies.masks_for_table(cat, sch, tbl, cols, principal) and \
+            not row_filters.filters_for_table(cat, sch, tbl, cols, principal)
+    except Exception as exc:
+        logger.warning("quality: could not resolve the policies of %s (%s)", ref, type(exc).__name__)
+        return False
+
+
+def view(ref: str, user: Dict[str, Any]) -> Dict[str, Any]:
+    """The table's checks as `user` may see them; LookupError when the table is unknown or unreadable."""
+    from web.permissions import can_user_manage_catalog
+    ref = _ref(ref)
+    try:
+        cols = _columns_as(ref, user)
+    except QualityError:
+        raise LookupError(ref) from None
+    values = show_values(ref, user, cols)
+    manage = can_user_manage_catalog(user, parse_ref(ref)[0])
+    row = _table_row(ref)
+    rules = list_rules(ref)
+    with _conn() as c:
+        for rule in rules:
+            hist = c.execute("SELECT r.status, r.value, r.message, q.started_at FROM quality_results r JOIN quality_runs q "
+                             "ON q.id = r.run_id WHERE r.rule_id = ? ORDER BY q.started_at DESC, q.rowid DESC LIMIT 30",
+                             (rule["id"],)).fetchall()
+            items = []
+            for h in hist:
+                item = {"at": h["started_at"], "status": h["status"], "message": h["message"]}
+                if values:
+                    item["value"] = h["value"]
+                items.append(item)
+            rule["last"] = items[0] if items else None
+            rule["history"] = items
+    out = {"ref": ref, "can_manage": manage, "values_shown": values, "rules": rules,
+           "schedule": row["schedule"] if row else "off", "enabled": bool(row["enabled"]) if row else True,
+           "owner": row["owner"] if row else None, "state": row["state"] if row else "UNKNOWN",
+           "state_since": row["state_since"] if row else None, "last_run_at": row["last_run_at"] if row else None,
+           "running": bool(row["running"]) if row else False}
+    if manage:
+        out["notifications"] = json.loads(row["notifications"]) if row else []
+    return out
+
+
+def states_for(user: Dict[str, Any]) -> Dict[str, str]:
+    """ref -> state of every table with a run that `user` may read."""
+    from web import table_access
+    with _conn() as c:
+        rows = c.execute("SELECT ref, state FROM quality_tables WHERE last_run_at IS NOT NULL").fetchall()
+    out = {}
+    for r in rows:
+        try:
+            cat, sch, tbl = parse_ref(r["ref"])
+        except QualityError:
+            continue
+        if table_access.can_access_table(user, cat, sch, tbl, "READ"):
+            out[r["ref"]] = r["state"]
+    return out
+
+
+# ---------------------------------------------------------------- HTTP (/api/quality/*)
+from fastapi import APIRouter, Body, Depends, HTTPException    # noqa: E402
+from web.auth import get_current_user                         # noqa: E402
+
+router = APIRouter(tags=["quality"])
+
+
+async def _http(fn, *args):
+    import asyncio
+    try:
+        return await asyncio.to_thread(fn, *args)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except LookupError:
+        raise HTTPException(status_code=404, detail="Table not found")
+    except QualityError as exc:
+        raise HTTPException(status_code=409 if "running already" in str(exc) else 400, detail=str(exc))
+
+
+def _visible(ref: str, user: Dict[str, Any]) -> str:
+    """The ref when `user` may read the table, else LookupError (404, like an unknown table)."""
+    from web import table_access
+    try:
+        cat, sch, tbl = parse_ref(ref)
+    except QualityError:
+        raise LookupError(ref) from None
+    if not table_access.can_access_table(user, cat, sch, tbl, "READ"):
+        raise LookupError(ref)
+    return f"{cat}.{sch}.{tbl}"
+
+
+def _rule_of(ref: str, rule_id: str) -> str:
+    row = _rule_row(rule_id)
+    if row["ref"] != ref:
+        raise LookupError(rule_id)
+    return row["id"]
+
+
+@router.get("/api/quality/states")
+async def quality_states(user: Dict[str, Any] = Depends(get_current_user)):
+    return await _http(states_for, user)
+
+
+@router.get("/api/quality/tables/{catalog}/{schema}/{table}")
+async def quality_view(catalog: str, schema: str, table: str, user: Dict[str, Any] = Depends(get_current_user)):
+    return await _http(lambda: view(_visible(f"{catalog}.{schema}.{table}", user), user))
+
+
+@router.put("/api/quality/tables/{catalog}/{schema}/{table}/schedule")
+async def quality_schedule(catalog: str, schema: str, table: str, payload: Dict[str, Any] = Body(...),
+                           user: Dict[str, Any] = Depends(get_current_user)):
+    return await _http(lambda: set_schedule(_visible(f"{catalog}.{schema}.{table}", user), payload or {}, user))
+
+
+@router.post("/api/quality/tables/{catalog}/{schema}/{table}/rules")
+async def quality_add_rule(catalog: str, schema: str, table: str, payload: Dict[str, Any] = Body(...),
+                           user: Dict[str, Any] = Depends(get_current_user)):
+    return await _http(lambda: add_rule(_visible(f"{catalog}.{schema}.{table}", user), payload or {}, user))
+
+
+@router.put("/api/quality/tables/{catalog}/{schema}/{table}/rules/{rule_id}")
+async def quality_update_rule(catalog: str, schema: str, table: str, rule_id: str, payload: Dict[str, Any] = Body(...),
+                              user: Dict[str, Any] = Depends(get_current_user)):
+    return await _http(lambda: update_rule(_rule_of(_visible(f"{catalog}.{schema}.{table}", user), rule_id), payload or {}, user))
+
+
+@router.delete("/api/quality/tables/{catalog}/{schema}/{table}/rules/{rule_id}")
+async def quality_delete_rule(catalog: str, schema: str, table: str, rule_id: str, user: Dict[str, Any] = Depends(get_current_user)):
+    return {"deleted": await _http(lambda: delete_rule(_rule_of(_visible(f"{catalog}.{schema}.{table}", user), rule_id), user))}
+
+
+def _run_now(ref: str, user: Dict[str, Any]) -> Dict[str, Any]:
+    _may_manage(user, ref)
+    row = _table_row(ref)
+    if row is None:
+        raise QualityError("this table has no quality checks")
+    out = run_table(ref, {"username": row["owner"]}, f"manual:{user.get('username')}")
+    after_run(ref, out)
+    return {"state": out["state"], "run_id": out["run_id"]}
+
+
+def after_run(ref: str, out: Dict[str, Any]) -> None:
+    """Messages after a run (Task 3 fills this in)."""
+
+
+@router.post("/api/quality/tables/{catalog}/{schema}/{table}/run")
+async def quality_run(catalog: str, schema: str, table: str, user: Dict[str, Any] = Depends(get_current_user)):
+    return await _http(lambda: _run_now(_visible(f"{catalog}.{schema}.{table}", user), user))

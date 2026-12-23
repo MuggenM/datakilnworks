@@ -52,9 +52,13 @@ reason it does not need to. `file.py::*` covers every function in a file.
 | quality.py::delete_rule | sqlite | Quality-check store: deletes a rule row |
 | quality.py::list_rules | sqlite | Quality-check store: reads a table's rule rows |
 | quality.py::purge | sqlite | Quality-check store: removes the checks and history of a dropped table or catalog |
+| quality.py::_table_row | sqlite | Quality-check store: reads a table's check-set row |
+| quality.py::set_schedule | sqlite | Quality-check store: writes a table's schedule, owner and messages |
+| quality.py::states_for | sqlite | Quality-check store: reads each table's state, filtered to the tables the caller may read |
 | quality.py::run_table | sqlite | Quality-check store: records a run, its results and the table's state; the rules' queries go through `_governed` |
 | quality.py::table_columns | executor | DESCRIBE of the governed `SELECT * ... LIMIT 0` (`_governed_sql`, as the owner): column names and types only |
 | quality.py::update_rule | sqlite | Quality-check store: updates a rule row |
+| quality.py::view | sqlite | Quality-check store: reads a table's rules and history; values only for a viewer `show_values` allows |
 | semantics.py::visible_tables | metadata | Lists table names from information_schema.tables and keeps the ones `table_reader` allows; reads no rows |
 | time_travel_sql.py::expand | sqlite | Renders the user's statement again with sqlglot after replacing `t VERSION AS OF n` by `delta_scan(<t's folder>, version => n)`; executes nothing (it runs inside `enforce.govern`, before the rewrite, so the scan is governed like any scan of t's files) |
 | time_travel_sql.py::_scan_for | sqlite | Builds the `delta_scan(...)` table node with sqlglot; executes nothing |

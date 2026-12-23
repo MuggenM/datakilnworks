@@ -166,6 +166,97 @@ with quality._conn() as c:
     n = c.execute("SELECT count(*) FROM quality_runs WHERE ref = ?", (REF,)).fetchone()[0]
 check("history keeps 500 runs", n == 500, n)
 
+print("3. routes, who sees measured values, purge")
+from fastapi.testclient import TestClient  # noqa: E402
+from web.governance import policies, row_filters, tags  # noqa: E402
+CAROL = auth.create_user("carol", "carolpassword123", "Carol", "user")
+PAT = auth.create_user("pat", "patpassword1234", "Pat", "power_user")
+with auth.get_db_connection() as c:
+    c.execute("UPDATE users SET must_change_password = 0")
+os.makedirs(f"{WH}/catalogs/patcat/dbo", exist_ok=True)
+write_deltalake(f"{WH}/catalogs/patcat/dbo/items", pa.table({"id": [1, 2]}))
+warehouses.create_catalog("Patcat", "patcat", "", None, False, "pat")
+tok = {u: auth.create_access_token(auth.get_user_by_username(u)) for u in ("admin", "bob", "carol", "pat")}
+client = TestClient(app_module.app)
+def call(method, user, path, **kw):
+    return client.request(method, path, headers={"Authorization": "Bearer " + tok[user]}, **kw)
+T = "/api/quality/tables/warehouse/dbo/orders"
+for r_ in quality.list_rules(REF):
+    quality.delete_rule(r_["id"], ADMIN)
+r = call("POST", "admin", T + "/rules", json={"kind": "not_null", "column": "customer_id"})
+check("admin adds a rule", r.status_code == 200 and r.json().get("kind") == "not_null", (r.status_code, r.text[:300]))
+r = call("POST", "admin", T + "/rules", json={"kind": "not_null", "column": "nope"})
+check("a bad rule is 400 with the reason", r.status_code == 400 and "nope" in r.text, (r.status_code, r.text[:300]))
+r = call("POST", "admin", T + "/run")
+check("admin runs it now", r.status_code == 200 and r.json().get("state") == "FAILING", (r.status_code, r.text[:300]))
+v = call("GET", "admin", T).json()
+check("the view lists the rule with its text and last result", v["rules"][0]["text"] == "customer_id is never empty"
+      and v["rules"][0]["last"]["status"] == "FAIL" and v["rules"][0]["last"]["value"] == 20.0, v)
+check("...its history", len(v["rules"][0]["history"]) >= 1 and v["can_manage"] is True, v)
+v = call("GET", "bob", T).json()
+check("bob (no mask, no filter) sees the value", v["rules"][0]["last"].get("value") == 20.0 and v["can_manage"] is False, v)
+check("...but not the messages' targets", "notifications" not in v, v)
+try:
+    tags.create_definition("pii", "personal")
+except Exception:
+    pass
+tags.set_tag(catalog="warehouse", schema_name="dbo", table_name="orders", column_name="customer_id", tag_key="pii", tag_value="name")
+pol = policies.create_policy({"name": "Mask ids", "tag_key": "pii", "mask_type": "null", "except_roles": ["admin"]}, "admin")
+v = call("GET", "bob", T).json()
+check("a masked viewer sees no value", "value" not in v["rules"][0]["last"] and all("value" not in h for h in v["rules"][0]["history"])
+      and v["rules"][0]["last"]["status"] == "FAIL", v)
+check("...the admin still does", call("GET", "admin", T).json()["rules"][0]["last"].get("value") == 20.0)
+policies.delete_policy(pol["id"], "admin")
+try:
+    tags.create_definition("scoped", "row scoped")
+except Exception:
+    pass
+tags.set_tag(catalog="warehouse", schema_name="dbo", table_name="orders", tag_key="scoped", tag_value="")
+rp = row_filters.create_row_policy({"name": "Own rows", "tag_key": "scoped", "filter_column": "status", "filter_mode": "owner",
+                                    "except_roles": ["admin"]}, "admin")
+v = call("GET", "bob", T).json()
+check("a row-filtered viewer sees no value", "value" not in v["rules"][0]["last"], v)
+row_filters.delete_row_policy(rp["id"], "admin")
+check("...and sees it again without the filter", call("GET", "bob", T).json()["rules"][0]["last"].get("value") == 20.0)
+r = call("POST", "bob", T + "/rules", json={"kind": "unique", "column": "order_id"})
+check("bob may not add a rule (403)", r.status_code == 403, (r.status_code, r.text[:200]))
+check("...nor run (403)", call("POST", "bob", T + "/run").status_code == 403)
+check("...nor change the schedule (403)", call("PUT", "bob", T + "/schedule", json={"schedule": "hourly"}).status_code == 403)
+rid = v["rules"][0]["id"]
+check("...nor delete a rule (403)", call("DELETE", "bob", f"{T}/rules/{rid}").status_code == 403)
+check("pat (power user) may not manage the warehouse catalog", call("POST", "pat", T + "/rules", json={"kind": "unique", "column": "order_id"}).status_code == 403)
+r = call("POST", "pat", "/api/quality/tables/patcat/dbo/items/rules", json={"kind": "unique", "column": "id"})
+check("...but manages his own catalog's table", r.status_code == 200, (r.status_code, r.text[:300]))
+r = call("PUT", "pat", "/api/quality/tables/patcat/dbo/items/schedule",
+         json={"schedule": "daily@06:00", "enabled": True, "notifications": [{"channel": "email", "target": "ops@example.com"}]})
+check("pat saves a schedule with messages", r.status_code == 200 and r.json().get("schedule") == "daily@06:00", (r.status_code, r.text[:300]))
+check("...and is the owner now", call("GET", "pat", "/api/quality/tables/patcat/dbo/items").json().get("owner") == "pat")
+for bad in ("sometimes", "daily@25:00", "cron:* *", "cron:61 * * * *"):
+    r = call("PUT", "admin", T + "/schedule", json={"schedule": bad})
+    check(f"a bad schedule is 400: {bad}", r.status_code == 400, (r.status_code, r.text[:200]))
+check("carol sees the warehouse table's checks", call("GET", "carol", T).status_code == 200)
+quality.add_rule("hr.dbo.salaries", {"kind": "row_count", "params": {"min": 1}}, ADMIN) if not quality.list_rules("hr.dbo.salaries") else None
+quality.run_table("hr.dbo.salaries", ADMIN, "test")
+check("carol gets 404 on a table she cannot read", call("GET", "carol", "/api/quality/tables/hr/dbo/salaries").status_code == 404)
+check("...and on running it", call("POST", "carol", "/api/quality/tables/hr/dbo/salaries/run").status_code == 404)
+st = call("GET", "carol", "/api/quality/states").json()
+check("carol's states list the warehouse table, not hr's", st.get(REF) == "FAILING" and "hr.dbo.salaries" not in st, st)
+check("the admin's states list hr's", call("GET", "admin", "/api/quality/states").json().get("hr.dbo.salaries") == "OK")
+check("an unknown table is 404", call("GET", "admin", "/api/quality/tables/warehouse/dbo/nope").status_code == 404)
+check("without a session: 401", client.get(T).status_code == 401)
+write_deltalake(f"{WH}/dbo/dropme", pa.table({"a": [1]}))
+quality.add_rule("warehouse.dbo.dropme", {"kind": "row_count", "params": {"min": 1}}, ADMIN)
+quality.run_table("warehouse.dbo.dropme", ADMIN, "test")
+r = call("POST", "admin", "/api/sql/execute", json={"query": "DROP TABLE warehouse.dbo.dropme"})
+with quality._conn() as c:
+    left = [c.execute(f"SELECT count(*) FROM {t} WHERE ref = 'warehouse.dbo.dropme'").fetchone()[0]
+            for t in ("quality_rules", "quality_runs", "quality_tables")]
+check("DROP TABLE removes its rules, runs and settings", r.status_code == 200 and left == [0, 0, 0], (r.status_code, r.text[:200], left))
+r = call("DELETE", "admin", "/api/catalogs/patcat")
+with quality._conn() as c:
+    left = c.execute("SELECT count(*) FROM quality_rules WHERE ref LIKE 'patcat.%'").fetchone()[0]
+check("deleting a catalog removes its tables' checks", r.status_code == 200 and left == 0, (r.status_code, r.text[:200], left))
+
 if FAIL:
     print(f"\n{len(FAIL)} FAILED: {FAIL}")
     sys.exit(1)
