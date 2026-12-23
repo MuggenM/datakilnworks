@@ -57,7 +57,7 @@ Snowflake at their scale, and it is not fully compatible with either.
 | Topic | Databricks | Snowflake | Data Kiln Works |
 |---|---|---|---|
 | Three-level names | ✅ [Catalog, schema, object][dbx-uc] | ✅ [Database, schema, object][sf-names] | ✅ |
-| File volumes | ✅ [Volumes][dbx-vol] | ⚠️ [Stages][sf-stage] | ⚠️ List, upload, preview and delete. **No download and no presigned links**; an external location must be inside the warehouse folder |
+| File volumes | ✅ [Volumes][dbx-vol] | ⚠️ [Stages][sf-stage] | ⚠️ List, upload, download, preview and delete. **No presigned links**; an external location must be inside the warehouse folder |
 | Table lineage | ✅ [Recorded automatically][dbx-lineage] | ✅ [Lineage tab][sf-lineage] | ✅ From SQL, jobs, dbt, dashboards, Auto Loader and streams, including the files a query reads. Not every SQL statement can be analysed. Names after a `USE` resolve where the `USE` points |
 | Column lineage | ✅ [With gaps, such as UDFs and path-based references][dbx-lineage] | ✅ [Per column, also through GET_LINEAGE][sf-lineage] | ❌ Not in the lineage view. It is only used internally, to carry dbt tags over |
 | Lineage follows access rights | ✅ [Without access, only a masked node][dbx-lineage] | ✅ [Without access, a grayed or masked node][sf-lineage] | ✅ Tables, jobs, saved queries, dashboards, SQL text and the counts are filtered |
@@ -80,7 +80,7 @@ Snowflake at their scale, and it is not fully compatible with either.
 | Result cache | ✅ [Local, plus a remote cache on serverless, 24 h][dbx-cache] | ✅ [24 h, extended on reuse up to 31 days][sf-cache] | ⚠️ Dashboard widgets only, in memory, lost at a restart |
 | Chart types | Not counted again | Not counted again | ✅ At least 17 chart types, plus tables. The earlier comparison of numbers was dropped |
 | Download a widget's data | ✅ [CSV, TSV and Excel, up to 1 million Excel rows][dbx-export] | ⚠️ [Worksheet results as CSV or TSV; legacy dashboards are being retired][sf-export] | ✅ CSV, Excel, JSON and Parquet |
-| Download a chart as an image | ✅ [PNG][dbx-export] | Not confirmed | ❌ Routes to store a PNG or SVG exist, but the studio has no button for it |
+| Download a chart as an image | ✅ [PNG][dbx-export] | Not confirmed | ✅ PNG from the widget's export menu, named after the widget, on the theme's background |
 | Filter by clicking a chart | ✅ [Cross-filtering][dbx-dash] | ✅ [Chart actions in dashboards][sf-dash] | ✅ |
 | Automatic refresh | ✅ [Scheduled refresh][dbx-dashcache] | Not found in the docs (only refreshing filter values) | ⚠️ With a countdown. Code for refreshing only new rows exists, but this review did not confirm that it works |
 | Themes and branding | ✅ [Colours, fonts and backgrounds per dashboard; custom account URL][dbx-theme] | Not checked | ⚠️ Title, logo, icon, sign-in message and footer. Dashboards have a light and a dark theme, **without your own colours** |
@@ -189,7 +189,7 @@ These are additions to the comparison, not a full list. Most have no counterpart
 | Agent platform | ✅ [Agent Bricks][dbx-agents], now for agents written in code | ✅ [Agents in CoWork][sf-coworkagents] | ❌ |
 | Central gateway for LLM use (budgets, rate limits, logging) | ✅ [Unity Gateway][dbx-gateway], generally available since August 2026; its service policies are in beta | Not checked | ⚠️ `ai_query` only: an admin allowlist of models, limits per query, local servers only |
 | Managed ingestion connectors | ✅ [Lakeflow Connect][dbx-connect] | ✅ [Openflow][sf-openflow] (Apache NiFi based, about 28 connectors) | ⚠️ HTTP/REST, SFTP, Kafka and object storage |
-| Grants that expire by themselves | Not checked | ✅ [Temporary role grants][sf-tempgrant], generally available since 1 December 2026 | ❌ |
+| Grants that expire by themselves | Not checked | ✅ [Temporary role grants][sf-tempgrant], generally available since 1 December 2026 | ✅ An until date on catalog, schema, table and sharing grants (`GRANT ... UNTIL`, the grant forms); column-level grants take none |
 | Business definitions for AI questions | ✅ [Unity Ontology, formerly Genie Ontology][dbx-ontology] | ✅ [Semantic views][sf-semview] | ⚠️ Descriptions, joins, terms and examples for Ask Data and the copilot; no metrics |
 
 Sources: the vendors' own documentation and announcements, found through search on 10 December 2026; the rows that came from summaries of the vendors' June 2026 conferences were checked in their documentation on 21 December 2026.
@@ -244,7 +244,7 @@ hours your team spends on running DKW.
   the lineage view, Ask Data's confidence score, stopping model serving when idle, and live dbt output.
 - **Did something else:** `ai_query` never called an LLM (it returned your own text as if it were an answer; then an error; since 2 December 2026 it asks a local LLM), `ai_classify` does not classify text and `ai_explain` does not explain a model.
   Predictions could come from a fixed formula without saying so (fixed later on 1 December 2026).
-- **Too strong:** high availability (one pod), `VERSION AS OF` (not in queries), PNG and SVG export (no button), nine custom colours (removed),
+- **Too strong:** high availability (one pod), `VERSION AS OF` (not in queries), SVG export (only PNG exists), nine custom colours (removed),
   the result cache (dashboards only), "100% PySpark syntax", and certifications that were "inherited" from the host.
 - **Never measured or tested:** "under 20 ms", "0.05 s" start-up, "10-50 TB", ARM64 and Raspberry Pi, and KubeRay.
 

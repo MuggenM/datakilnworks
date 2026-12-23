@@ -16,16 +16,19 @@ test.
 | Grant dropdown error message | the grant forms say "Could not load the accounts" and ask again on the next keystroke |
 | Gate memory check | `ci/gate_remote.py` refuses to start below `--min-free-gb` (48) of available memory and names the biggest programs |
 | Flaky browser tests | `git_pr_ui` and `grant_user_picker_ui` shared a studio container name and removed each other's studio; the gate now holds container names like ports (`ci/run_local.py` `_containers`), and `ci/test_run_local.py` refuses a shared name. `dashboard_apps_ui` and `s3_events_ui` were fixed before |
+| Grants that expire | `web/grant_expiry.py`: `GRANT ... UNTIL`, an until date in the grant forms and the Share dialog, checks ignore an expired grant at once, removed and audited `GRANT_EXPIRED`; column grants take no date |
+| Download files from volumes | *Download* per file (READ on the catalog), no link followed, sent as an attachment, audited `VOLUME_DOWNLOAD` |
+| Download a chart as PNG | existed (export menu > *PNG Image*); now named after the widget, theme background, Chart.js charts too |
 
 ## 2. Priority list
 
-Checked against the code on 2026-12-23: none of these exist yet.
+Checked against the code on 2026-12-23: none of these existed yet. Items 1 to 3 were built the same day (section 1).
 
 | # | Feature | Size | Comparable to | Why at this place |
 |---|---|---|---|---|
-| 1 | Grants that expire | small | Snowflake temporary role grants | Closes a governance gap for suppliers, auditors and testers; builds on the existing grant code |
-| 2 | Download files from volumes | small | Unity Catalog volumes (download) | The one missing operation of volumes; reuses their access rules and link-safe file opening |
-| 3 | Download a chart as PNG | small | Dashboard image export | **Turned out to exist** (export menu > PNG Image); fixed: file named after the widget, background follows the theme, Chart.js fallback |
+| 1 | Grants that expire (**done**) | small | Snowflake temporary role grants | Closes a governance gap for suppliers, auditors and testers; builds on the existing grant code |
+| 2 | Download files from volumes (**done**) | small | Unity Catalog volumes (download) | The one missing operation of volumes; reuses their access rules and link-safe file opening |
+| 3 | Download a chart as PNG (**done**) | small | Dashboard image export | **Turned out to exist** (export menu > PNG Image); fixed: file named after the widget, background follows the theme, Chart.js fallback |
 | 4 | Text AI functions | medium | Databricks AI functions | Useful at once with a local model server; same path, budget and rights as `ai_query` |
 | 5 | Quality checks while loading | medium | Databricks pipeline expectations | Builds directly on `web/quality.py`; catches bad data before it lands |
 | 6 | Column lineage in the lineage view | medium | Unity Catalog column lineage | sqlglot column lineage already runs for the dbt tag carry-over |
@@ -39,17 +42,17 @@ Recommended order: 1 to 3 as one batch (one gate run, one deployment), then 4 an
 
 ## 3. The items
 
-### 3.1 Grants that expire (small)
+### 3.1 Grants that expire (small) — done
 
 - **What the user gets:** `GRANT SELECT ON TABLE c.s.t TO bob UNTIL '2027-01-31'` (catalog, schema, table and column grants), and an
   optional *until* date in the grant forms (catalog dialog, a table's Access tab, the Share dialog). Lists show the date.
 - **How:** an `expires_at` column on `catalog_permissions` and `resource_grants` (migrated with an `ALTER`); every check ignores an
   expired row at once (no window between the date and the clean-up); a background task in `startup_event` deletes expired rows and
-  writes `GRANT_EXPIRED` to the governance audit. Column-level grants (exempt lists of the masking policy) need their own expiry list.
+  writes `GRANT_EXPIRED` to the governance audit. Built without dates for column-level grants (exempt lists of the masking policy): `UNTIL` on one is refused.
 - **Rules to keep:** an expiry never widens access; `REVOKE` still removes at once; `SHOW GRANTS` shows the date.
 - **Open:** whether a reminder message goes to the grantor a few days before.
 
-### 3.2 Download files from volumes (small)
+### 3.2 Download files from volumes (small) — done (the optional link without sign-in was not built)
 
 - **What the user gets:** a download button per file in a volume, for anyone with READ on the volume's catalog.
 - **How:** `GET /api/volumes/{catalog}/{schema}/{volume}/files/download?path=` through `_volume_for` and the O_NOFOLLOW helpers of
