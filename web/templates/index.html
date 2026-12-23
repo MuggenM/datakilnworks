@@ -762,6 +762,10 @@
     .nb-error-output .nb-error-line { color: #fca5a5; }
     html.light .nb-error-output { background-color: #fef2f2 !important; border-color: #fca5a5 !important; color: #7f1d1d !important; }
     html.light .nb-error-output .nb-error-title { color: #7f1d1d !important; }
+    .qc-pass { color: #34d399; } .qc-fail { color: #fb7185; } .qc-error { color: #fbbf24; } .qc-none { color: #94a3b8; } .qc-text { color: #e2e8f0; }
+    html.light .qc-pass { color: #047857 !important; } html.light .qc-fail { color: #be123c !important; }
+    html.light .qc-error { color: #b45309 !important; } html.light .qc-none { color: #475569 !important; } html.light .qc-text { color: #0f172a !important; }
+    .qc-mark-PASS { background-color: #10b981; } .qc-mark-FAIL { background-color: #f43f5e; } .qc-mark-ERROR { background-color: #f59e0b; }
     html.light .nb-error-output .nb-error-line { color: #991b1b !important; }
     html.light .bg-red-950, html.light .bg-red-950\/40 { background-color: #fee2e2 !important; color: #b91c1c !important; }
     /* Amber & Warm Text in Light Mode (High Contrast WCAG AAA) */
@@ -2393,6 +2397,7 @@
                             <div class="flex items-center space-x-1.5 truncate">
                               <i class="ph" :class="tbl.is_federated ? (tbl.mount_type === 'postgres' ? 'ph-table text-indigo-600 dark:text-indigo-400' : (tbl.mount_type === 's3' ? 'ph-file-archive text-amber-600 dark:text-amber-400' : 'ph-table text-cyan-600 dark:text-cyan-400')) : 'ph-table text-emerald-600 dark:text-emerald-400'"></i>
                               <span class="truncate" x-text="tbl.name"></span>
+                              <span x-show="['FAILING', 'ERROR'].includes(qcStateOf(cat.id, schema.name, tbl.name))" data-testid="quality-dot" :title="'Data quality: ' + qcStateOf(cat.id, schema.name, tbl.name)" :class="qcStateOf(cat.id, schema.name, tbl.name) === 'FAILING' ? 'bg-rose-500' : 'bg-amber-500'" class="inline-block h-2 w-2 shrink-0 rounded-full"></span>
                             </div>
                             <span x-show="!tbl.is_federated" class="text-[10px] px-1 py-0.2 bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950 dark:text-emerald-400 dark:border-emerald-800/60 rounded font-mono">DELTA</span>
                             <span x-show="tbl.is_federated && tbl.mount_type === 'postgres' && !tbl.is_partitioned && !tbl.is_child_partition" class="text-[10px] px-1 py-0.2 bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950 dark:text-indigo-300 dark:border-indigo-700 font-mono">POSTGRES</span>
@@ -2453,6 +2458,7 @@
                     <span class="text-slate-600">/</span>
                     <h2 class="text-lg font-bold text-white tracking-tight flex items-center space-x-2">
                       <span x-text="selectedTable.table_name"></span>
+                      <span x-show="['FAILING', 'ERROR'].includes(qcStateOf(selectedTable.catalog || 'warehouse', selectedTable.schema_name, selectedTable.table_name))" data-testid="quality-header-dot" :title="'Data quality: ' + qcStateOf(selectedTable.catalog || 'warehouse', selectedTable.schema_name, selectedTable.table_name)" :class="qcStateOf(selectedTable.catalog || 'warehouse', selectedTable.schema_name, selectedTable.table_name) === 'FAILING' ? 'bg-rose-500' : 'bg-amber-500'" class="inline-block h-2.5 w-2.5 rounded-full"></span>
                       <span x-show="selectedTable.is_delta" class="text-xs px-2 py-0.5 rounded bg-blue-950 text-blue-400 border border-blue-800/50 font-mono font-normal">Delta v<span x-text="selectedTable.version"></span></span>
                       <span x-show="selectedTable.is_partitioned" class="text-xs px-2 py-0.5 rounded bg-purple-950 text-purple-300 border border-purple-800/60 font-mono font-normal flex items-center space-x-1">
                         <i class="ph ph-tree-structure"></i>
@@ -2508,6 +2514,10 @@
                 <button @click="activeCatalogTab = 'descriptions'; loadTableSemantics()" data-testid="tab-descriptions" :class="activeCatalogTab === 'descriptions' ? 'border-b-2 border-dbx-blue text-white' : 'text-slate-400 hover:text-slate-200'" class="py-2.5 transition flex items-center space-x-1.5">
                   <i class="ph ph-book-open-text"></i>
                   <span>Descriptions</span>
+                </button>
+                <button @click="activeCatalogTab = 'quality'; loadQuality()" data-testid="tab-quality" :class="activeCatalogTab === 'quality' ? 'border-b-2 border-dbx-blue text-white' : 'text-slate-400 hover:text-slate-200'" class="py-2.5 transition flex items-center space-x-1.5">
+                  <i class="ph ph-seal-check"></i>
+                  <span>Quality</span>
                 </button>
                 <button x-show="currentUser?.role === 'admin' || isCatalogOwner(selectedTable?.catalog)" 
                         @click="activeCatalogTab = 'permissions'; fetchCatalogPermissions(selectedTable?.catalog || 'warehouse')" 
@@ -2674,6 +2684,100 @@
 
                 <!-- 4. Table Details Tab -->
                 <!-- Business definitions of this table (web/semantics.py): what Ask Data and the copilot are told about it -->
+                <div x-show="activeCatalogTab === 'quality'" class="max-w-5xl space-y-3 text-xs" data-testid="quality-panel">
+                  <p class="text-slate-400">Rules this table's data must meet. They run on a schedule (or now) as their owner, with the owner's rights, masks and row filters; a rule that cannot run counts as an error, never as a pass.</p>
+                  <div x-show="qc.loading && !qc.data" class="text-slate-400">Loading...</div>
+                  <div x-show="qc.error" class="text-rose-400" x-text="qc.error" data-testid="qc-error"></div>
+                  <template x-if="qc.data">
+                    <div class="space-y-3">
+                      <div class="border border-dbx-border rounded-lg bg-dbx-panel p-3 flex flex-wrap items-center gap-3">
+                        <span class="font-semibold qc-text">State:</span>
+                        <span data-testid="qc-state" class="font-mono font-bold" :class="qcStatusClass(qc.data.state)" x-text="qc.data.state + (qc.data.state_since && qc.data.last_run_at ? ' (since ' + qc.data.state_since + ')' : '')"></span>
+                        <span class="text-slate-400" x-show="qc.data.last_run_at" x-text="'Last run ' + qc.data.last_run_at"></span>
+                        <span class="text-slate-400" x-show="qc.data.owner" x-text="'Owner: ' + qc.data.owner"></span>
+                        <span class="text-slate-400" x-show="!qc.data.values_shown">Measured values are hidden for you: a mask or row filter applies to you on this table.</span>
+                        <button x-show="qc.data.can_manage" @click="runQualityNow()" :disabled="qc.running || !qc.data.rules.length" data-testid="qc-run" class="ml-auto px-3 py-1 bg-dbx-blue hover:bg-dbx-blue/90 disabled:opacity-40 text-white rounded font-semibold flex items-center space-x-1"><i class="ph ph-play"></i><span x-text="qc.running ? 'Running...' : 'Run now'"></span></button>
+                      </div>
+                      <div class="border border-dbx-border rounded-lg overflow-x-auto bg-dbx-panel">
+                        <table class="w-full text-left">
+                          <thead class="text-[10px] uppercase text-slate-500 border-b border-dbx-border">
+                            <tr><th class="py-2 px-3">Rule</th><th class="py-2 px-3">Last result</th><th class="py-2 px-3">Value</th><th class="py-2 px-3">History (newest left)</th><th class="py-2 px-3"></th></tr>
+                          </thead>
+                          <tbody class="divide-y divide-dbx-border/50">
+                            <template x-for="rule in qc.data.rules" :key="rule.id">
+                              <tr data-testid="qc-rule">
+                                <td class="py-2 px-3 align-top"><span data-testid="qc-text" class="qc-text font-mono" x-text="rule.text"></span></td>
+                                <td class="py-2 px-3 align-top"><span data-testid="qc-status" class="font-mono font-bold" :class="qcStatusClass(rule.last?.status)" x-text="rule.last ? rule.last.status : 'not run yet'"></span>
+                                  <div x-show="rule.last?.message" class="text-slate-400 mt-0.5" x-text="rule.last?.message || ''"></div></td>
+                                <td class="py-2 px-3 align-top font-mono qc-text" x-text="qcValue(rule, rule.last)"></td>
+                                <td class="py-2 px-3 align-top"><div class="flex gap-0.5">
+                                  <template x-for="(h, hi) in (rule.history || [])" :key="hi"><span data-testid="qc-history-mark" class="inline-block h-3 w-1.5 rounded-sm" :class="'qc-mark-' + h.status" :title="h.at + ': ' + h.status + (h.value !== undefined && h.value !== null ? ' (' + qcValue(rule, h) + ')' : '')"></span></template>
+                                </div></td>
+                                <td class="py-2 px-3 align-top text-right"><button x-show="qc.data.can_manage" @click="deleteQualityRule(rule)" data-testid="qc-delete" class="text-slate-400 hover:text-rose-400" title="Remove this rule"><i class="ph ph-trash"></i></button></td>
+                              </tr>
+                            </template>
+                            <tr x-show="!qc.data.rules.length"><td colspan="5" class="py-3 px-3 text-slate-400">No rules yet.</td></tr>
+                          </tbody>
+                        </table>
+                      </div>
+                      <div x-show="qc.data.can_manage" class="border border-dbx-border rounded-lg bg-dbx-panel p-3 space-y-2" data-testid="qc-add-form">
+                        <div class="font-semibold qc-text">Add a rule</div>
+                        <div class="flex flex-wrap items-end gap-2">
+                          <div><label class="block text-[10px] text-slate-500 mb-0.5">Kind</label>
+                            <select x-model="qc.form.kind" data-testid="qc-kind" class="bg-slate-950 border border-dbx-border rounded px-2 py-1 text-slate-200">
+                              <option value="row_count">Number of rows</option><option value="not_null">Never empty</option><option value="unique">Unique</option>
+                              <option value="range">Between limits</option><option value="accepted_values">Only these values</option>
+                              <option value="freshness">New data in time</option><option value="custom">Custom condition</option>
+                            </select></div>
+                          <div x-show="qc.form.kind !== 'row_count' && qc.form.kind !== 'custom'"><label class="block text-[10px] text-slate-500 mb-0.5">Column</label>
+                            <select x-model="qc.form.column" data-testid="qc-column" class="bg-slate-950 border border-dbx-border rounded px-2 py-1 text-slate-200 font-mono">
+                              <option value="" x-text="qc.form.kind === 'freshness' ? '(by commit time)' : 'choose...'"></option>
+                              <template x-for="col in (selectedTable?.columns || [])" :key="col.name"><option :value="col.name" x-text="col.name"></option></template>
+                            </select></div>
+                          <div x-show="['row_count', 'range'].includes(qc.form.kind)"><label class="block text-[10px] text-slate-500 mb-0.5">Minimum</label><input type="number" x-model="qc.form.min" data-testid="qc-min" class="w-24 bg-slate-950 border border-dbx-border rounded px-2 py-1 text-slate-200"></div>
+                          <div x-show="['row_count', 'range'].includes(qc.form.kind)"><label class="block text-[10px] text-slate-500 mb-0.5">Maximum</label><input type="number" x-model="qc.form.max" data-testid="qc-max" class="w-24 bg-slate-950 border border-dbx-border rounded px-2 py-1 text-slate-200"></div>
+                          <div x-show="qc.form.kind === 'not_null'"><label class="block text-[10px] text-slate-500 mb-0.5">At most % empty</label><input type="number" min="0" max="100" x-model="qc.form.max_pct" data-testid="qc-pct" class="w-20 bg-slate-950 border border-dbx-border rounded px-2 py-1 text-slate-200" placeholder="0"></div>
+                          <div x-show="qc.form.kind === 'accepted_values'" class="flex-1 min-w-[12rem]"><label class="block text-[10px] text-slate-500 mb-0.5">Values (comma-separated)</label><input type="text" x-model="qc.form.values" data-testid="qc-values" class="w-full bg-slate-950 border border-dbx-border rounded px-2 py-1 text-slate-200 font-mono"></div>
+                          <div x-show="qc.form.kind === 'freshness'"><label class="block text-[10px] text-slate-500 mb-0.5">At most hours</label><input type="number" min="0" x-model="qc.form.max_hours" data-testid="qc-hours" class="w-20 bg-slate-950 border border-dbx-border rounded px-2 py-1 text-slate-200"></div>
+                          <div x-show="qc.form.kind === 'custom'" class="flex-1 min-w-[16rem]"><label class="block text-[10px] text-slate-500 mb-0.5">Every row must meet (SQL condition)</label><input type="text" x-model="qc.form.condition" data-testid="qc-condition" placeholder="amount >= 0 AND status <> 'lost'" class="w-full bg-slate-950 border border-dbx-border rounded px-2 py-1 text-slate-200 font-mono"></div>
+                          <button @click="addQualityRule()" :disabled="qc.saving" data-testid="qc-add" class="px-3 py-1 bg-dbx-orange hover:bg-dbx-orange/90 disabled:opacity-40 text-white rounded font-semibold">Add rule</button>
+                        </div>
+                      </div>
+                      <div class="border border-dbx-border rounded-lg bg-dbx-panel p-3 space-y-2" data-testid="qc-schedule-box">
+                        <div class="font-semibold qc-text">Schedule and messages</div>
+                        <div x-show="!qc.data.can_manage" class="text-slate-400" x-text="qcScheduleText(qc.data.schedule) + (qc.data.enabled ? '' : ' (paused)')"></div>
+                        <div x-show="qc.data.can_manage" class="space-y-2">
+                          <div class="flex flex-wrap items-end gap-2">
+                            <div><label class="block text-[10px] text-slate-500 mb-0.5">Runs</label>
+                              <select x-model="qc.sched.kind" data-testid="qc-schedule" class="bg-slate-950 border border-dbx-border rounded px-2 py-1 text-slate-200">
+                                <option value="off">Only when run by hand or by a job</option><option value="hourly">Every hour</option><option value="every">Every N hours</option>
+                                <option value="daily">Every day at</option><option value="cron">Cron line</option>
+                              </select></div>
+                            <div x-show="qc.sched.kind === 'every'"><label class="block text-[10px] text-slate-500 mb-0.5">Hours</label><input type="number" min="1" max="23" x-model="qc.sched.every" data-testid="qc-every" class="w-16 bg-slate-950 border border-dbx-border rounded px-2 py-1 text-slate-200"></div>
+                            <div x-show="qc.sched.kind === 'daily'"><label class="block text-[10px] text-slate-500 mb-0.5">Time (server)</label><input type="time" x-model="qc.sched.time" data-testid="qc-time" class="bg-slate-950 border border-dbx-border rounded px-2 py-1 text-slate-200"></div>
+                            <div x-show="qc.sched.kind === 'cron'"><label class="block text-[10px] text-slate-500 mb-0.5">Cron (5 fields)</label><input type="text" x-model="qc.sched.cron" data-testid="qc-cron" placeholder="0 6 * * 1-5" class="w-36 bg-slate-950 border border-dbx-border rounded px-2 py-1 text-slate-200 font-mono"></div>
+                            <label class="flex items-center space-x-1 text-slate-400"><input type="checkbox" x-model="qc.sched.enabled" data-testid="qc-enabled"><span>Enabled</span></label>
+                          </div>
+                          <div class="space-y-1">
+                            <div class="text-[10px] text-slate-500">Messages when the state changes (never a measured value)</div>
+                            <template x-for="(n, ni) in qc.sched.notifications" :key="ni">
+                              <div class="flex items-center gap-2" data-testid="qc-notification">
+                                <select x-model="n.channel" class="bg-slate-950 border border-dbx-border rounded px-2 py-1 text-slate-200"><option value="email">E-mail</option><option value="slack">Slack</option><option value="webhook">Teams / webhook</option></select>
+                                <input type="text" x-model="n.target" :placeholder="n.channel === 'email' ? 'ops@example.com, ...' : (n.channel === 'slack' ? 'Slack webhook id (empty = default)' : 'webhook id')" class="flex-1 bg-slate-950 border border-dbx-border rounded px-2 py-1 text-slate-200 font-mono">
+                                <button @click="qc.sched.notifications.splice(ni, 1)" class="text-slate-400 hover:text-rose-400" title="Remove"><i class="ph ph-x"></i></button>
+                              </div>
+                            </template>
+                            <button x-show="qc.sched.notifications.length < 5" @click="qc.sched.notifications.push({ channel: 'email', target: '' })" data-testid="qc-add-notification" class="text-dbx-blue hover:underline">+ Add a message</button>
+                          </div>
+                          <div class="flex items-center gap-2">
+                            <button @click="saveQualitySchedule()" :disabled="qc.saving" data-testid="qc-save-schedule" class="px-3 py-1 bg-dbx-orange hover:bg-dbx-orange/90 disabled:opacity-40 text-white rounded font-semibold">Save schedule</button>
+                            <span x-show="qc.scheduleSaved" data-testid="qc-schedule-saved" class="qc-pass">Saved.</span>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </template>
+                </div>
                 <div x-show="activeCatalogTab === 'descriptions'" class="max-w-4xl space-y-3 text-xs" data-testid="descriptions-panel">
                   <p class="text-slate-400">What this table and its columns mean, in your words. Ask Data and the SQL copilot get these descriptions with every question about this table.</p>
                   <div x-show="semDesc.loading" class="text-slate-400">Loading...</div>
@@ -8015,7 +8119,7 @@
                 </div>
                 <div x-show="jobView === 'graph'" class="flex items-center space-x-2 text-[11px]">
                   <span class="text-slate-500">Add task</span>
-                  <template x-for="tt in [['sql','SQL','ph-database'],['notebook','Notebook','ph-notebook'],['ingest','Ingest','ph-download-simple'],['optimize','Optimize','ph-broom'],['dbt','dbt','ph-cube']]" :key="tt[0]">
+                  <template x-for="tt in [['sql','SQL','ph-database'],['notebook','Notebook','ph-notebook'],['ingest','Ingest','ph-download-simple'],['optimize','Optimize','ph-broom'],['dbt','dbt','ph-cube'],['quality','Quality','ph-seal-check']]" :key="tt[0]">
                     <button @click="addGraphTask(tt[0])" :data-testid="'graph-add-' + tt[0]" class="px-2 py-1 bg-slate-100 dark:bg-slate-900 hover:bg-dbx-hover border border-dbx-border rounded text-slate-700 dark:text-slate-300 flex items-center space-x-1" :title="'Add a ' + tt[1] + ' task'"><i class="ph" :class="tt[2]"></i><span x-text="tt[1]"></span></button>
                   </template>
                   <span x-show="graphDirty" data-testid="graph-dirty" class="px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-400 border border-amber-300 dark:border-amber-800 font-semibold">unsaved changes</span>
@@ -8052,7 +8156,7 @@
                       </div>
                       <div><label class="block text-[10px] text-slate-500 mb-0.5">Type</label>
                         <select x-model="graphTask.type" @change="setGraphTaskType(graphTask)" data-testid="graph-task-type" class="w-full bg-white dark:bg-slate-950 border border-dbx-border rounded px-2 py-1 text-cyan-700 dark:text-cyan-300 font-mono">
-                          <option value="sql">SQL Query</option><option value="optimize">Delta Optimize / Vacuum</option><option value="notebook">Papermill Notebook</option><option value="ingest">File Ingestion</option><option value="dbt">dbt</option>
+                          <option value="sql">SQL Query</option><option value="optimize">Delta Optimize / Vacuum</option><option value="notebook">Papermill Notebook</option><option value="ingest">File Ingestion</option><option value="dbt">dbt</option><option value="quality">Data quality checks</option>
                         </select></div>
                       <div>
                         <label class="block text-[10px] text-slate-500 mb-0.5">Runs after</label>
@@ -8063,6 +8167,7 @@
                       </div>
                       <div class="pt-2 border-t border-dbx-border/60 space-y-2">
                         <div x-show="graphTask.type === 'sql'"><label class="block text-[10px] text-slate-500 mb-0.5">SQL statement</label><textarea x-model="graphTask.parameters.query" rows="5" data-testid="graph-task-query" class="w-full bg-white dark:bg-slate-950 border border-dbx-border rounded p-2 font-mono text-amber-700 dark:text-amber-200"></textarea></div>
+                        <div x-show="graphTask.type === 'quality'"><label class="block text-[10px] text-slate-500 mb-0.5">Table (catalog.schema.table): fails the job when one of its quality rules does not pass</label><input type="text" x-model="graphTask.parameters.table" data-testid="graph-task-quality-table" placeholder="warehouse.dbo.orders" class="w-full bg-white dark:bg-slate-950 border border-dbx-border rounded px-2 py-1 font-mono"></div>
                         <div x-show="graphTask.type === 'optimize'" class="grid grid-cols-2 gap-2">
                           <div><label class="block text-[10px] text-slate-500 mb-0.5">Target Delta table</label><input type="text" x-model="graphTask.parameters.target_table" class="w-full bg-white dark:bg-slate-950 border border-dbx-border rounded px-2 py-1 font-mono text-amber-700 dark:text-amber-300"></div>
                           <div><label class="block text-[10px] text-slate-500 mb-0.5">Vacuum retention (h)</label><input type="number" x-model.number="graphTask.parameters.vacuum_retention_hours" class="w-full bg-white dark:bg-slate-950 border border-dbx-border rounded px-2 py-1 font-mono text-slate-900 dark:text-white"></div>
@@ -11595,6 +11700,7 @@
                       <option value="optimize">Delta Optimize / Vacuum</option>
                       <option value="notebook">Papermill Notebook</option>
                       <option value="ingest">File Ingestion</option>
+                      <option value="quality">Data quality checks</option>
                     </select>
                   </div>
                   <button @click="removeTaskFromForm(tIndex)" type="button" class="text-slate-500 hover:text-red-400 p-1 transition" title="Delete Task">
@@ -11630,6 +11736,11 @@
                   <div x-show="task.type === 'sql'" class="space-y-1">
                     <label class="block text-[11px] text-slate-400">SQL Statement (DuckDB / Delta)</label>
                     <textarea x-model="task.parameters.query" rows="2" placeholder="CREATE OR REPLACE TABLE silver_kpis AS SELECT ..." class="w-full bg-slate-950 border border-dbx-border rounded p-2 text-xs font-mono text-amber-200 focus:outline-none"></textarea>
+                  </div>
+
+                  <div x-show="task.type === 'quality'" class="space-y-1">
+                    <label class="block text-[11px] text-slate-400">Table (catalog.schema.table): fails the job when one of its quality rules does not pass</label>
+                    <input type="text" x-model="task.parameters.table" placeholder="warehouse.dbo.orders" class="w-full bg-slate-950 border border-dbx-border rounded px-2.5 py-1 text-xs font-mono text-amber-300">
                   </div>
 
                   <!-- Optimize Type -->
@@ -19331,6 +19442,10 @@
         activeCatalogTab: 'schema',
         semKnow: { open: false, loading: false, error: '', data: null, tab: 'examples', form: { kind: 'examples', id: null }, formOpen: false, saving: false, test: { running: false, result: '', error: '' } },
         semDesc: { loading: false, error: '', data: null, edit: { description: '', synonyms: '', columns: {} }, saving: false, saved: false, ref: '' },
+        qc: { loading: false, error: '', data: null, ref: '', saving: false, running: false, scheduleSaved: false,
+              form: { kind: 'row_count', column: '', min: '', max: '', max_pct: '', values: '', max_hours: '', condition: '' },
+              sched: { kind: 'off', every: 6, time: '06:00', cron: '', enabled: true, notifications: [] } },
+        qcStates: {},
         showNewModal: false,
 
         // Auto-Loader & Volumes State
@@ -21859,6 +21974,7 @@
           this.fetchGenieConfig();
           this.fetchAutoloaderPipelines();
           this.fetchAutoloaderStats();
+          this.loadQualityStates();
         },
 
         isCatalogOwner(catalogId) {
@@ -25442,6 +25558,109 @@
           if (!this.semDesc.edit.columns[key]) this.semDesc.edit.columns[key] = { description: '', synonyms: '' };
           return this.semDesc.edit.columns[key];
         },
+        qcStateOf(catalog, schema, table) {
+          return this.qcStates[[catalog || 'warehouse', schema, table].join('.').toLowerCase()] || '';
+        },
+        qcStatusClass(status) {
+          return ({ PASS: 'qc-pass', OK: 'qc-pass', FAIL: 'qc-fail', FAILING: 'qc-fail', ERROR: 'qc-error' })[status] || 'qc-none';
+        },
+        qcValue(rule, result) {
+          if (!result || result.value === undefined || result.value === null) return result && result.status && result.value === undefined ? 'hidden' : '-';
+          const v = Number(result.value);
+          const n = Number.isInteger(v) ? v.toLocaleString('en-US') : String(Math.round(v * 100) / 100);
+          return rule.kind === 'not_null' ? n + ' %' : (rule.kind === 'freshness' ? n + ' h' : n);
+        },
+        qcScheduleText(s) {
+          s = String(s || 'off');
+          if (s === 'off') return 'Runs only when started by hand or by a job.';
+          if (s === 'hourly') return 'Runs every hour.';
+          if (s.startsWith('every_')) return 'Runs every ' + s.slice(6, -1) + ' hours.';
+          if (s.startsWith('daily@')) return 'Runs every day at ' + s.slice(6) + ' (server time).';
+          return 'Runs on the cron line ' + s.slice(5) + '.';
+        },
+        qcPath(ref) { return '/api/quality/tables/' + ref.split('.').map(encodeURIComponent).join('/'); },
+        async loadQualityStates() {
+          const epoch = this.authEpoch;
+          try {
+            const res = await fetch('/api/quality/states');
+            if (epoch !== this.authEpoch || !res.ok) return;
+            this.qcStates = await res.json();
+          } catch (e) { /* the dots are a hint only */ }
+        },
+        async loadQuality(keepSchedule = false) {
+          const ref = this.semTableRef();
+          if (!ref) return;
+          const epoch = this.authEpoch;
+          if (this.qc.ref !== ref) {
+            this.qc.data = null;
+            this.qc.form = { kind: 'row_count', column: '', min: '', max: '', max_pct: '', values: '', max_hours: '', condition: '' };
+          }
+          this.qc.ref = ref; this.qc.loading = true; this.qc.error = '';
+          try {
+            const res = await fetch(this.qcPath(ref));
+            const data = await res.json().catch(() => ({}));
+            if (epoch !== this.authEpoch || ref !== this.semTableRef()) return;
+            if (!res.ok) { this.qc.error = data.detail || 'Could not load the quality checks.'; return; }
+            this.qc.data = data;
+            if (data.state) this.qcStates = { ...this.qcStates, [ref]: data.state };
+            if (!keepSchedule) {
+              const s = String(data.schedule || 'off');
+              this.qc.scheduleSaved = false;
+              this.qc.sched = {
+                kind: s.startsWith('every_') ? 'every' : (s.startsWith('daily@') ? 'daily' : (s.startsWith('cron:') ? 'cron' : s)),
+                every: s.startsWith('every_') ? Number(s.slice(6, -1)) : 6, time: s.startsWith('daily@') ? s.slice(6) : '06:00',
+                cron: s.startsWith('cron:') ? s.slice(5) : '', enabled: data.enabled !== false,
+                notifications: JSON.parse(JSON.stringify(data.notifications || [])) };
+            }
+          } catch (e) {
+            if (ref === this.semTableRef()) this.qc.error = 'Could not load the quality checks.';
+          } finally {
+            if (ref === this.semTableRef()) this.qc.loading = false;
+          }
+        },
+        async qcSend(method, path, body) {
+          const res = await fetch(path, { method, headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'The request failed.');
+          return data;
+        },
+        async addQualityRule() {
+          const ref = this.qc.ref; if (!ref) return;
+          const f = this.qc.form, num = (v) => (v === '' || v === null || v === undefined) ? null : Number(v);
+          const params = ({
+            row_count: { min: num(f.min), max: num(f.max) }, not_null: { max_pct: num(f.max_pct) || 0 }, unique: {},
+            range: { min: num(f.min), max: num(f.max) },
+            accepted_values: { values: String(f.values || '').split(',').map(x => x.trim()).filter(Boolean) },
+            freshness: { max_hours: num(f.max_hours) }, custom: { condition: f.condition || '' }
+          })[f.kind] || {};
+          this.qc.saving = true; this.qc.error = '';
+          try {
+            await this.qcSend('POST', this.qcPath(ref) + '/rules', { kind: f.kind, column: (f.kind === 'row_count' || f.kind === 'custom') ? null : (f.column || null), params });
+            this.qc.form = { ...f, min: '', max: '', max_pct: '', values: '', max_hours: '', condition: '' };
+            await this.loadQuality(true);
+          } catch (e) { this.qc.error = e.message; } finally { this.qc.saving = false; }
+        },
+        async deleteQualityRule(rule) {
+          if (!confirm('Remove the rule "' + rule.text + '" and its history?')) return;
+          try { await this.qcSend('DELETE', this.qcPath(this.qc.ref) + '/rules/' + encodeURIComponent(rule.id)); await this.loadQuality(true); }
+          catch (e) { this.qc.error = e.message; }
+        },
+        async saveQualitySchedule() {
+          const s = this.qc.sched;
+          const schedule = ({ off: 'off', hourly: 'hourly', every: 'every_' + Number(s.every || 0) + 'h', daily: 'daily@' + (s.time || ''), cron: 'cron:' + (s.cron || '') })[s.kind] || 'off';
+          this.qc.saving = true; this.qc.error = ''; this.qc.scheduleSaved = false;
+          try {
+            await this.qcSend('PUT', this.qcPath(this.qc.ref) + '/schedule', { schedule, enabled: !!s.enabled, notifications: s.notifications.filter(n => n.channel) });
+            await this.loadQuality();
+            this.qc.scheduleSaved = true;
+          } catch (e) { this.qc.error = e.message; } finally { this.qc.saving = false; }
+        },
+        async runQualityNow() {
+          const ref = this.qc.ref; if (!ref) return;
+          this.qc.running = true; this.qc.error = '';
+          try { await this.qcSend('POST', this.qcPath(ref) + '/run'); await this.loadQuality(true); await this.loadQualityStates(); }
+          catch (e) { this.qc.error = e.message; } finally { this.qc.running = false; }
+        },
         async loadTableSemantics() {
           const ref = this.semTableRef();
           if (!ref) return;
@@ -25502,6 +25721,8 @@
                 this.fetchTableLineage(schemaName, tableName);
               } else if (this.activeCatalogTab === 'descriptions') {
                 this.loadTableSemantics();
+              } else if (this.activeCatalogTab === 'quality') {
+                this.loadQuality();
               }
               const catKey = catalog || 'warehouse';
               this.recordRecent('table', `${catKey}.${schemaName}.${tableName}`, tableName, `${catKey} > ${schemaName}`, {
@@ -30079,7 +30300,8 @@
         defaultTaskParams(type) {
           return ({
             sql: { query: 'SELECT 1' }, optimize: { target_table: '', vacuum_retention_hours: 168 }, ingest: { source_file: '', target_table: '' },
-            notebook: { notebook_path: '', param_list: [] }, dbt: { action: 'run', select: '', full_refresh: false, target: 'dev' }
+            notebook: { notebook_path: '', param_list: [] }, dbt: { action: 'run', select: '', full_refresh: false, target: 'dev' },
+            quality: { table: '' }
           })[type] || {};
         },
 
@@ -30171,7 +30393,7 @@
           let n = this.graphDraft.length + 1;
           while (ids.has('task_' + n)) n++;
           const ed = window.__dkwDag && window.__dkwDag.editor, c = ed ? ed.viewCenter() : { x: 0, y: 0 };
-          const label = ({ sql: 'SQL task', notebook: 'Notebook task', ingest: 'Ingest task', optimize: 'Optimize task', dbt: 'dbt task' })[type] || 'Task';
+          const label = ({ sql: 'SQL task', notebook: 'Notebook task', ingest: 'Ingest task', optimize: 'Optimize task', dbt: 'dbt task', quality: 'Quality task' })[type] || 'Task';
           const jitter = (this.graphDraft.length % 5) * 24;
           this.graphDraft.push({
             id: 'task_' + n, name: label + ' ' + n, type, depends_on: [], retries: 0, retry_delay_seconds: 30, retry_backoff: 2, timeout_seconds: 0, run_if: 'all_success',

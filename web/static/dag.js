@@ -21,6 +21,7 @@
     notebook: { icon: 'ph-notebook', label: 'Notebook', color: '#a78bfa' },
     ingest: { icon: 'ph-download-simple', label: 'Ingest', color: '#34d399' },
     optimize: { icon: 'ph-broom', label: 'Optimize', color: '#fbbf24' },
+    quality: { icon: 'ph-seal-check', label: 'Quality', color: '#34d399' },
     dbt: { icon: 'ph-cube', label: 'dbt', color: '#fb7185' }
   };
   var STATUS = {
