@@ -224,6 +224,9 @@
    "name": "ai_query_llm"
   },
   {
+   "name": "ai_text_functions"
+  },
+  {
    "name": "demo_labels",
    "extras": ""
   },

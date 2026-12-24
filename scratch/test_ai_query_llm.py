@@ -140,7 +140,7 @@ def section_call():
     b = B(calls=2)
     ai_llm.chat("small-model", "a", b); ai_llm.chat("small-model", "b", b)
     e = err(lambda: ai_llm.chat("small-model", "c", b))
-    check("max_calls: the third distinct call fails", e == "ai_query is limited to 2 model calls per query", e)
+    check("max_calls: the third distinct call fails", (e or "").startswith("ai_query is limited to 2 model calls per query") and "max_calls" in e, e)
     b = ai_llm.Budget(100, time.monotonic() - 1)
     e = err(lambda: ai_llm.chat("small-model", "late", b))
     check("deadline: past it, no call", e is not None and "took longer than" in e, e)
