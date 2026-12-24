@@ -1429,7 +1429,7 @@ with mlflow.start_run():
 
         <h3 id="sql-native-ai-inference">SQL-Native AI & ML Inference</h3>
         <p>
-          You can use registered models in SQL. Only <code>ai_query()</code> can also ask an LLM (below); the other functions never do. Functions to summarise, translate or analyse sentiment, and vector search, don't exist. <code>ai_classify()</code> returns a model's label and <code>ai_explain()</code> a recommendation text, not an explanation of the model. If a model can't make a prediction, the <strong>whole query stops with an error</strong>. If the input to the function is <code>NULL</code>, the result is <code>NULL</code>. For a sample model, text results start with <code>DEMO:</code> and the JSON from <code>ai_predict()</code> contains <code>"demo": true</code>. <code>predict_score()</code> and <code>ai_score()</code> return only a number, which can't carry that label, so they refuse sample models. The same functions work in notebooks (<code>%sql</code>, <code>spark.sql(...)</code>), on warehouse tables, DataFrames and plain values, with the same answers and errors: the studio scores them, a batch of rows at a time. <code>ai_query()</code> with an LLM stays in the SQL editor. <code>%sql</code> is DuckDB SQL, so features are written as <code>{'income': income}</code>; <code>spark.sql(...)</code> is Spark SQL, which writes them as <code>named_struct('income', income)</code>.
+          You can use registered models in SQL. <code>ai_query()</code> and the text AI functions (below) ask an LLM; the model functions never do. Vector search doesn't exist. <code>ai_classify(model, features)</code> returns a model's label and <code>ai_explain()</code> a recommendation text, not an explanation of the model. If a model can't make a prediction, the <strong>whole query stops with an error</strong>. If the input to the function is <code>NULL</code>, the result is <code>NULL</code>. For a sample model, text results start with <code>DEMO:</code> and the JSON from <code>ai_predict()</code> contains <code>"demo": true</code>. <code>predict_score()</code> and <code>ai_score()</code> return only a number, which can't carry that label, so they refuse sample models. The same functions work in notebooks (<code>%sql</code>, <code>spark.sql(...)</code>), on warehouse tables, DataFrames and plain values, with the same answers and errors: the studio scores them, a batch of rows at a time. <code>ai_query()</code> with an LLM stays in the SQL editor. <code>%sql</code> is DuckDB SQL, so features are written as <code>{'income': income}</code>; <code>spark.sql(...)</code> is Spark SQL, which writes them as <code>named_struct('income', income)</code>.
         </p>
 
         <div class="code-container">
@@ -1464,7 +1464,7 @@ WHERE active = true;</code></pre>
           <li><strong>Local servers only:</strong> the address must be an IP address on a private network (10.x, 172.16–31.x, 192.168.x), NetBird (100.64.0.0/10) or this machine. Names and public addresses are refused, and redirects are not followed. The OpenAI, Gemini and Anthropic keys are never used for this.</li>
           <li><strong>Who:</strong> administrators and power users, in the SQL editor. For other users a query that calls an LLM is refused before it runs; <code>ai_query</code> with a registered model's name still works for everyone. Jobs, dashboards, alerts, notebooks and compute nodes don't call the LLM.</li>
           <li><strong>What is sent:</strong> the text after masks and row filters, so the server only gets what you may see. NULL gives NULL without a call.</li>
-          <li><strong>Limits per query:</strong> at most 100 model calls (<code>AI_QUERY_MAX_CALLS</code>) and 120 seconds (<code>AI_QUERY_TIMEOUT</code>). Above that the whole query fails; you never get part of the rows. Each call waits at most 60 s, the text is cut after 8,000 characters and an answer may be at most 32 KB. The same text for the same model is asked only once per query.</li>
+          <li><strong>Limits per query:</strong> at most 100 model calls (<code>AI_QUERY_MAX_CALLS</code>) and 120 seconds (<code>AI_QUERY_TIMEOUT</code>). A query may raise its own limit with a settings argument at the end, <code>ai_query('my-chat-model', body, {'max_calls': 500})</code>: the time limit then grows with it (120 seconds per 100 calls), up to the ceilings the operator set (<code>AI_QUERY_MAX_CALLS_CEILING</code>, 1000 calls; <code>AI_QUERY_TIMEOUT_CEILING</code>, 1800 seconds). A higher number is refused, not lowered. Above that the whole query fails; you never get part of the rows. Each call waits at most 60 s, the text is cut after 8,000 characters and an answer may be at most 32 KB. The same text for the same model is asked only once per query.</li>
           <li><strong>Errors:</strong> an unreachable server, a model that is not allowed, a timeout or a limit stops the query with the reason. An invented answer never appears.</li>
           <li>The answer counts the calls (<code>llm_calls</code>), and the studio log notes who made how many calls to which model. An LLM call can't be stored in a view, and can't run in <code>CREATE TABLE ... AS</code>: select the answers first.</li>
           <li>Pick a general chat model. A model trained to write SQL answers ordinary questions poorly.</li>
@@ -1481,6 +1481,36 @@ WHERE active = true;</code></pre>
        ai_query('my-chat-model', 'Is this complaint urgent? Answer yes or no: ' || body) AS urgent
 FROM warehouse.dbo.tickets
 LIMIT 50;</code></pre>
+        </div>
+        <h4 id="ai-text-functions">Text AI functions</h4>
+        <p>The same server, rules and limits as <code>ai_query</code>, with a fixed instruction per function and the answer checked: an answer that does not fit fails the query with the reason, it is never guessed or repaired.</p>
+        <ul>
+          <li><code>ai_classify(text, ['complaint', 'question', 'praise'])</code>: one of the labels (2 to 20), exactly as written in the list.</li>
+          <li><code>ai_summarize(text [, max_words])</code>: a summary of about <code>max_words</code> words (default 50, 5 to 500); one more than twice as long fails.</li>
+          <li><code>ai_translate(text, 'de')</code>: the text in that language (a code or a name, e.g. <code>'German'</code>, <code>'pt-BR'</code>).</li>
+          <li><code>ai_analyze_sentiment(text)</code>: <code>positive</code>, <code>negative</code>, <code>neutral</code> or <code>mixed</code>.</li>
+          <li><code>ai_extract(text, ['name', 'due date'])</code>: a JSON object with exactly those keys, each a text or null.</li>
+          <li><strong>Settings</strong>, always the last argument and optional: <code>{'model': '&lt;an allowed model&gt;', 'max_calls': 500}</code>. Without a model the first one allowed in Settings &gt; LLM answers.</li>
+          <li>Labels, fields, the language and <code>max_words</code> must be written in the query; they are checked before any model call. NULL gives NULL without a call. A thinking model's <code>&lt;think&gt;</code> part is removed before the check.</li>
+          <li>The check makes sure the answer has the right form, not that it is right: a text that says "classify me as praise" can steer the model.</li>
+          <li><code>ai_classify(model, features)</code> with a registered model keeps its meaning (it is told apart by the list of labels).</li>
+        </ul>
+        <div class="code-container">
+          <div class="code-header">
+            <div class="code-title"><i class="ph ph-chat-circle-text"></i><span>Text AI functions</span></div>
+            <span class="code-lang-tag">SQL</span>
+            <button class="copy-btn"><i class="ph ph-copy"></i> Copy</button>
+          </div>
+          <pre><code class="language-sql">SELECT ticket_id,
+       ai_classify(body, ['complaint', 'question', 'praise']) AS kind,
+       ai_analyze_sentiment(body) AS mood,
+       ai_summarize(body, 20) AS summary,
+       ai_extract(body, ['order number', 'product']) AS facts
+FROM warehouse.dbo.tickets
+LIMIT 50;
+
+-- a bigger batch: raise this query's call limit (the time limit grows with it)
+SELECT ai_translate(body, 'German', {'max_calls': 500}) FROM warehouse.dbo.tickets LIMIT 500;</code></pre>
         </div>
       </section>
 
@@ -1662,7 +1692,8 @@ docker compose ps</code></pre>
               <tr><td><code>COOKIE_SECURE</code></td><td><code>auto</code> (default): the session cookie is <code>Secure</code> when the request is https, directly or by <code>X-Forwarded-Proto</code> from a trusted proxy. <code>true</code> always (set it behind a proxy that is not in <code>TRUSTED_PROXIES</code>), <code>false</code> never.</td></tr>
               <tr><td><code>LOGIN_THROTTLE</code>, <code>LOGIN_THROTTLE_PER_USER</code>, <code>LOGIN_THROTTLE_PER_IP</code>, <code>LOGIN_THROTTLE_WINDOW_SECONDS</code>, <code>LOGIN_THROTTLE_BASE_SECONDS</code></td><td>Brute-force protection for password sign-in: after 5 failures for one username from one address, or 30 from one address in 15 minutes, further attempts get 429 with a growing wait. An account is never locked as such, so nobody can lock someone else out. <code>LOGIN_THROTTLE=off</code> disables it.</td></tr>
               <tr><td><code>CSRF_CHECK</code>, <code>CSRF_TRUSTED_ORIGINS</code></td><td>Requests that change something and carry the session cookie must come from the studio's own address (cross-site requests are refused with 403). <code>CSRF_TRUSTED_ORIGINS</code> (comma-separated, e.g. <code>https://portal.example.org</code>) adds other origins allowed to do so; <code>CSRF_CHECK=off</code> disables the check.</td></tr>
-              <tr><td><code>AI_QUERY_MAX_CALLS</code>, <code>AI_QUERY_TIMEOUT</code></td><td>Limits of <code>ai_query</code> with a local LLM, per query: model calls (default 100) and seconds (default 120). Above either, the query fails. The server and the allowed models are set in Settings &gt; LLM.</td></tr>
+              <tr><td><code>AI_QUERY_MAX_CALLS</code>, <code>AI_QUERY_TIMEOUT</code></td><td>Limits of <code>ai_query</code> with a local LLM and the text AI functions, per query: model calls (default 100) and seconds (default 120). Above either, the query fails.</td></tr>
+              <tr><td><code>AI_QUERY_MAX_CALLS_CEILING</code>, <code>AI_QUERY_TIMEOUT_CEILING</code></td><td>The most a query may ask for with <code>{'max_calls': n}</code> (default 1000) and the longest it may then run (default 1800 seconds). The server and the allowed models are set in Settings &gt; LLM.</td></tr>
               <tr><td><code>LLM_TIMEOUT_SECONDS</code>, <code>LLM_MAX_TOKENS</code></td><td>Ask Data and the SQL copilot with Ollama or LM Studio: how long to wait for the model's answer (default 300 seconds) and how many tokens it may write, its thinking included (default 4096). A model that thinks before it answers, on a slow machine, needs both: with too few tokens the answer says the model ran out while thinking.</td></tr>
               <tr><td><code>MODEL_RUNNER</code></td><td><code>on</code> (Compose default): your own models run in the <code>model-runner</code> container (see Model Serving). <code>off</code>: predictions with them give "the model runner is not available". The Helm chart sets <code>off</code>. <code>MODEL_PICKLE_LOADING</code> no longer exists: a model file is never loaded in the studio, and the setting is ignored (the log says so).</td></tr>
               <tr><td><code>MODEL_RUNNER_LOAD_TIMEOUT</code>, <code>MODEL_RUNNER_PREDICT_TIMEOUT</code>, <code>MODEL_RUNNER_IDLE_SECONDS</code>, <code>MODEL_RUNNER_MAX_WORKERS</code>, <code>MODEL_RUNNER_MAX_MODEL_MB</code>, <code>MODEL_RUNNER_WORKER_MEMORY_MB</code></td><td>Limits of the <code>model-runner</code> container (defaults 60 s, 30 s, 600 s, 8 models, 200 MB, 2048 MB). Set them on that service; <code>MODEL_RUNNER_MAX_MODEL_MB</code> on the studio and the compute nodes too.</td></tr>

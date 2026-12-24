@@ -29,7 +29,7 @@ Checked against the code on 2026-12-23: none of these existed yet. Items 1 to 3 
 | 1 | Grants that expire (**done**) | small | Snowflake temporary role grants | Closes a governance gap for suppliers, auditors and testers; builds on the existing grant code |
 | 2 | Download files from volumes (**done**) | small | Unity Catalog volumes (download) | The one missing operation of volumes; reuses their access rules and link-safe file opening |
 | 3 | Download a chart as PNG (**done**) | small | Dashboard image export | **Turned out to exist** (export menu > PNG Image); fixed: file named after the widget, background follows the theme, Chart.js fallback |
-| 4 | Text AI functions | medium | Databricks AI functions | Useful at once with a local model server; same path, budget and rights as `ai_query` |
+| 4 | Text AI functions (**done**) | medium | Databricks AI functions | Useful at once with a local model server; same path, budget and rights as `ai_query` |
 | 5 | Quality checks while loading | medium | Databricks pipeline expectations | Builds directly on `web/quality.py`; catches bad data before it lands |
 | 6 | Column lineage in the lineage view | medium | Unity Catalog column lineage | sqlglot column lineage already runs for the dbt tag carry-over |
 | 7 | Your own dashboard colours | medium | Databricks dashboard themes | Apps and the supplier portal get the organisation's colours |
@@ -66,7 +66,7 @@ The widget's export menu already had *PNG Image* (ECharts' own image); the earli
 is named after the widget's title instead of its id, the background follows the light or dark theme (it was always dark), and charts
 drawn by the Chart.js fallback export too. Test: the "chart as an image" section of `scratch/verify_dashboard_apps_ui.py`.
 
-### 3.4 Text AI functions (medium)
+### 3.4 Text AI functions (medium) — done (SQL editor only; a settings argument raises the call limit up to a ceiling)
 
 - **What the user gets:** `ai_classify(text, ['complaint', 'question', 'praise'])`, `ai_summarize(text [, max_words])`,
   `ai_translate(text, 'de')`, `ai_analyze_sentiment(text)`, `ai_extract(text, ['name', 'date'])`.
