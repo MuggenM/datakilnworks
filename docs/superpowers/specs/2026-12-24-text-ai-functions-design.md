@@ -28,7 +28,7 @@ optional, no other keys. A NULL text gives NULL without a model call.
 - Not in a view or macro, not with table DDL, not on a compute node or Ray (the statement runs on the studio's own cursor).
 - **Per-query limit**: the statement's call budget is the highest `max_calls` named in it (default 100 = `AI_QUERY_MAX_CALLS`),
   at most `AI_QUERY_MAX_CALLS_CEILING` (default 1000, set by the operator); identical (model, prompt, text) asked once. The time limit
-  grows with it: `AI_QUERY_TIMEOUT` (120 s) per 100 calls, at least 120 s, at most `AI_QUERY_TIMEOUT_CEILING` (default 1800 s). One
+  grows with it: `AI_QUERY_TIMEOUT` (300 s; 120 s until hand test N58 showed a 35B model needs ~1.4 s a call) per 100 calls, at least that, at most `AI_QUERY_TIMEOUT_CEILING` (default 1800 s). One
   budget for the whole statement, shared by `ai_query` and the five functions. A `max_calls` above the ceiling is refused with the
   ceiling in the message (never silently lowered).
 - Answers checked, never repaired into a guess:

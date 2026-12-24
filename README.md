@@ -342,12 +342,12 @@ docker compose up -d
   `%sql` is DuckDB SQL (features as `{'income': income}`); `spark.sql(...)` is Spark SQL (`named_struct('income', income)`).
 * **`ai_query` with a local LLM**: `ai_query('<model>', <text>)` in the SQL editor asks a local OpenAI-compatible server (an IP address on a
   private network, NetBird or this machine; never a cloud key), for admins and power users only, with only the models an admin allowed,
-  at most 100 calls and 120 s per query (`AI_QUERY_MAX_CALLS`, `AI_QUERY_TIMEOUT`). Masks and row filters apply before a value is sent.
+  at most 100 calls and 300 s per query (`AI_QUERY_MAX_CALLS`, `AI_QUERY_TIMEOUT`). Masks and row filters apply before a value is sent.
 * **Text AI functions** (same rules as `ai_query`): `ai_classify(text, ['complaint', 'question', 'praise'])`, `ai_summarize(text [, max_words])`,
   `ai_translate(text, 'de')`, `ai_analyze_sentiment(text)` (positive / negative / neutral / mixed) and `ai_extract(text, ['name', 'date'])` (JSON
   with exactly those keys). The model's answer is checked; one that does not fit fails the query instead of being guessed. An optional last
   argument `{'model': '<allowed model>', 'max_calls': 500}` picks another allowed model and raises the query's call limit (the time limit grows
-  with it, 120 s per 100 calls), up to `AI_QUERY_MAX_CALLS_CEILING` (1000) and `AI_QUERY_TIMEOUT_CEILING` (1800 s); `ai_query` takes it too.
+  with it, 300 s per 100 calls), up to `AI_QUERY_MAX_CALLS_CEILING` (1000) and `AI_QUERY_TIMEOUT_CEILING` (1800 s); `ai_query` takes it too.
 * **Enterprise Model Governance & Versioning**:
   - Register machine learning models with multi-version lifecycle tracking (`v1`, `v2`, `v3`).
   - Model metadata tracking: Model flavors (`xgboost`, `lightgbm`, `sklearn`, `python_function`), training run IDs, registration timestamps, and evaluation metrics (`accuracy`, `auc_roc`, `f1_score`).

@@ -4073,7 +4073,7 @@ async def run_sql_as(payload: QueryRequest, current_user: Dict[str, Any], client
         if "scan_pins" in str(e):
             e = RuntimeError(scan_pins.public_text(str(e)))
         if llm_budget is not None and llm_budget.timed_out and not active_entry.get("cancelled"):
-            e = RuntimeError(f"ai_query took longer than {llm_budget.seconds} s")          # the timer's interrupt, not the user's
+            e = RuntimeError(ai_llm.timeout_message(llm_budget))          # the timer's interrupt, not the user's
         is_interrupted = (
             active_entry.get("cancelled", False)
             or "interrupted" in str(e).lower()

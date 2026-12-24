@@ -30,7 +30,8 @@ class Budget:
     def __init__(self, max_calls: int, deadline: float):
         self.max_calls = int(max_calls)
         self.deadline = float(deadline)          # time.monotonic()
-        self.seconds = max(0, round(self.deadline - time.monotonic()))
+        self.started = time.monotonic()
+        self.seconds = max(0, round(self.deadline - self.started))
         self.cache: Dict[Tuple[str, str], str] = {}
         self.calls = 0
         self.cancelled = False          # the user cancelled the query
@@ -51,7 +52,17 @@ def max_calls() -> int:
 
 
 def timeout_seconds() -> int:
-    return _env_int("AI_QUERY_TIMEOUT", 120)
+    return _env_int("AI_QUERY_TIMEOUT", 300)          # seconds per 100 calls (and the least a query gets): 3 s a call
+
+
+def timeout_message(budget: "Budget") -> str:
+    """Why the statement stopped: how far it got, how long a call took, what to do (never only "ai_query", a query may use other
+    AI functions)."""
+    n = budget.calls
+    each = (time.monotonic() - budget.started) / n if n else 0.0
+    done = f"{n} model call{'' if n == 1 else 's'}, about {each:.1f} s each" if n else "no model call answered"
+    return (f"the AI calls of this query took longer than {budget.seconds} s ({done}): ask for fewer rows, or an administrator "
+            f"raises AI_QUERY_TIMEOUT (now {timeout_seconds()} s per 100 calls, at most {timeout_ceiling()} s per query)")
 
 
 def max_calls_ceiling() -> int:
@@ -107,7 +118,7 @@ def chat(model: str, text: Optional[str], budget: Budget, system: Optional[str] 
                                f"{{'max_calls': n}} as the last argument (at most {max_calls_ceiling()})")
         left = budget.deadline - time.monotonic()
         if left <= 0:
-            raise AiQueryError(f"ai_query took longer than {budget.seconds} s")
+            raise AiQueryError(timeout_message(budget))
         budget.calls += 1
         budget.models.add(model)
 
@@ -152,7 +163,7 @@ def _post(url: str, body: dict, headers: dict, wait: float, budget: Budget) -> s
         if budget.cancelled:
             raise AiQueryError("the query was cancelled")
         if budget.timed_out:
-            raise AiQueryError(f"ai_query took longer than {budget.seconds} s")
+            raise AiQueryError(timeout_message(budget))
         if time.monotonic() >= end:
             raise requests.exceptions.Timeout()
     if "error" in box:
