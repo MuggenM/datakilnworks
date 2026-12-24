@@ -67,10 +67,10 @@ services:
       # Ask Data / SQL copilot with Ollama or LM Studio: seconds to wait, tokens the model may write (its thinking included).
       - LLM_TIMEOUT_SECONDS=${LLM_TIMEOUT_SECONDS:-300}
       - LLM_MAX_TOKENS=${LLM_MAX_TOKENS:-4096}
-      # ai_query and the text AI functions (web/ai_llm.py): per query 100 calls / 120 s by default; a query may raise its own
-      # limit with {'max_calls': n} up to the ceiling, its time limit grows with it (120 s per 100 calls) up to the time ceiling
+      # ai_query and the text AI functions (web/ai_llm.py): per query 100 calls / 300 s by default; a query may raise its own
+      # limit with {'max_calls': n} up to the ceiling, its time limit grows with it (300 s per 100 calls) up to the time ceiling
       - AI_QUERY_MAX_CALLS=${AI_QUERY_MAX_CALLS:-100}
-      - AI_QUERY_TIMEOUT=${AI_QUERY_TIMEOUT:-120}
+      - AI_QUERY_TIMEOUT=${AI_QUERY_TIMEOUT:-300}
       - AI_QUERY_MAX_CALLS_CEILING=${AI_QUERY_MAX_CALLS_CEILING:-1000}
       - AI_QUERY_TIMEOUT_CEILING=${AI_QUERY_TIMEOUT_CEILING:-1800}
       # What the Access tokens dialog tells users to connect to (default: the gateway's certificate name, the published port).
