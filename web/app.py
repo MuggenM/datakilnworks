@@ -3749,13 +3749,13 @@ async def run_sql_as(payload: QueryRequest, current_user: Dict[str, Any], client
     llm_budget, llm_token = None, None
     if await asyncio.to_thread(ai_sql.detect_llm_use, run_sql) or await asyncio.to_thread(ai_sql.detect_llm_use, query):
         if client != "SQL_EDITOR":
-            refusal = "ai_query with an LLM is only available in the SQL editor"
+            refusal = "ai_query with an LLM and the text AI functions are only available in the SQL editor"
         elif current_user.get("role") not in ("admin", "power_user"):
-            refusal = "ai_query with an LLM is for administrators and power users"
+            refusal = "ai_query with an LLM and the text AI functions are for administrators and power users"
         else:
             refusal = await asyncio.to_thread(ai_sql.llm_problem, run_sql)
             if not refusal and sql_kind.needs_duckrun(run_sql):
-                refusal = "ai_query with an LLM cannot run in a statement that creates or changes a table: query the answers first"
+                refusal = "AI functions with an LLM cannot run in a statement that creates or changes a table: query the answers first"
         if refusal:
             qid = log_query(query_text=query, duration_ms=0, rows_produced=0, status="FAILED", error_message=refusal,
                             client=client, warehouse_id=wh["id"] if wh else "wh_starter", catalog=payload.catalog or "warehouse",
@@ -3763,7 +3763,7 @@ async def run_sql_as(payload: QueryRequest, current_user: Dict[str, Any], client
             return {"success": False, "query_id": qid, "error": refusal, "elapsed_ms": 0, "warehouse_id": wh["id"] if wh else "wh_starter"}
         llm_token = secrets.token_hex(16)
         run_sql = await asyncio.to_thread(ai_sql.rewrite_for_budget, run_sql, llm_token)
-        llm_budget = ai_llm.new_budget()
+        llm_budget = ai_llm.new_budget(await asyncio.to_thread(ai_sql.statement_max_calls, query))
 
     execution_id = payload.execution_id or f"exec_{int(time.time()*1000)}_{uuid.uuid4().hex[:8]}"
     active_entry = {
@@ -3870,7 +3870,7 @@ async def run_sql_as(payload: QueryRequest, current_user: Dict[str, Any], client
                             cur.interrupt()
                         except Exception:
                             pass
-                    llm_timer = threading.Timer(ai_llm.timeout_seconds(), _llm_expired)
+                    llm_timer = threading.Timer(max(1, llm_budget.seconds), _llm_expired)      # grows with the query's max_calls
                     llm_timer.daemon = True
                     llm_timer.start()
                 try:

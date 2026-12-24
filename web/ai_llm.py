@@ -54,8 +54,22 @@ def timeout_seconds() -> int:
     return _env_int("AI_QUERY_TIMEOUT", 120)
 
 
-def new_budget() -> Budget:
-    return Budget(max_calls(), time.monotonic() + timeout_seconds())
+def max_calls_ceiling() -> int:
+    """The highest `max_calls` a query may ask for (the operator's setting)."""
+    return _env_int("AI_QUERY_MAX_CALLS_CEILING", 1000)
+
+
+def timeout_ceiling() -> int:
+    """The longest a query with AI functions may run, whatever its `max_calls`."""
+    return _env_int("AI_QUERY_TIMEOUT_CEILING", 1800)
+
+
+def new_budget(calls: Optional[int] = None) -> Budget:
+    """A statement's limits: `calls` model calls (default AI_QUERY_MAX_CALLS) and AI_QUERY_TIMEOUT per 100 of them, at least
+    AI_QUERY_TIMEOUT and at most AI_QUERY_TIMEOUT_CEILING."""
+    calls = int(calls) if calls else max_calls()
+    seconds = min(max(timeout_seconds(), timeout_seconds() * calls / 100.0), max(timeout_seconds(), timeout_ceiling()))
+    return Budget(calls, time.monotonic() + seconds)
 
 
 def chat(model: str, text: Optional[str], budget: Budget, system: Optional[str] = None,
@@ -89,7 +103,8 @@ def chat(model: str, text: Optional[str], budget: Budget, system: Optional[str] 
         if key in budget.cache:
             return budget.cache[key]
         if budget.calls >= budget.max_calls:
-            raise AiQueryError(f"ai_query is limited to {budget.max_calls} model calls per query")
+            raise AiQueryError(f"ai_query is limited to {budget.max_calls} model calls per query: raise it for this query with "
+                               f"{{'max_calls': n}} as the last argument (at most {max_calls_ceiling()})")
         left = budget.deadline - time.monotonic()
         if left <= 0:
             raise AiQueryError(f"ai_query took longer than {budget.seconds} s")

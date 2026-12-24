@@ -117,8 +117,8 @@ This was the least accurate part of the earlier version: it gave DKW 9 out of 9.
 | Topic | Databricks | Snowflake | Data Kiln Works |
 |---|---|---|---|
 | Ask an LLM in SQL | ✅ [`ai_query`][dbx-aiq] | ✅ [`AI_COMPLETE`][sf-ai] | ⚠️ `ai_query` asks a local OpenAI-compatible server (private, NetBird or loopback address only), for admins and power users in the SQL editor, with the models an admin allowed and limits per query. No cloud models, no `returnType` / `modelParameters` |
-| Classify text | ✅ [`ai_classify`][dbx-aic] | ✅ [`AI_CLASSIFY`][sf-ai] | ❌ `ai_classify` takes a model name and features. Text with labels gives an error |
-| Summarise, translate, sentiment | ✅ [All three; sentiment was listed as public preview][dbx-ai] | ✅ [Translate, sentiment and a replacement for `SUMMARIZE`][sf-aimig] | ❌ The functions do not exist |
+| Classify text | ✅ [`ai_classify`][dbx-aic] | ✅ [`AI_CLASSIFY`][sf-ai] | ⚠️ `ai_classify(text, ['a', 'b'])` with the local model server, for admins and power users in the SQL editor; the answer must be one of the labels. `ai_classify(model, features)` still means a registered model |
+| Summarise, translate, sentiment | ✅ [All three; sentiment was listed as public preview][dbx-ai] | ✅ [Translate, sentiment and a replacement for `SUMMARIZE`][sf-aimig] | ⚠️ `ai_summarize`, `ai_translate`, `ai_analyze_sentiment` and `ai_extract`, same rules as `ai_query`; answers are checked (four sentiment words, a JSON object with exactly the fields). A query may raise its call limit with `{'max_calls': n}` up to a ceiling |
 | Vector search | ✅ [`vector_search`][dbx-ai] | ✅ [Vector similarity functions][sf-vec] | ❌ `vector_search` does not exist |
 | Predict with a registered model | ✅ [Batch inference by alias, or `ai_query` on a serving endpoint][dbx-mlc] | ✅ [Model methods called from SQL][sf-reg] | ⚠️ `predict` and `predict_score`: the model's own prediction or an error. Your own models run in a locked-down model runner, see below |
 | Choose a model version by alias | ✅ [For example `@Champion`][dbx-mlc] | ✅ [Own aliases plus DEFAULT, FIRST and LAST, also in SQL][sf-reg] | ✅ For example `@champion` |
