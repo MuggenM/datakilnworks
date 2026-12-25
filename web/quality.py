@@ -20,6 +20,7 @@ LOAD_KINDS = ("not_null", "range", "accepted_values", "custom")          # rules
 LOAD_ACTIONS = ("off", "warn", "skip", "stop")
 STATES = ("OK", "FAILING", "ERROR", "UNKNOWN")
 MAX_RUNS = 500                  # runs kept per table
+MAX_LOAD_RUNS = 100             # of which load checks (a busy pipeline must not push the scheduled runs out)
 MAX_RULES = 50                  # rules per table
 MAX_VALUES = 200                # accepted values per rule
 OWNER_ROLES = ("admin", "power_user", "user")
@@ -353,8 +354,8 @@ def record_load_run(ref: str, pipeline_name: str, results: List[Dict[str, Any]])
                   (run_id, ref, now, now, f"load:{pipeline_name}"[:120], _state_of([r["status"] for r in results])))
         c.executemany("INSERT INTO quality_results (run_id, rule_id, status, value, message) VALUES (?, ?, ?, ?, ?)",
                       [(run_id, r["rule_id"], r["status"], r.get("value"), r.get("message")) for r in results])
-        old = [r[0] for r in c.execute("SELECT id FROM quality_runs WHERE ref = ? ORDER BY started_at DESC, rowid DESC "
-                                       "LIMIT -1 OFFSET ?", (ref, MAX_RUNS))]
+        old = [r[0] for r in c.execute("SELECT id FROM quality_runs WHERE ref = ? AND triggered_by LIKE 'load:%' "
+                                       "ORDER BY started_at DESC, rowid DESC LIMIT -1 OFFSET ?", (ref, MAX_LOAD_RUNS))]
         if old:
             c.executemany("DELETE FROM quality_results WHERE run_id = ?", [(r,) for r in old])
             c.executemany("DELETE FROM quality_runs WHERE id = ?", [(r,) for r in old])
@@ -794,7 +795,17 @@ def view(ref: str, user: Dict[str, Any]) -> Dict[str, Any]:
                     item["value"] = h["value"]
                 items.append(item)
             # the rule's status is about what the table holds: skipped or stopped rows of a load never reached it
-            rule["last"] = next((i for i in items if not i["load"]), None)
+            last = next((i for i in items if not i["load"]), None)
+            if last is None:                          # older than the 30 marks shown: look it up on its own
+                h = c.execute("SELECT r.status, r.value, r.message, q.started_at FROM quality_results r JOIN quality_runs q "
+                              "ON q.id = r.run_id WHERE r.rule_id = ? AND coalesce(q.triggered_by, '') NOT LIKE 'load:%' "
+                              "ORDER BY q.started_at DESC, q.rowid DESC LIMIT 1", (rule["id"],)).fetchone()
+                if h is not None:
+                    msg = h["message"] if manage else ("the check could not run" if h["status"] == "ERROR" else None)
+                    last = {"at": h["started_at"], "status": h["status"], "message": msg, "load": False}
+                    if values:
+                        last["value"] = h["value"]
+            rule["last"] = last
             rule["history"] = items
     out = {"ref": ref, "can_manage": manage, "values_shown": values, "rules": rules,
            "schedule": row["schedule"] if row else "off", "enabled": bool(row["enabled"]) if row else True,

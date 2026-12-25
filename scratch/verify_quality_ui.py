@@ -134,8 +134,12 @@ with sync_playwright() as p:
     page.evaluate("async () => { const d = Alpine.$data(document.body); d.pipelineHistoryModalOpen = false; d.currentView = 'catalog'; await d.selectTable('dbo', 'orders', 'warehouse'); }")
     page.locator("[data-testid=tab-quality]").click()
     page.wait_for_function("() => document.querySelectorAll('[data-testid=qc-rule]').length === 3", timeout=20000)
-    check("the load check shows in the rule's history, marked as such",
-          page.locator("[data-testid=qc-rule]").first.locator("[data-testid=qc-history-mark][title*='while loading']").count() >= 1,
+    try:                                  # the tab shows the cached rules first and refreshes them
+        page.wait_for_function("() => document.querySelector('[data-testid=qc-rule] [data-testid=qc-history-mark][title*=\"while loading\"]')", timeout=20000)
+        marked = True
+    except Exception:
+        marked = False
+    check("the load check shows in the rule's history, marked as such", marked,
           [m.get_attribute("title") for m in page.locator("[data-testid=qc-rule]").first.locator("[data-testid=qc-history-mark]").all()])
     check("...but the rule's own status stays the last scheduled run", "FAIL" in page.locator("[data-testid=qc-rule]").first.inner_text())
 

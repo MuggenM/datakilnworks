@@ -196,7 +196,7 @@ def section_pipeline():
     autoloader.run_pipeline_cycle(pipe["id"])
     check("skip: the good rows land", ids() == [0, 1, 3, 4], ids())
     rej = DeltaTable(f"{WH}/dbo/{T}_rejected").to_pyarrow_table().to_pylist() if os.path.isdir(f"{WH}/dbo/{T}_rejected") else []
-    check("skip: the bad row is in lt_rejected", [r["order_id"] for r in rej] == [2], rej)
+    check("skip: the bad row is in lt_rejected (values as text)", [r["order_id"] for r in rej] == ["2"], rej)
     check("...with its file, the rules it failed and when", rej and rej[0]["_source_file"].endswith("f1.csv") and "name is never empty" in rej[0]["_failed_rules"]
           and rej[0]["_loaded_at"] and rej[0]["_source_hash"], rej)
     h = hist("f1.csv")
@@ -209,7 +209,7 @@ def section_pipeline():
     autoloader.reset_pipeline_checkpoints(pipe["id"])
     autoloader.run_pipeline_cycle(pipe["id"])
     rej = DeltaTable(f"{WH}/dbo/{T}_rejected").to_pyarrow_table().column("order_id").to_pylist()
-    check("reload_no_duplicate_rejects: loading the file again keeps one rejected row", rej == [2], rej)
+    check("reload_no_duplicate_rejects: loading the file again keeps one rejected row", rej == ["2"], rej)
     base = ids()
 
     set_action("warn")
@@ -246,7 +246,114 @@ def section_pipeline():
     check("no staging file is left behind", not os.path.isdir(staging) or not os.listdir(staging), os.listdir(staging) if os.path.isdir(staging) else "")
 
 
-SECTIONS = [("rules", section_rules), ("batch", section_batch), ("pipeline", section_pipeline)]
+def section_review():
+    print("4. the final review's findings")
+    from web import autoloader, volumes
+    from web.governance import tags, store
+    autoloader.init_autoloader_db()
+    HEAD = "order_id,name,amount,qty,email\n"
+    def setup(table, vol, mode="append", seed=True):
+        if seed:
+            write_deltalake(f"{WH}/dbo/{table}", pa.table({"order_id": [0], "name": ["seed"], "amount": [1.0], "qty": [1], "email": ["s@x"]}))
+        volumes.create_volume("warehouse", "raw", vol)
+        d = volumes.resolve_volume_posix_path(f"/Volumes/warehouse/raw/{vol}")
+        p = autoloader.create_pipeline({"name": f"p_{vol}", "source_volume_path": f"/Volumes/warehouse/raw/{vol}", "file_pattern": "*",
+                                        "target_table": table, "ingest_mode": mode, "schema_evolution": "addNewColumns"})
+        return p, d
+    def drop(d, name, text):
+        with open(os.path.join(d, name), "w") as f:
+            f.write(text)
+    def ids(table):
+        return sorted(DeltaTable(f"{WH}/dbo/{table}").to_pyarrow_table().column("order_id").to_pylist())
+    def rejected(table):
+        path = f"{WH}/dbo/{table}_rejected"
+        return DeltaTable(path).to_pyarrow_table().to_pylist() if os.path.isdir(path + "/_delta_log") else []
+    def hist(p, name):
+        return next((h for h in autoloader.get_pipeline_history(p["id"]) if h["file_path"].endswith(name)), {})
+    def rule(table, kind="not_null", column="name", params=None, act="skip"):
+        return quality.add_rule(f"warehouse.dbo.{table}", {"kind": kind, "column": column, "params": params or {"max_pct": 0}, "on_load": act}, ADMIN)
+    def rej_tags(table):
+        with store.get_db() as c:
+            return {(r[0], r[1], r[2]) for r in c.execute("SELECT column_name, tag_key, tag_value FROM object_tags WHERE catalog = 'warehouse' "
+                                                          "AND schema_name = 'dbo' AND table_name = ?", (f"{table}_rejected",))}
+
+    # 1. a catalog with more than 5,000 tags: the target's own tags are still found
+    p, d = setup("t1", "rv1")
+    with store.get_db() as c:
+        c.executemany("INSERT INTO object_tags (catalog, schema_name, table_name, column_name, tag_key, tag_value, created_by, created_at) "
+                      "VALUES ('warehouse', 'aaa', ?, 'x', 'klass', 'y', 'test', '2026-01-01')", [(f"t{i}",) for i in range(5001)])
+        c.commit()
+    tags.set_tag(catalog="warehouse", schema_name="dbo", table_name="t1", column_name="email", tag_key="pii", tag_value="email")
+    rule("t1")
+    drop(d, "a.csv", HEAD + "1,,1.0,1,a@x\n2,b,1.0,1,b@x\n")
+    autoloader.run_pipeline_cycle(p["id"])
+    check("tags_past_5000: the rejected table still gets the target's column tag", ("email", "pii", "email") in rej_tags("t1"), rej_tags("t1"))
+
+    # 2. a tag added to the target later reaches the rejected table at the next checked file
+    tags.set_tag(catalog="warehouse", schema_name="dbo", table_name="t1", column_name="name", tag_key="pii", tag_value="name")
+    drop(d, "b.csv", HEAD + "3,c,1.0,1,c@x\n")
+    autoloader.run_pipeline_cycle(p["id"])
+    check("later_tags: a tag added to the target reaches the rejected table at the next file", ("name", "pii", "name") in rej_tags("t1"), rej_tags("t1"))
+
+    # 3. stop on a remote source whose rule text looks like a network error: quarantined, not retried forever
+    class FakeRemote:
+        def __init__(self, path):
+            self.size, self.rel_key, self.url, self.bucket = os.path.getsize(path), os.path.basename(path), path, "b"
+    quarantined = []
+    class FakeModule:
+        @staticmethod
+        def fingerprint(r): return "fp-" + r.rel_key
+        @staticmethod
+        def configure_duckdb(duck, conn, bucket=None): pass
+        @staticmethod
+        def quarantine(pipeline, r): quarantined.append(r.rel_key)
+    autoloader.REMOTE_SOURCE_MAP["fake"] = FakeModule
+    write_deltalake(f"{WH}/dbo/t3", pa.table({"order_id": [0], "connection_id": [1]}))
+    quality.add_rule("warehouse.dbo.t3", {"kind": "custom", "params": {"condition": "connection_id < 100"}, "on_load": "stop"}, ADMIN)
+    p3 = autoloader.create_pipeline({"name": "p_remote", "source_volume_path": "/Volumes/warehouse/raw/rv1", "file_pattern": "*",
+                                     "target_table": "t3", "ingest_mode": "append", "schema_evolution": "addNewColumns"})
+    src = os.path.join(TMP, "remote.csv")
+    with open(src, "w") as f:
+        f.write("order_id,connection_id\n1,500\n")
+    res = autoloader.process_single_file(autoloader.get_pipeline(p3["id"]), src, TMP, remote=FakeRemote(src), remote_conn={}, remote_kind="fake")
+    check("remote_stop: a stopped remote file is quarantined, not FAILED", res.get("status") == "QUARANTINED" and quarantined == ["remote.csv"], (res, quarantined))
+
+    # 4. a file whose columns differ from the rejected table keeps its rejected rows
+    drop(d, "c.csv", "order_id,name,amount,qty,email,extra\n4,,abc,1,d@x,z\n")
+    autoloader.run_pipeline_cycle(p["id"])
+    h = hist(p, "c.csv")
+    got = [r["order_id"] for r in rejected("t1")]
+    check("schema_change: the rejected row of a file with other columns is kept", h.get("status") == "SUCCESS" and not h.get("error_message")
+          and len(got) == 2, (h, got))
+
+    # 5. overwrite mode: a file whose rows are all rejected does not empty the table
+    p5, d5 = setup("t5", "rv5", mode="overwrite")
+    rule("t5")
+    drop(d5, "a.csv", HEAD + "1,a,1.0,1,a@x\n2,b,1.0,1,b@x\n")
+    autoloader.run_pipeline_cycle(p5["id"])
+    before = ids("t5")
+    drop(d5, "b.csv", HEAD + "3,,1.0,1,c@x\n")
+    autoloader.run_pipeline_cycle(p5["id"])
+    h = hist(p5, "b.csv")
+    check("overwrite_all_rejected: the table is not emptied, the file is stopped", ids("t5") == before == [1, 2] and h.get("status") == "QUARANTINED",
+          (before, ids("t5"), h))
+
+    # 6. many load runs do not hide a rule's scheduled status, and are capped on their own
+    write_deltalake(f"{WH}/dbo/t6", pa.table({"order_id": [1, 2], "name": ["a", None], "amount": [1.0, 2.0], "qty": [1, 1], "email": ["a", "b"]}))
+    r6 = rule("t6", act="warn")
+    quality.run_table("warehouse.dbo.t6", ADMIN, "test")
+    for _ in range(130):
+        quality.record_load_run("warehouse.dbo.t6", "p6", [{"rule_id": r6["id"], "status": "FAIL", "value": 1, "message": None}])
+    v = quality.view("warehouse.dbo.t6", ADMIN)
+    last = v["rules"][0]["last"]
+    check("many_load_runs: the rule's status is still its scheduled run", last is not None and last["status"] == "FAIL" and not last.get("load"), last)
+    with quality._conn() as c:
+        loads = c.execute("SELECT count(*) FROM quality_runs WHERE ref = 'warehouse.dbo.t6' AND triggered_by LIKE 'load:%'").fetchone()[0]
+        sched = c.execute("SELECT count(*) FROM quality_runs WHERE ref = 'warehouse.dbo.t6' AND triggered_by NOT LIKE 'load:%'").fetchone()[0]
+    check("...load runs are capped on their own (100), the scheduled run stays", loads == quality.MAX_LOAD_RUNS == 100 and sched == 1, (loads, sched))
+
+
+SECTIONS = [("rules", section_rules), ("batch", section_batch), ("pipeline", section_pipeline), ("review", section_review)]
 for name, fn in SECTIONS:
     if len(sys.argv) > 1 and name not in sys.argv[1:]:
         continue

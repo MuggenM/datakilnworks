@@ -854,20 +854,23 @@ def _rejected_table(pipeline: Dict[str, Any]) -> str:
 def _copy_tags_to_rejected(pipeline: Dict[str, Any], columns: List[str]) -> None:
     """The target's table-level tags and its columns' tags onto <target>_rejected, BEFORE a row is written there: rejected rows are
     the target's rows, and must be masked and filtered like them. Raises when a tag cannot be set (nothing is written then)."""
-    from web.governance import tags as gov_tags
+    from web.governance import tags as gov_tags, store as gov_store
     cat, sch, tbl = (gov_tags.norm(pipeline["target_catalog"]), gov_tags.norm(pipeline["target_schema"]),
                      gov_tags.norm(pipeline["target_table"]))
     rej = gov_tags.norm(_rejected_table(pipeline))
-    assignments = gov_tags.list_assignments(catalog=cat, limit=5000)
-    have = {(a["column_name"], a["tag_key"], a["tag_value"]) for a in assignments if a["schema_name"] == sch and a["table_name"] == rej}
+
+    def own(table):          # the table's own assignments (never a catalog-wide list: a capped one could miss them)
+        with gov_store.get_db() as c:
+            return [tuple(r) for r in c.execute("SELECT column_name, tag_key, tag_value FROM object_tags WHERE catalog = ? AND "
+                                                "schema_name = ? AND table_name = ?", (cat, sch, table)).fetchall()]
+    have = set(own(rej))
     wanted = {c.lower() for c in columns}
-    for a in assignments:
-        if a["schema_name"] != sch or a["table_name"] != tbl or (a["column_name"] and a["column_name"] not in wanted):
-            continue
-        if (a["column_name"], a["tag_key"], a["tag_value"]) in have:
-            continue
-        gov_tags.set_tag(catalog=cat, schema_name=sch, table_name=rej, column_name=a["column_name"], tag_key=a["tag_key"],
-                         tag_value=a["tag_value"], actor="autoloader", source="propagated")
+    todo = [a for a in own(tbl) if (not a[0] or a[0] in wanted) and a not in have]
+    if RESCUED_COLUMN in wanted and not any(a[0] == RESCUED_COLUMN for a in have):
+        todo.append((RESCUED_COLUMN, "sensitivity", "unclassified"))     # unknown fields of the file: flagged like on the target
+    for column, key, value in todo:
+        gov_tags.set_tag(catalog=cat, schema_name=sch, table_name=rej, column_name=column, tag_key=key,
+                         tag_value=value, actor="autoloader", source="propagated")
 
 
 def _write_rejected(pipeline: Dict[str, Any], staged: str, file_hash: str) -> int:
@@ -875,9 +878,26 @@ def _write_rejected(pipeline: Dict[str, Any], staged: str, file_hash: str) -> in
     loaded again after a checkpoint reset), so they are never doubled. Returns the number of rows."""
     with pa.memory_map(staged, "r") as src:
         table = pa.ipc.open_file(src).read_all()
+    # Every value as text: files of one feed differ in columns and inferred types (BIGINT, then DOUBLE, a new column), and a
+    # rejected row must never be lost because its types do not match earlier rejected rows.
+    con = duckdb.connect(":memory:")
+    try:
+        con.register("r", table)
+        cols = ", ".join(f'CAST("{n.replace(chr(34), chr(34) * 2)}" AS VARCHAR) AS "{n.replace(chr(34), chr(34) * 2)}"' for n in table.schema.names)
+        table = con.execute(f"SELECT {cols} FROM r").to_arrow_table()
+    finally:
+        con.close()
+    table = table.cast(pa.schema([pa.field(n, pa.string()) for n in table.schema.names]))
     _copy_tags_to_rejected(pipeline, table.schema.names)
     path, so = resolve_target(pipeline["target_catalog"], pipeline["target_schema"], _rejected_table(pipeline))
     if _is_delta(path, so):
+        existing = [f.name for f in DeltaTable(path, storage_options=so).schema().fields]
+        new = [n for n in table.schema.names if n not in existing]
+        if new:                                         # add the new columns first (an empty commit), then replace by file
+            write_deltalake(path, pa.schema([pa.field(n, pa.string()) for n in new]).empty_table(), mode="append",
+                            schema_mode="merge", storage_options=so)
+        order = existing + new
+        table = pa.table({n: (table.column(n) if n in table.schema.names else pa.nulls(table.num_rows, pa.string())) for n in order})
         safe = str(file_hash).replace("'", "''")
         write_deltalake(path, table, mode="overwrite", predicate=f"_source_hash = '{safe}'", storage_options=so)
     else:
@@ -985,6 +1005,7 @@ def process_single_file(pipeline: Dict[str, Any], file_path: str, base_source_di
             return good
 
         def _batches():
+            yielded = 0
             try:
                 for batch in reader:
                     read_state["rows"] += batch.num_rows
@@ -992,7 +1013,11 @@ def process_single_file(pipeline: Dict[str, Any], file_path: str, base_source_di
                     for part in parts:
                         good = _checked(part)
                         if good is not None and good.num_rows:
+                            yielded += good.num_rows
                             yield good
+                if checker is not None and table_exists and ingest_mode == "overwrite" and not yielded and checker.rows_skipped:
+                    raise _qload.LoadStopped("stopped: every row of the file was rejected, and loading it would replace the table with "
+                                             "nothing")
             except Exception as stream_err:
                 read_state["error"] = stream_err
                 raise
@@ -1031,6 +1056,13 @@ def process_single_file(pipeline: Dict[str, Any], file_path: str, base_source_di
             except Exception as rej_err:              # the good rows are committed: the file stays loaded, the loss is reported
                 logger.error(f"AutoLoader [{pipeline['name']}]: rejected rows of '{rel_path}' not saved: {rej_err}")
                 reject_error = f"the rejected rows could not be saved ({type(rej_err).__name__})"
+        if checker is not None and reject_error is None and staged["path"] is None:
+            try:                                        # no rejected rows this time: still bring an existing rejected table's tags up to date
+                rpath, rso = resolve_target(pipeline["target_catalog"], pipeline["target_schema"], _rejected_table(pipeline))
+                if _is_delta(rpath, rso):
+                    _copy_tags_to_rejected(pipeline, [f.name for f in DeltaTable(rpath, storage_options=rso).schema().fields])
+            except Exception as tag_err:
+                logger.error(f"AutoLoader [{pipeline['name']}]: tags of {_rejected_table(pipeline)} not brought up to date: {tag_err}")
         if checker is not None:
             results = checker.results()
             if reject_error:
@@ -1098,7 +1130,8 @@ def process_single_file(pipeline: Dict[str, Any], file_path: str, base_source_di
                 _quality.record_load_run(qref, pipeline["name"], checker.results())
             except Exception as qerr:
                 logger.error(f"AutoLoader [{pipeline['name']}]: load check of '{rel_path}' not recorded: {qerr}")
-        remote_io = remote is not None and _looks_like_remote_io_error(source_err)
+        stopped = type(read_state["error"]).__name__ == "LoadStopped"     # a rule's text can contain "http", "connection", ...
+        remote_io = remote is not None and not stopped and _looks_like_remote_io_error(source_err)
         if (not read_state["opened"] or read_state["error"] is not None) and not remote_io:
             # The source itself is unreadable/corrupt (not a Delta problem): quarantine it and keep going.
             # (An S3 access / network / endpoint problem is not the object's fault: it is FAILED and retried instead.)
