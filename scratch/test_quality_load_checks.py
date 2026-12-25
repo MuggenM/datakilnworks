@@ -157,7 +157,96 @@ def section_batch():
     check("a clean batch: all good, nothing rejected", good.num_rows == 1 and bad is None and bc.results()[0]["status"] == "PASS")
 
 
-SECTIONS = [("rules", section_rules), ("batch", section_batch)]
+def section_pipeline():
+    print("3. in a file ingestion pipeline")
+    from web import autoloader, volumes
+    from web.governance import tags
+    autoloader.init_autoloader_db()
+    T = "lt"
+    write_deltalake(f"{WH}/dbo/{T}", pa.table({"order_id": [0], "name": ["seed"], "amount": [1.0], "qty": [1], "email": ["s@x"]}))
+    ref = f"warehouse.dbo.{T}"
+    for key in ("pii", "klass"):
+        try:
+            tags.create_definition(key)
+        except ValueError:
+            pass                                        # pii is one of the default definitions
+    tags.set_tag(catalog="warehouse", schema_name="dbo", table_name=T, column_name="email", tag_key="pii", tag_value="email")
+    tags.set_tag(catalog="warehouse", schema_name="dbo", table_name=T, tag_key="klass", tag_value="x")
+    volumes.create_volume("warehouse", "raw", "qv")
+    vol_dir = volumes.resolve_volume_posix_path("/Volumes/warehouse/raw/qv")
+    pipe = autoloader.create_pipeline({"name": "qload", "source_volume_path": "/Volumes/warehouse/raw/qv", "file_pattern": "*",
+                                       "target_table": T, "ingest_mode": "append", "schema_evolution": "addNewColumns"})
+    HEAD = "order_id,name,amount,qty,email\n"
+    def drop(name, body):
+        with open(os.path.join(vol_dir, name), "w") as f:
+            f.write(HEAD + body)
+    def ids(table=T):
+        path = f"{WH}/dbo/{table}"
+        return sorted(DeltaTable(path).to_pyarrow_table().column("order_id").to_pylist()) if os.path.isdir(path + "/_delta_log") else []
+    def hist(name):
+        return next((h for h in autoloader.get_pipeline_history(pipe["id"]) if h["file_path"].endswith(name)), {})
+    def load_runs():
+        with quality._conn() as c:
+            return c.execute("SELECT count(*) FROM quality_runs WHERE ref = ? AND triggered_by = 'load:qload'", (ref,)).fetchone()[0]
+    rid = quality.add_rule(ref, {"kind": "not_null", "column": "name", "params": {"max_pct": 0}, "on_load": "skip"}, ADMIN)["id"]
+    def set_action(act):
+        quality.update_rule(rid, {"kind": "not_null", "column": "name", "params": {"max_pct": 0}, "on_load": act}, ADMIN)
+
+    drop("f1.csv", "1,a,1.0,1,a@x\n2,,2.0,1,b@x\n3,c,3.0,1,c@x\n4,d,4.0,1,d@x\n")
+    autoloader.run_pipeline_cycle(pipe["id"])
+    check("skip: the good rows land", ids() == [0, 1, 3, 4], ids())
+    rej = DeltaTable(f"{WH}/dbo/{T}_rejected").to_pyarrow_table().to_pylist() if os.path.isdir(f"{WH}/dbo/{T}_rejected") else []
+    check("skip: the bad row is in lt_rejected", [r["order_id"] for r in rej] == [2], rej)
+    check("...with its file, the rules it failed and when", rej and rej[0]["_source_file"].endswith("f1.csv") and "name is never empty" in rej[0]["_failed_rules"]
+          and rej[0]["_loaded_at"] and rej[0]["_source_hash"], rej)
+    h = hist("f1.csv")
+    check("skip: the history counts 3 loaded, 1 skipped", h.get("rows_ingested") == 3 and h.get("rows_skipped") == 1 and h.get("status") == "SUCCESS", h)
+    check("skip: one load run", load_runs() == 1, load_runs())
+    got = {(a["column_name"], a["tag_key"], a["tag_value"]) for a in tags.list_assignments(catalog="warehouse", limit=5000)
+           if a["schema_name"] == "dbo" and a["table_name"] == f"{T}_rejected"}
+    check("rejected_tags_before_write: the rejected table has the target's tags", ("email", "pii", "email") in got and ("", "klass", "x") in got, got)
+
+    autoloader.reset_pipeline_checkpoints(pipe["id"])
+    autoloader.run_pipeline_cycle(pipe["id"])
+    rej = DeltaTable(f"{WH}/dbo/{T}_rejected").to_pyarrow_table().column("order_id").to_pylist()
+    check("reload_no_duplicate_rejects: loading the file again keeps one rejected row", rej == [2], rej)
+    base = ids()
+
+    set_action("warn")
+    drop("f2.csv", "5,e,1.0,1,e@x\n6,,1.0,1,f@x\n")
+    autoloader.run_pipeline_cycle(pipe["id"])
+    check("warn: every row lands", ids() == sorted(base + [5, 6]), ids())
+    check("warn: the history counts 1 warned", hist("f2.csv").get("rows_warned") == 1 and hist("f2.csv").get("rows_skipped") == 0, hist("f2.csv"))
+    base = ids()
+
+    set_action("stop")
+    runs = load_runs()
+    drop("f3.csv", "7,g,1.0,1,g@x\n8,,1.0,1,h@x\n")
+    autoloader.run_pipeline_cycle(pipe["id"])
+    h = hist("f3.csv")
+    check("stop: nothing of the file lands", ids() == base, ids())
+    check("stop: the file is quarantined naming the rule", h.get("status") == "QUARANTINED" and "name is never empty" in (h.get("error_message") or ""), h)
+    check("stop: a load run is recorded", load_runs() == runs + 1, load_runs())
+    res = autoloader.run_pipeline_cycle(pipe["id"])
+    check("stop: the next cycle does not retry it", ids() == base and res.get("files_ingested") == 0 and "files_ingested" in res
+          and hist("f3.csv").get("ingested_at") == h.get("ingested_at") and load_runs() == runs + 1, (res, hist("f3.csv")))
+
+    set_action("off")
+    runs = load_runs()
+    drop("f4.csv", "9,,1.0,1,i@x\n")
+    autoloader.run_pipeline_cycle(pipe["id"])
+    check("off_means_unchecked: the bad row lands", 9 in ids() and load_runs() == runs, (ids(), load_runs()))
+
+    set_action("warn")
+    runs = load_runs()
+    drop("f5.csv", "10,j,1.0,1,j@x\n")
+    autoloader.run_pipeline_cycle(pipe["id"])
+    check("a clean file: no load run", 10 in ids() and load_runs() == runs, (ids(), load_runs()))
+    staging = f"{WH}/.metadata/autoloader_staging/{pipe['id']}"
+    check("no staging file is left behind", not os.path.isdir(staging) or not os.listdir(staging), os.listdir(staging) if os.path.isdir(staging) else "")
+
+
+SECTIONS = [("rules", section_rules), ("batch", section_batch), ("pipeline", section_pipeline)]
 for name, fn in SECTIONS:
     if len(sys.argv) > 1 and name not in sys.argv[1:]:
         continue
