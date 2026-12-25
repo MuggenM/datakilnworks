@@ -4,7 +4,7 @@
 pipeline that warns, rejects rows into <target>_rejected (with the target's tags) or stops the load.
     CI_MOUNT_SOURCES=1 DOCKER_NETWORK=datakilnworks_default ci/run_test.sh quality_load_checks
 Throwaway warehouse."""
-import datetime, json, os, sys, tempfile
+import datetime, json, os, sqlite3, sys, tempfile
 
 TMP = tempfile.mkdtemp(prefix="qcl_")
 WH = os.path.join(TMP, "warehouse")
@@ -351,6 +351,20 @@ def section_review():
         loads = c.execute("SELECT count(*) FROM quality_runs WHERE ref = 'warehouse.dbo.t6' AND triggered_by LIKE 'load:%'").fetchone()[0]
         sched = c.execute("SELECT count(*) FROM quality_runs WHERE ref = 'warehouse.dbo.t6' AND triggered_by NOT LIKE 'load:%'").fetchone()[0]
     check("...load runs are capped on their own (100), the scheduled run stays", loads == quality.MAX_LOAD_RUNS == 100 and sched == 1, (loads, sched))
+
+    # 7. a quality.db without the quality tables (another module opened the file first): files still load, no rules
+    empty = os.path.join(TMP, "empty_quality.db")
+    sqlite3.connect(empty).close()
+    real = quality._db_path
+    quality._db_path = lambda: empty
+    try:
+        check("empty_db: no rules when the database has no tables", quality.load_rules("warehouse.dbo.t1") == [])
+        p7, d7 = setup("t7", "rv7")
+        drop(d7, "a.csv", HEAD + "1,,1.0,1,a@x\n")
+        autoloader.run_pipeline_cycle(p7["id"])
+        check("...and a file still loads", hist(p7, "a.csv").get("status") == "SUCCESS" and ids("t7") == [0, 1], (hist(p7, "a.csv"), ids("t7")))
+    finally:
+        quality._db_path = real
 
 
 SECTIONS = [("rules", section_rules), ("batch", section_batch), ("pipeline", section_pipeline), ("review", section_review)]

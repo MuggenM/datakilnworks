@@ -303,7 +303,14 @@ def add_rule(ref: str, data: Dict[str, Any], user: Dict[str, Any]) -> Dict[str, 
 
 
 def load_rules(ref: str) -> List[Dict[str, Any]]:
-    """The table's rules that check rows while a file loads (on_load other than off)."""
+    """The table's rules that check rows while a file loads (on_load other than off). A database without the rules table (opened
+    by another module before the quality tables were made) has no rules: the load must not fail for that."""
+    with _conn() as c:
+        if c.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'quality_rules'").fetchone() is None:
+            return []
+        cols = {r[1] for r in c.execute("PRAGMA table_info(quality_rules)")}
+    if "on_load" not in cols:                       # an older database: no rule checks while loading yet
+        return []
     return [r for r in list_rules(ref) if r.get("on_load", "off") != "off" and r["kind"] in LOAD_KINDS]
 
 

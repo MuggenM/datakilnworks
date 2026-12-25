@@ -45,6 +45,7 @@ reason it does not need to. `file.py::*` covers every function in a file.
 | semantics.py::tables_of_query | sqlite | Parses an example's SQL with sqlglot to list its tables; executes nothing |
 | quality.py::init_quality_db | sqlite | Quality-check store (quality.db): creates its tables and adds the `on_load` column; no warehouse data |
 | quality.py::record_load_run | sqlite | Quality-check store: records a load check's counts per rule (no values) as a run; no warehouse data |
+| quality.py::load_rules | sqlite | Quality-check store: checks that the rules table and its `on_load` column exist before reading the load rules; no warehouse data |
 | quality_load.py::__init__ | volume-files | A private in-memory DuckDB per loaded file, for checking that file's own batches; attaches no catalog |
 | quality_load.py::_failing_rows | volume-files | Evaluates a rule's per-row expression on the registered batch of the file being loaded (not a table read: the loader's own input, before it is written) |
 | quality_load.py::check | volume-files | Describes the registered batch's columns on the same private connection; no table, no catalog |
