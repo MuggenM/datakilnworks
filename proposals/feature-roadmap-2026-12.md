@@ -30,7 +30,7 @@ Checked against the code on 2026-12-23: none of these existed yet. Items 1 to 3 
 | 2 | Download files from volumes (**done**) | small | Unity Catalog volumes (download) | The one missing operation of volumes; reuses their access rules and link-safe file opening |
 | 3 | Download a chart as PNG (**done**) | small | Dashboard image export | **Turned out to exist** (export menu > PNG Image); fixed: file named after the widget, background follows the theme, Chart.js fallback |
 | 4 | Text AI functions (**done**) | medium | Databricks AI functions | Useful at once with a local model server; same path, budget and rights as `ai_query` |
-| 5 | Quality checks while loading | medium | Databricks pipeline expectations | Builds directly on `web/quality.py`; catches bad data before it lands |
+| 5 | Quality checks while loading (**done**) | medium | Databricks pipeline expectations | Builds directly on `web/quality.py`; catches bad data before it lands |
 | 6 | Column lineage in the lineage view | medium | Unity Catalog column lineage | sqlglot column lineage already runs for the dbt tag carry-over |
 | 7 | Your own dashboard colours | medium | Databricks dashboard themes | Apps and the supplier portal get the organisation's colours |
 | 8 | Self-refreshing views | large | Databricks materialized views, Snowflake dynamic tables | Valuable, but touches governance, jobs and the catalog |
@@ -76,7 +76,7 @@ drawn by the Chart.js fallback export too. Test: the "chart as an image" section
   its current meaning: the text form is chosen by its argument types.
 - **Open:** whether notebooks get them (the kernel door of the model functions exists).
 
-### 3.5 Quality checks while loading (medium)
+### 3.5 Quality checks while loading (medium) — done (file ingestion pipelines only; Kafka streams and job tasks not checked)
 
 - **What the user gets:** on a table's Quality tab, a rule can also run *when data is loaded* by a file ingestion pipeline or a job's
   SQL / ingest task, with an action per rule: warn, skip the bad rows (kept in a `<table>_rejected` table), or stop the load.

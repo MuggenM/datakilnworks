@@ -541,6 +541,12 @@ spec:
   the job, always as their owner with the owner's rights, masks and row filters; a rule that cannot run is an error, never a pass. Every
   run is kept (500 per table), a failing table gets a red dot in the catalog, and messages go out when the state changes (never a
   value). Setting up needs the right to manage the catalog; a measured value is shown only to those no mask or row filter applies to.
+* **Quality checks while loading** (`web/quality_load.py`): a never empty, range, accepted values or custom rule can also check every
+  file a file ingestion pipeline loads into the table, before anything is written: *warn* (the rows land and are counted), *skip bad
+  rows* (they go to `<table>_rejected` with their file, the time and the rules they failed; that table gets the target's tags first, and
+  loading the same file again replaces its rejected rows) or *stop the load* (nothing of the file lands, it is quarantined naming the
+  rule). A rule that cannot be checked on the file (a missing column) counts as failed. The file history shows skipped and warned rows;
+  a load check that did not pass appears in the rule's history, marked as such. Kafka streams and job tasks are not checked.
 
 ### 27. 📂 Volumes & File Ingestion (automatic file loading)
 * **Volumes** (`/Volumes/<catalog>/<schema>/<volume>/`): create, browse, upload, download, preview and delete files (download: anyone with READ on the catalog, sent as an attachment, audited `VOLUME_DOWNLOAD`, no link is followed); admins and power users can delete a volume with its files (*Delete volume*; refused while an ingestion pipeline reads it); paths are traversal-guarded and stored under `warehouse/volumes/`.
