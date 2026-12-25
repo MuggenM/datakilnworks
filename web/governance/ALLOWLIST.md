@@ -43,6 +43,11 @@ reason it does not need to. `file.py::*` covers every function in a file.
 | semantics.py::purge | sqlite | Business-definitions store: removes the entries of a dropped table or catalog |
 | semantics.py::table_description | sqlite | Business-definitions store: reads one table's descriptions (the route checks that the caller may read the table) |
 | semantics.py::tables_of_query | sqlite | Parses an example's SQL with sqlglot to list its tables; executes nothing |
+| quality.py::init_quality_db | sqlite | Quality-check store (quality.db): creates its tables and adds the `on_load` column; no warehouse data |
+| quality.py::record_load_run | sqlite | Quality-check store: records a load check's counts per rule (no values) as a run; no warehouse data |
+| quality_load.py::__init__ | volume-files | A private in-memory DuckDB per loaded file, for checking that file's own batches; attaches no catalog |
+| quality_load.py::_failing_rows | volume-files | Evaluates a rule's per-row expression on the registered batch of the file being loaded (not a table read: the loader's own input, before it is written) |
+| quality_load.py::check | volume-files | Describes the registered batch's columns on the same private connection; no table, no catalog |
 | quality.py::_check_condition | sqlite | Parses a custom rule's condition to validate it; executes nothing |
 | quality.py::_condition_sql | sqlite | Writes a stored condition back through sqlglot before a check runs it; executes nothing (the check query is governed in `_governed`) |
 | quality.py::_ensure_table_row | sqlite | Quality-check store (quality.db): creates a table's check-set row; no warehouse data |

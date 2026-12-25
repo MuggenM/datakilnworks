@@ -108,7 +108,56 @@ def section_rules():
     check("...and the table's state is unchanged", state2 == state, (state, state2))
 
 
-SECTIONS = [("rules", section_rules)]
+def section_batch():
+    print("2. checking one batch")
+    from web import quality_load as ql
+    R = lambda rid, kind, col, params, act: {"id": rid, "kind": kind, "column": col, "params": params, "on_load": act,
+                                             "text": quality.describe_rule({"kind": kind, "column": col, "params": params})}
+    warn = R("w", "range", "amount", {"min": 0, "max": None}, "warn")
+    skip = R("s", "not_null", "name", {"max_pct": 0}, "skip")
+    stop = R("x", "custom", None, {"condition": "qty < 100"}, "stop")
+    def batch(rows):
+        return pa.RecordBatch.from_pylist(rows, schema=pa.schema([("order_id", pa.int64()), ("name", pa.string()),
+                                                                 ("amount", pa.float64()), ("qty", pa.int64())]))
+    rows = [{"order_id": 1, "name": "a", "amount": 1.0, "qty": 1}, {"order_id": 2, "name": None, "amount": 2.0, "qty": 1},
+            {"order_id": 3, "name": "c", "amount": -5.0, "qty": 1}, {"order_id": 4, "name": None, "amount": -1.0, "qty": 2},
+            {"order_id": 5, "name": "e", "amount": 3.0, "qty": 3}]
+    bc = ql.BatchCheck([warn, skip, stop])
+    good, bad = bc.check(batch(rows))
+    check("good rows: those failing nothing or only a warn rule", good.column("order_id").to_pylist() == [1, 3, 5], good and good.to_pylist())
+    check("rejected rows: those failing a skip rule", bad.column("order_id").to_pylist() == [2, 4], bad and bad.to_pylist())
+    fr = bad.column("_failed_rules").to_pylist()
+    check("...each names the rules it failed", "name is never empty" in fr[0] and "amount at least 0" in fr[1] and "name is never empty" in fr[1], fr)
+    check("...the rejected rows keep every column", bad.schema.names == ["order_id", "name", "amount", "qty", "_failed_rules"], bad.schema.names)
+    check("rows warned: failing only warn rules", bc.rows_warned == 1 and bc.rows_skipped == 2, (bc.rows_warned, bc.rows_skipped))
+    good, bad = bc.check(batch([{"order_id": 6, "name": None, "amount": 1.0, "qty": 1}]))
+    res = {r["rule_id"]: r for r in bc.results()}
+    check("results count over both batches", res["s"]["value"] == 3 and res["s"]["status"] == "FAIL" and res["w"]["value"] == 2
+          and res["x"]["status"] == "PASS" and res["x"]["value"] == 0, res)
+    e = raises(ql.LoadStopped, bc.check, batch([{"order_id": 7, "name": "g", "amount": 1.0, "qty": 100}]))
+    check("a stop rule failing stops the load, naming the rule", bool(e) and "qty < 100" in str(e), e)
+    check("...without the row's values", "100" not in str(e).replace("qty < 100", ""), e)
+
+    price = R("p", "range", "price", {"min": 0, "max": None}, "stop")
+    e = raises(ql.LoadStopped, ql.BatchCheck([price]).check, batch(rows))
+    check("missing_column_stop: stops, naming the rule and the column", bool(e) and "price" in str(e), e)
+    bc = ql.BatchCheck([dict(price, on_load="warn")])
+    good, bad = bc.check(batch(rows))
+    r = bc.results()[0]
+    check("missing_column_warn: every row lands, reported as ERROR", good.num_rows == 5 and bad is None and r["status"] == "ERROR"
+          and "price" in (r["message"] or ""), (good.num_rows, bad, r))
+    bad_cast = R("c", "custom", None, {"condition": "CAST(name AS INTEGER) > 0"}, "skip")
+    bc = ql.BatchCheck([bad_cast])
+    good, bad = bc.check(batch(rows))
+    r = bc.results()[0]
+    check("custom_error_counts_failed: every row rejected, ERROR", good is None and bad.num_rows == 5 and r["status"] == "ERROR", (good, bad, r))
+    check("...the message has no value from the data", "'a'" not in (r["message"] or "") and "e" != r["message"], r["message"])
+    bc = ql.BatchCheck([warn])
+    good, bad = bc.check(batch(rows[:1]))
+    check("a clean batch: all good, nothing rejected", good.num_rows == 1 and bad is None and bc.results()[0]["status"] == "PASS")
+
+
+SECTIONS = [("rules", section_rules), ("batch", section_batch)]
 for name, fn in SECTIONS:
     if len(sys.argv) > 1 and name not in sys.argv[1:]:
         continue
