@@ -95,6 +95,21 @@ with TestClient(app_module.app, client=("203.0.113.7", 50000)) as cl:
     check("a later query runs on a Ray actor", str(body.get("executed_by", "")).startswith("ray-worker") and body.get("rows") == [{"answer": 42}],
           (body.get("executed_by"), body.get("rows")))
 
+    print("a table made outside the editor after the actors started (a pipeline's first load)")
+    import pyarrow as pa
+    from deltalake import write_deltalake
+    from web import table_changes
+    write_deltalake(os.path.join(WH, "dbo", "late_table"), pa.table({"id": [7]}))
+    table_changes.mark()
+    answers = []
+    for _ in range(4):                      # round robin: every actor of the pool answers once at least
+        r = cl.post("/api/sql/execute", json={"query": "SELECT id FROM warehouse.dbo.late_table", "warehouse_id": "wh_starter"})
+        answers.append(r.json() if r.status_code == 200 else {"status": r.status_code})
+    check("every answer finds the new table", all(a.get("success") and a.get("rows") == [{"id": 7}] for a in answers),
+          [(a.get("executed_by"), a.get("error")) for a in answers])
+    check("...from the Ray actors themselves (they refreshed, no fallback)", all(str(a.get("executed_by", "")).startswith("ray-worker") for a in answers),
+          [a.get("executed_by") for a in answers])
+
 print()
 print("FAILED: " + ", ".join(FAIL) if FAIL else "ALL PASSED")
 os._exit(1 if FAIL else 0)              # Ray's atexit would decide the exit code otherwise

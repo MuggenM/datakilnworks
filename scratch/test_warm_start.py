@@ -100,4 +100,7 @@ print("the worker's queries")
 for cat in (None, "warehouse"):
     r = c.post("/api/compute/execute", json={"query": "SELECT id FROM people", "catalog": cat}, headers=H).json()
     check(f"an unqualified name resolves in the catalog's dbo schema (catalog {cat})", r.get("success") and r.get("rows") in ([{"id": 7}], [[7]]), r)
+write_deltalake(TMP + "/warehouse/dbo/late_table", pd.DataFrame({"id": [9]}))         # made by a pipeline after the node connected
+r = c.post("/api/compute/execute", json={"query": "SELECT id FROM warehouse.dbo.late_table", "catalog": "warehouse", "tables_generation": 1}, headers=H).json()
+check("a table made after the node connected is found when the studio says tables changed", r.get("success") and r.get("rows") in ([{"id": 9}], [[9]]), r)
 print("FAILED: " + ", ".join(FAIL) if FAIL else "ALL PASS"); sys.exit(1 if FAIL else 0)

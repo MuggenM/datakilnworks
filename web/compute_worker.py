@@ -68,6 +68,7 @@ metrics = {
 
 # Worker Duckrun Session
 _worker_conn = None
+_tables_seen = None             # the studio's table_changes generation this node's connection last listed (web/table_changes.py)
 
 def get_worker_conn():
     """Initializes and returns the Duckrun connection configured with node limits."""
@@ -151,6 +152,7 @@ class ComputeExecuteRequest(BaseModel):
     catalog: Optional[str] = None
     limit: Optional[int] = None
     execution_id: Optional[str] = None
+    tables_generation: Optional[int] = None     # the studio's count of tables made outside the editor: refresh when it moved
 
 @app.on_event("startup")
 async def startup_event():
@@ -228,6 +230,13 @@ def execute_query(req: ComputeExecuteRequest):
     cur = None
     try:
         conn = get_worker_conn()
+        global _tables_seen
+        if req.tables_generation is not None and req.tables_generation != _tables_seen:
+            try:                                # a pipeline or stream created a table since this node listed them
+                conn.refresh(quiet=True)
+            except Exception as e:
+                logger.warning(f"Refreshing the table list failed: {e}")
+            _tables_seen = req.tables_generation
 
         from web.sql_kind import needs_duckrun
         is_delta_special = needs_duckrun(query)

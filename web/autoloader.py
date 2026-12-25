@@ -23,6 +23,7 @@ from deltalake import DeltaTable, write_deltalake
 from web.volumes import resolve_volume_posix_path, get_volume_physical_path
 from web import volumes as _vol
 from web import autoloader_s3, autoloader_azure, autoloader_gcs, autoloader_conn
+from web import table_changes
 
 logger = logging.getLogger("localspark.autoloader")
 
@@ -904,6 +905,7 @@ def _write_rejected(pipeline: Dict[str, Any], staged: str, file_hash: str) -> in
         if so is None:
             os.makedirs(os.path.dirname(path), exist_ok=True)
         write_deltalake(path, table, mode="append", storage_options=so)
+        table_changes.mark()                                # a new table: the editor's connection lists it at its next use
     return table.num_rows
 
 
@@ -1026,6 +1028,8 @@ def process_single_file(pipeline: Dict[str, Any], file_path: str, base_source_di
 
         if not table_exists or ingest_mode == "overwrite":
             write_deltalake(target_path, source, mode="overwrite", schema_mode="overwrite" if table_exists else None, storage_options=target_so)
+            if not table_exists:
+                table_changes.mark()                        # a new table: the editor's connection lists it at its next use
         elif ingest_mode == "append":
             write_deltalake(target_path, source, mode="append", schema_mode="merge", storage_options=target_so)
         elif ingest_mode == "merge":
