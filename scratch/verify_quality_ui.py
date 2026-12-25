@@ -131,6 +131,53 @@ with sync_playwright() as p:
     page.wait_for_function("() => document.querySelector('[data-testid=history-skipped]')", timeout=20000)
     check("the file history shows the skipped row", page.locator("[data-testid=history-skipped]").first.inner_text().strip() == "1",
           page.locator("[data-testid=history-skipped]").first.inner_text())
+    print("the volume's file list follows a quarantine (hand test N59, step 5)")
+    page.evaluate("() => { window.__dkwVolumeRefreshMs = 0; Alpine.$data(document.body).pipelineHistoryModalOpen = false; }")   # no timed refresh yet
+    rules = page.evaluate("async () => (await (await fetch('/api/quality/tables/warehouse/dbo/orders')).json()).rules")
+    nn = next(r for r in rules if r["kind"] == "not_null")
+    put = page.context.request.put(f"{BASE}/api/quality/tables/warehouse/dbo/orders/rules/{nn['id']}",
+                                   data={"kind": nn["kind"], "column": nn["column"], "params": nn["params"], "on_load": "stop"})
+    check("(the empty-value rule now stops a load)", put.ok, put.text()[:200])
+
+    def open_landing():
+        page.evaluate("async () => { const d = Alpine.$data(document.body); d.currentView = 'autoloader'; d.autoloaderTab = 'volumes'; await d.fetchVolumes(); "
+                      "const v = d.volumesList.find(x => x.name === 'landing'); if (v) await d.selectVolume(v); }")
+
+    def names():
+        return page.evaluate("() => [...document.querySelectorAll('[data-testid=volume-file-row]')].filter(e => e.offsetParent).map(e => e.dataset.name)")
+
+    def upload_and_stop(name, row):
+        up = page.context.request.post(f"{BASE}/api/volumes/warehouse/dbo/landing/upload",
+                                       multipart={"file": {"name": name, "mimeType": "text/csv", "buffer": row}})
+        check(f"({name} is uploaded)", up.ok, up.text()[:200])
+        open_landing()
+        page.wait_for_function(f"() => [...document.querySelectorAll('[data-testid=volume-file-row]')].some(e => e.dataset.name === '{name}')", timeout=20000)
+        run = page.context.request.post(f"{BASE}/api/autoloader/pipelines/{pid}/run-now")    # outside the page, like the daemon
+        check(f"({name} is quarantined)", run.ok and run.json().get("files_quarantined") == 1, run.text()[:300])
+
+    upload_and_stop("stop1.csv", b"order_id,customer_id\n8,\n")
+    page.locator("[data-testid=autoloader-tab-pipelines]").click()
+    page.locator("[data-testid=autoloader-tab-volumes]").click()
+    try:
+        page.wait_for_function("() => { const n = [...document.querySelectorAll('[data-testid=volume-file-row]')].filter(e => e.offsetParent).map(e => e.dataset.name); "
+                               "return !n.includes('stop1.csv') && n.includes('_quarantine'); }", timeout=10000)
+        ok = True
+    except Exception:
+        ok = False
+    check("back on the Volumes tab: the quarantined file is gone, the _quarantine folder is listed", ok, names())
+    counts = page.evaluate("() => { const d = Alpine.$data(document.body); const v = d.volumesList.find(x => x.name === 'landing'); "
+                           "return [v && v.file_count, d.volumeFiles.filter(f => !f.is_directory).length]; }")
+    check("...the volume's file count and its list agree", counts[0] == counts[1], counts)
+
+    page.evaluate("() => { window.__dkwVolumeRefreshMs = 1500; }")                       # the list left open
+    upload_and_stop("stop2.csv", b"order_id,customer_id\n9,\n")
+    try:
+        page.wait_for_function("() => ![...document.querySelectorAll('[data-testid=volume-file-row]')].some(e => e.dataset.name === 'stop2.csv')", timeout=15000)
+        ok = True
+    except Exception:
+        ok = False
+    check("with the list left open, a file the pipeline quarantines disappears on its own", ok, names())
+    page.evaluate("() => { window.__dkwVolumeRefreshMs = 0; }")
     page.evaluate("async () => { const d = Alpine.$data(document.body); d.pipelineHistoryModalOpen = false; d.currentView = 'catalog'; await d.selectTable('dbo', 'orders', 'warehouse'); }")
     page.locator("[data-testid=tab-quality]").click()
     page.wait_for_function("() => document.querySelectorAll('[data-testid=qc-rule]').length === 3", timeout=20000)
