@@ -367,7 +367,42 @@ def section_review():
         quality._db_path = real
 
 
-SECTIONS = [("rules", section_rules), ("batch", section_batch), ("pipeline", section_pipeline), ("review", section_review)]
+def section_editor_sees_new_tables():
+    print("5. tables a pipeline creates are visible in the SQL editor at once (shared connection opened BEFORE the load)")
+    from fastapi.testclient import TestClient
+    from web import autoloader, volumes
+    autoloader.init_autoloader_db()
+    client = TestClient(app_module.app)
+    H = {"Authorization": "Bearer " + auth.create_access_token(ADMIN)}
+
+    def sql(q):
+        r = client.post("/api/sql/execute", json={"query": q}, headers=H)
+        body = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
+        return r.status_code, body
+
+    st, body = sql("SELECT count(*) AS n FROM warehouse.dbo.orders")
+    check("(the editor's shared connection is open before the load)", st == 200 and body.get("success") is not False, (st, body))
+    volumes.create_volume("warehouse", "raw", "ev")
+    d = volumes.resolve_volume_posix_path("/Volumes/warehouse/raw/ev")
+    p = autoloader.create_pipeline({"name": "p_ev", "source_volume_path": "/Volumes/warehouse/raw/ev", "file_pattern": "*",
+                                    "target_table": "ev_new", "ingest_mode": "append", "schema_evolution": "addNewColumns"})
+    with open(os.path.join(d, "a.csv"), "w") as f:
+        f.write("order_id,name\n1,a\n2,b\n")
+    autoloader.run_pipeline_cycle(p["id"])                       # the first load creates the target table
+    st, body = sql("SELECT count(*) AS n FROM warehouse.dbo.ev_new")
+    rows = body.get("rows") or []
+    check("a target table made by a pipeline's first load is found by the editor", st == 200 and rows and list(rows[0].values())[0] == 2, (st, body))
+    quality.add_rule("warehouse.dbo.ev_new", {"kind": "not_null", "column": "name", "params": {"max_pct": 0}, "on_load": "skip"}, ADMIN)
+    with open(os.path.join(d, "b.csv"), "w") as f:
+        f.write("order_id,name\n3,\n4,d\n")
+    autoloader.run_pipeline_cycle(p["id"])                       # creates ev_new_rejected
+    st, body = sql("SELECT order_id FROM warehouse.dbo.ev_new_rejected")
+    rows = body.get("rows") or []
+    check("the _rejected table made by a load is found by the editor", st == 200 and [str(list(r.values())[0]) for r in rows] == ["3"], (st, body))
+
+
+SECTIONS = [("rules", section_rules), ("batch", section_batch), ("pipeline", section_pipeline), ("review", section_review),
+            ("editor", section_editor_sees_new_tables)]
 for name, fn in SECTIONS:
     if len(sys.argv) > 1 and name not in sys.argv[1:]:
         continue

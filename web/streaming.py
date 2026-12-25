@@ -1196,6 +1196,9 @@ class _Runner(threading.Thread):
             txns = [Transaction(_txn_app(sid, topic, p), o + 1) for p, o in last_good.items()]
             write_deltalake(location if table is None else table, tbl, mode="append", schema_mode="merge", storage_options=so,
                             commit_properties=CommitProperties(app_transactions=txns, custom_metadata={"dkw_stream": s["name"], "rows": str(len(good))}))
+            if table is None:
+                from web import table_changes
+                table_changes.mark()                        # a new table: the editor's connection lists it at its next use
         _store_offsets(sid, next_off)
         try:
             consumer.commit(offsets=[ck.TopicPartition(topic, p, o) for p, o in next_off.items()], asynchronous=False)
@@ -1244,6 +1247,9 @@ class _Runner(threading.Thread):
             top[b["partition"]] = max(top.get(b["partition"], -1), b["offset"])
         write_deltalake(dlq_loc if table is None else table, tbl, mode="append", schema_mode="merge", storage_options=so,
                         commit_properties=CommitProperties(app_transactions=[Transaction(_txn_app(s["id"], s["topic"], p, dlq=True), o + 1) for p, o in top.items()]))
+        if table is None:
+            from web import table_changes
+            table_changes.mark()
 
 
 def start_runner(sid: str) -> None:

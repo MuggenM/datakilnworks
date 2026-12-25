@@ -484,6 +484,7 @@ os.makedirs(WAREHOUSE_DIR, exist_ok=True)
 os.makedirs(NOTEBOOKS_DIR, exist_ok=True)
 
 # Shared Duckrun connection
+from web import table_changes  # noqa: E402  (tables made by pipelines / streams: refresh before the next use)
 _duckrun_conn = None
 
 def get_duckrun_conn():
@@ -508,6 +509,11 @@ def get_duckrun_conn():
             logger.error(f"Failed installing governance masks (masking policies will fail closed): {e}")
     else:
         sync_catalogs_with_duckrun(_duckrun_conn)
+        if table_changes.take():              # a pipeline or stream created a table: list the warehouse's tables again
+            try:
+                _duckrun_conn.refresh(quiet=True)
+            except Exception as e:
+                logger.warning(f"Refreshing the shared connection after a new table failed: {e}")
     return _duckrun_conn
 
 
@@ -3818,6 +3824,7 @@ async def run_sql_as(payload: QueryRequest, current_user: Dict[str, Any], client
                                     json={
                                         "query": run_sql,
                                         "warehouse_id": wh["id"],
+                                        "tables_generation": table_changes.generation(),   # tables made by pipelines / streams
                                         "catalog": payload.catalog or "warehouse",
                                         "execution_id": execution_id
                                     }

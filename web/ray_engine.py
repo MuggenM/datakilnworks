@@ -63,6 +63,7 @@ if RAY_INSTALLED:
             except Exception as e:
                 logger.error(f"Failed installing governance masks on Ray actor {actor_id} (masked queries will fail closed): {e}")
             self.queries_executed = 0
+            self.tables_seen = None                 # the studio's table_changes generation this connection last listed
             self.created_at = time.time()
             self.last_active_at = self.created_at
 
@@ -75,9 +76,17 @@ if RAY_INSTALLED:
                 "uptime_seconds": round(time.time() - self.created_at, 1)
             }
 
-        def execute_query(self, sql: str) -> Dict[str, Any]:
+        def execute_query(self, sql: str, tables_generation: Optional[int] = None) -> Dict[str, Any]:
             start_t = time.perf_counter()
             self.last_active_at = time.time()
+            if tables_generation is not None and tables_generation != self.tables_seen:
+                # a pipeline or stream created a table since this actor listed the warehouse's tables
+                if hasattr(self.con, "refresh"):        # also at the first query: the actor may have started before that table
+                    try:
+                        self.con.refresh(quiet=True)
+                    except Exception as e:
+                        logger.warning(f"Ray actor {self.actor_id}: refreshing the table list failed: {e}")
+                self.tables_seen = tables_generation
             try:
                 rel = self.con.sql(sql)
                 duration_ms = round((time.perf_counter() - start_t) * 1000, 2)
@@ -390,7 +399,8 @@ class RayClusterManager:
         actor = actors[self.next_worker_idx % len(actors)]
         self.next_worker_idx += 1
 
-        future = actor.execute_query.remote(sql)
+        from web import table_changes
+        future = actor.execute_query.remote(sql, table_changes.generation())
         result = ray.get(future)
         return result
 
