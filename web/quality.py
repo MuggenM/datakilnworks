@@ -781,18 +781,20 @@ def view(ref: str, user: Dict[str, Any]) -> Dict[str, Any]:
     rules = list_rules(ref)
     with _conn() as c:
         for rule in rules:
-            hist = c.execute("SELECT r.status, r.value, r.message, q.started_at FROM quality_results r JOIN quality_runs q "
+            hist = c.execute("SELECT r.status, r.value, r.message, q.started_at, q.triggered_by FROM quality_results r JOIN quality_runs q "
                              "ON q.id = r.run_id WHERE r.rule_id = ? ORDER BY q.started_at DESC, q.rowid DESC LIMIT 30",
                              (rule["id"],)).fetchall()
             items = []
             for h in hist:
                 # the reason can name a policy or describe what the owner may see: managers only
                 msg = h["message"] if manage else ("the check could not run" if h["status"] == "ERROR" else None)
-                item = {"at": h["started_at"], "status": h["status"], "message": msg}
+                item = {"at": h["started_at"], "status": h["status"], "message": msg,
+                        "load": str(h["triggered_by"] or "").startswith("load:")}          # a check while a file loaded
                 if values:
                     item["value"] = h["value"]
                 items.append(item)
-            rule["last"] = items[0] if items else None
+            # the rule's status is about what the table holds: skipped or stopped rows of a load never reached it
+            rule["last"] = next((i for i in items if not i["load"]), None)
             rule["history"] = items
     out = {"ref": ref, "can_manage": manage, "values_shown": values, "rules": rules,
            "schedule": row["schedule"] if row else "off", "enabled": bool(row["enabled"]) if row else True,

@@ -2709,14 +2709,19 @@
                           <tbody class="divide-y divide-dbx-border/50">
                             <template x-for="rule in qc.data.rules" :key="rule.id">
                               <tr data-testid="qc-rule">
-                                <td class="py-2 px-3 align-top"><span data-testid="qc-text" class="qc-text font-mono" x-text="rule.text"></span></td>
+                                <td class="py-2 px-3 align-top"><span data-testid="qc-text" class="qc-text font-mono" x-text="rule.text"></span>
+                                  <span x-show="rule.on_load && rule.on_load !== 'off'" data-testid="qc-on-load-badge" class="ml-2 px-1.5 py-0.5 rounded border border-sky-500/50 text-sky-500 text-[10px] whitespace-nowrap" title="Checked on every file a file ingestion pipeline loads into this table" x-text="'while loading: ' + qcOnLoadText(rule.on_load)"></span></td>
                                 <td class="py-2 px-3 align-top"><span data-testid="qc-status" class="font-mono font-bold" :class="qcStatusClass(rule.last?.status)" x-text="rule.last ? rule.last.status : 'not run yet'"></span>
                                   <div x-show="rule.last?.message" class="text-slate-400 mt-0.5" x-text="rule.last?.message || ''"></div></td>
                                 <td class="py-2 px-3 align-top font-mono qc-text" x-text="qcValue(rule, rule.last)"></td>
                                 <td class="py-2 px-3 align-top"><div class="flex gap-0.5">
-                                  <template x-for="(h, hi) in (rule.history || [])" :key="hi"><span data-testid="qc-history-mark" class="inline-block h-3 w-1.5 rounded-sm" :class="'qc-mark-' + h.status" :title="h.at + ': ' + h.status + (h.value !== undefined && h.value !== null ? ' (' + qcValue(rule, h) + ')' : '')"></span></template>
+                                  <template x-for="(h, hi) in (rule.history || [])" :key="hi"><span data-testid="qc-history-mark" class="inline-block h-3 w-1.5 rounded-sm" :class="'qc-mark-' + h.status + (h.load ? ' opacity-60' : '')" :title="h.at + ': ' + h.status + (h.load ? ' while loading' : '') + (h.value !== undefined && h.value !== null ? ' (' + (h.load ? h.value + ' rows' : qcValue(rule, h)) + ')' : '')"></span></template>
                                 </div></td>
-                                <td class="py-2 px-3 align-top text-right"><button x-show="qc.data.can_manage" @click="deleteQualityRule(rule)" data-testid="qc-delete" class="text-slate-400 hover:text-rose-400" title="Remove this rule"><i class="ph ph-trash"></i></button></td>
+                                <td class="py-2 px-3 align-top text-right whitespace-nowrap">
+                                  <select x-show="qc.data.can_manage && qcLoadable(rule.kind)" :value="rule.on_load || 'off'" @change="setQualityOnLoad(rule, $event.target.value)" data-testid="qc-rule-on-load" title="While a file loads" class="mr-2 bg-slate-950 border border-dbx-border rounded px-1 py-0.5 text-slate-200 text-[11px]">
+                                    <option value="off">Not while loading</option><option value="warn">Warn</option><option value="skip">Skip bad rows</option><option value="stop">Stop the load</option>
+                                  </select>
+                                  <button x-show="qc.data.can_manage" @click="deleteQualityRule(rule)" data-testid="qc-delete" class="text-slate-400 hover:text-rose-400" title="Remove this rule"><i class="ph ph-trash"></i></button></td>
                               </tr>
                             </template>
                             <tr x-show="!qc.data.rules.length"><td colspan="5" class="py-3 px-3 text-slate-400">No rules yet.</td></tr>
@@ -2743,6 +2748,10 @@
                           <div x-show="qc.form.kind === 'accepted_values'" class="flex-1 min-w-[12rem]"><label class="block text-[10px] text-slate-500 mb-0.5">Values (comma-separated)</label><input type="text" x-model="qc.form.values" data-testid="qc-values" class="w-full bg-slate-950 border border-dbx-border rounded px-2 py-1 text-slate-200 font-mono"></div>
                           <div x-show="qc.form.kind === 'freshness'"><label class="block text-[10px] text-slate-500 mb-0.5">At most hours</label><input type="number" min="0" x-model="qc.form.max_hours" data-testid="qc-hours" class="w-20 bg-slate-950 border border-dbx-border rounded px-2 py-1 text-slate-200"></div>
                           <div x-show="qc.form.kind === 'custom'" class="flex-1 min-w-[16rem]"><label class="block text-[10px] text-slate-500 mb-0.5">Every row must meet (SQL condition)</label><input type="text" x-model="qc.form.condition" data-testid="qc-condition" placeholder="amount >= 0 AND status <> 'lost'" class="w-full bg-slate-950 border border-dbx-border rounded px-2 py-1 text-slate-200 font-mono"></div>
+                          <div x-show="qcLoadable(qc.form.kind)"><label class="block text-[10px] text-slate-500 mb-0.5" title="Checked on every file a file ingestion pipeline loads into this table, before it is written">While loading</label>
+                            <select x-model="qc.form.on_load" data-testid="qc-on-load" class="bg-slate-950 border border-dbx-border rounded px-2 py-1 text-slate-200">
+                              <option value="off">Off</option><option value="warn">Warn</option><option value="skip">Skip bad rows</option><option value="stop">Stop the load</option>
+                            </select></div>
                           <button @click="addQualityRule()" :disabled="qc.saving" data-testid="qc-add" class="px-3 py-1 bg-dbx-orange hover:bg-dbx-orange/90 disabled:opacity-40 text-white rounded font-semibold">Add rule</button>
                         </div>
                       </div>
@@ -13257,6 +13266,8 @@
               <th class="p-3">File Path</th>
               <th class="p-3">Status</th>
               <th class="p-3">Rows</th>
+              <th class="p-3" title="Rows a quality rule sent to the table's _rejected table">Skipped</th>
+              <th class="p-3" title="Rows a quality rule only warned about">Warned</th>
               <th class="p-3">Latency</th>
               <th class="p-3">Ingested At</th>
             </tr>
@@ -13274,6 +13285,8 @@
                         x-text="h.status"></span>
                 </td>
                 <td class="p-3 text-slate-900 dark:text-slate-200 font-bold" x-text="h.rows_ingested"></td>
+                <td class="p-3" :class="h.rows_skipped ? 'text-amber-500 font-bold' : 'text-slate-400'" data-testid="history-skipped" x-text="h.rows_skipped || 0"></td>
+                <td class="p-3" :class="h.rows_warned ? 'text-amber-500 font-bold' : 'text-slate-400'" data-testid="history-warned" x-text="h.rows_warned || 0"></td>
                 <td class="p-3 text-slate-400" x-text="h.execution_ms + ' ms'"></td>
                 <td class="p-3 text-slate-400 text-[10px]" x-text="h.ingested_at"></td>
               </tr>
@@ -19456,7 +19469,7 @@
         semKnow: { open: false, loading: false, error: '', data: null, tab: 'examples', form: { kind: 'examples', id: null }, formOpen: false, saving: false, test: { running: false, result: '', error: '' } },
         semDesc: { loading: false, error: '', data: null, edit: { description: '', synonyms: '', columns: {} }, saving: false, saved: false, ref: '' },
         qc: { loading: false, error: '', data: null, ref: '', saving: false, running: false, scheduleSaved: false,
-              form: { kind: 'row_count', column: '', min: '', max: '', max_pct: '', values: '', max_hours: '', condition: '' },
+              form: { kind: 'row_count', column: '', min: '', max: '', max_pct: '', values: '', max_hours: '', condition: '', on_load: 'off' },
               sched: { kind: 'off', every: 6, time: '06:00', cron: '', enabled: true, notifications: [] } },
         qcStates: {},
         showNewModal: false,
@@ -25617,6 +25630,16 @@
         qcStatusClass(status) {
           return ({ PASS: 'qc-pass', OK: 'qc-pass', FAIL: 'qc-fail', FAILING: 'qc-fail', ERROR: 'qc-error' })[status] || 'qc-none';
         },
+        qcLoadable(kind) { return ['not_null', 'range', 'accepted_values', 'custom'].includes(kind); },
+        qcOnLoadText(v) { return ({ warn: 'warn', skip: 'skip bad rows', stop: 'stop the load' })[v] || 'off'; },
+        async setQualityOnLoad(rule, value) {
+          this.qc.error = '';
+          try {
+            await this.qcSend('PUT', this.qcPath(this.qc.ref) + '/rules/' + encodeURIComponent(rule.id),
+                              { kind: rule.kind, column: rule.column, params: rule.params, on_load: value });
+          } catch (e) { this.qc.error = e.message; }
+          await this.loadQuality(true);
+        },
         qcValue(rule, result) {
           if (!result || result.value === undefined || result.value === null) return result && result.status && result.value === undefined ? 'hidden' : '-';
           const v = Number(result.value);
@@ -25646,7 +25669,7 @@
           const epoch = this.authEpoch;
           if (this.qc.ref !== ref) {
             this.qc.data = null;
-            this.qc.form = { kind: 'row_count', column: '', min: '', max: '', max_pct: '', values: '', max_hours: '', condition: '' };
+            this.qc.form = { kind: 'row_count', column: '', min: '', max: '', max_pct: '', values: '', max_hours: '', condition: '', on_load: 'off' };
           }
           this.qc.ref = ref; this.qc.loading = true; this.qc.error = '';
           try {
@@ -25688,8 +25711,9 @@
           })[f.kind] || {};
           this.qc.saving = true; this.qc.error = '';
           try {
-            await this.qcSend('POST', this.qcPath(ref) + '/rules', { kind: f.kind, column: (f.kind === 'row_count' || f.kind === 'custom') ? null : (f.column || null), params });
-            this.qc.form = { ...f, min: '', max: '', max_pct: '', values: '', max_hours: '', condition: '' };
+            await this.qcSend('POST', this.qcPath(ref) + '/rules', { kind: f.kind, column: (f.kind === 'row_count' || f.kind === 'custom') ? null : (f.column || null), params,
+                                                                   on_load: this.qcLoadable(f.kind) ? (f.on_load || 'off') : 'off' });
+            this.qc.form = { ...f, min: '', max: '', max_pct: '', values: '', max_hours: '', condition: '', on_load: 'off' };
             await this.loadQuality(true);
           } catch (e) { this.qc.error = e.message; } finally { this.qc.saving = false; }
         },

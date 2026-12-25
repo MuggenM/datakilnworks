@@ -506,6 +506,9 @@
    "name": "quality_checks"
   },
   {
+   "name": "quality_load_checks"
+  },
+  {
    "name": "sql_time_travel"
   },
   {
