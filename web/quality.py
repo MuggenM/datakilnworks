@@ -16,8 +16,11 @@ from typing import Any, Dict, List, Optional, Tuple
 logger = logging.getLogger("localspark.quality")
 
 KINDS = ("row_count", "not_null", "unique", "range", "accepted_values", "freshness", "custom")
+LOAD_KINDS = ("not_null", "range", "accepted_values", "custom")          # rules that can judge one row: checked while a file loads
+LOAD_ACTIONS = ("off", "warn", "skip", "stop")
 STATES = ("OK", "FAILING", "ERROR", "UNKNOWN")
 MAX_RUNS = 500                  # runs kept per table
+MAX_LOAD_RUNS = 100             # of which load checks (a busy pipeline must not push the scheduled runs out)
 MAX_RULES = 50                  # rules per table
 MAX_VALUES = 200                # accepted values per rule
 OWNER_ROLES = ("admin", "power_user", "user")
@@ -56,6 +59,8 @@ def init_quality_db() -> None:
             run_id TEXT NOT NULL, rule_id TEXT NOT NULL, status TEXT NOT NULL, value REAL, message TEXT);
         CREATE INDEX IF NOT EXISTS ix_quality_results_run ON quality_results(run_id);
         """)
+        if "on_load" not in {r[1] for r in c.execute("PRAGMA table_info(quality_rules)")}:
+            c.execute("ALTER TABLE quality_rules ADD COLUMN on_load TEXT NOT NULL DEFAULT 'off'")
 
 
 def _now() -> str:
@@ -204,7 +209,15 @@ def clean_rule(data: Dict[str, Any], columns: Dict[str, str]) -> Dict[str, Any]:
         params = {"max_hours": hours}
     elif kind == "custom":
         params = {"condition": _check_condition(str(p.get("condition") or ""), columns)}
-    return {"kind": kind, "column": column, "params": params}
+    on_load = str(data.get("on_load") or "off").strip().lower()
+    if on_load not in LOAD_ACTIONS:
+        raise QualityError(f"while loading must be one of {', '.join(LOAD_ACTIONS)}")
+    if on_load != "off":
+        if kind not in LOAD_KINDS:
+            raise QualityError("only never empty, range, accepted values and custom rules can check rows while loading")
+        if kind == "not_null" and params.get("max_pct"):
+            raise QualityError("a percentage rule cannot judge single rows; set it to 0 % to check while loading")
+    return {"kind": kind, "column": column, "params": params, "on_load": on_load}
 
 
 def _fmt(n: Any) -> str:
@@ -238,7 +251,8 @@ def describe_rule(rule: Dict[str, Any]) -> str:
 
 def _row_rule(row: sqlite3.Row) -> Dict[str, Any]:
     d = {"id": row["id"], "ref": row["ref"], "kind": row["kind"], "column": row["column_name"],
-         "params": json.loads(row["params"] or "{}"), "position": row["position"]}
+         "params": json.loads(row["params"] or "{}"), "position": row["position"],
+         "on_load": (row["on_load"] if "on_load" in row.keys() else None) or "off"}
     d["text"] = describe_rule(d)
     return d
 
@@ -280,12 +294,79 @@ def add_rule(ref: str, data: Dict[str, Any], user: Dict[str, Any]) -> Dict[str, 
         c.execute("UPDATE quality_tables SET owner = ? WHERE ref = ?", (user.get("username", "unknown"), ref))   # rules run as their author
         pos = c.execute("SELECT coalesce(max(position), 0) + 1 FROM quality_rules WHERE ref = ?", (ref,)).fetchone()[0]
         rid = uuid.uuid4().hex[:12]
-        c.execute("INSERT INTO quality_rules (id, ref, kind, column_name, params, position, created_by, created_at) "
-                  "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                  (rid, ref, rule["kind"], rule["column"], json.dumps(rule["params"]), pos, user.get("username"), _now()))
+        c.execute("INSERT INTO quality_rules (id, ref, kind, column_name, params, position, created_by, created_at, on_load) "
+                  "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                  (rid, ref, rule["kind"], rule["column"], json.dumps(rule["params"]), pos, user.get("username"), _now(), rule["on_load"]))
         row = c.execute("SELECT * FROM quality_rules WHERE id = ?", (rid,)).fetchone()
     _audit(user, "QUALITY_RULE_ADD", ref, rule["kind"])
     return _row_rule(row)
+
+
+def load_rules(ref: str) -> List[Dict[str, Any]]:
+    """The table's rules that check rows while a file loads (on_load other than off). A database without the rules table (opened
+    by another module before the quality tables were made) has no rules: the load must not fail for that."""
+    with _conn() as c:
+        if c.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'quality_rules'").fetchone() is None:
+            return []
+        cols = {r[1] for r in c.execute("PRAGMA table_info(quality_rules)")}
+    if "on_load" not in cols:                       # an older database: no rule checks while loading yet
+        return []
+    return [r for r in list_rules(ref) if r.get("on_load", "off") != "off" and r["kind"] in LOAD_KINDS]
+
+
+def row_fails_sql(rule: Dict[str, Any], types: Dict[str, str]) -> str:
+    """A DuckDB boolean expression, true when THIS row fails the rule (an empty value fails only never empty). `types`: the rows'
+    column types (name -> type), for comparing accepted values as numbers on a number column, like the scheduled check."""
+    kind, p = rule["kind"], rule.get("params") or {}
+    c = quote(rule["column"]) if rule.get("column") else None
+    if kind == "not_null":
+        return f"({c} IS NULL)"
+    if kind == "range":
+        sides = []
+        if p.get("min") is not None:
+            sides.append(f"{c} < {_literal(p['min'])}")
+        if p.get("max") is not None:
+            sides.append(f"{c} > {_literal(p['max'])}")
+        return f"({c} IS NOT NULL AND ({' OR '.join(sides) or 'false'}))"
+    if kind == "accepted_values":
+        ctype = next((v for k, v in (types or {}).items() if k.lower() == rule["column"].lower()), None)
+        if _is_number_type(ctype):
+            nums = []
+            for v in p["values"]:
+                try:
+                    f = float(v)
+                except ValueError:
+                    continue
+                if f == f and f not in (float("inf"), float("-inf")):
+                    nums.append(f)
+            cond = f"CAST({c} AS DOUBLE) NOT IN ({', '.join(_literal(x) for x in dict.fromkeys(nums))})" if nums else "true"
+        else:
+            cond = f"CAST({c} AS VARCHAR) NOT IN ({', '.join(_literal(v) for v in p['values'])})"
+        return f"({c} IS NOT NULL AND {cond})"
+    if kind == "custom":
+        return f"(NOT coalesce(({_condition_sql(p['condition'])}), false))"
+    raise QualityError(f"a {kind} rule cannot judge single rows")
+
+
+def record_load_run(ref: str, pipeline_name: str, results: List[Dict[str, Any]]) -> Optional[str]:
+    """A load check's results (rule_id, status PASS|FAIL|ERROR, value = failing rows, message) as a run marked load:<pipeline>, only
+    when some rule did not pass. The table's state is NOT changed: it is about what the table holds, and skipped or stopped rows never
+    reached it."""
+    if not results or all(r.get("status") == "PASS" for r in results):
+        return None
+    ref = _ref(ref)
+    run_id, now = uuid.uuid4().hex[:16], _now()
+    with _conn() as c:
+        c.execute("INSERT INTO quality_runs (id, ref, started_at, finished_at, triggered_by, state) VALUES (?, ?, ?, ?, ?, ?)",
+                  (run_id, ref, now, now, f"load:{pipeline_name}"[:120], _state_of([r["status"] for r in results])))
+        c.executemany("INSERT INTO quality_results (run_id, rule_id, status, value, message) VALUES (?, ?, ?, ?, ?)",
+                      [(run_id, r["rule_id"], r["status"], r.get("value"), r.get("message")) for r in results])
+        old = [r[0] for r in c.execute("SELECT id FROM quality_runs WHERE ref = ? AND triggered_by LIKE 'load:%' "
+                                       "ORDER BY started_at DESC, rowid DESC LIMIT -1 OFFSET ?", (ref, MAX_LOAD_RUNS))]
+        if old:
+            c.executemany("DELETE FROM quality_results WHERE run_id = ?", [(r,) for r in old])
+            c.executemany("DELETE FROM quality_runs WHERE id = ?", [(r,) for r in old])
+    return run_id
 
 
 def _rule_row(rule_id: str) -> sqlite3.Row:
@@ -301,8 +382,8 @@ def update_rule(rule_id: str, data: Dict[str, Any], user: Dict[str, Any]) -> Dic
     _may_manage(user, old["ref"])
     rule = clean_rule(data, _columns_as(old["ref"], user))
     with _conn() as c:
-        c.execute("UPDATE quality_rules SET kind = ?, column_name = ?, params = ? WHERE id = ?",
-                  (rule["kind"], rule["column"], json.dumps(rule["params"]), old["id"]))
+        c.execute("UPDATE quality_rules SET kind = ?, column_name = ?, params = ?, on_load = ? WHERE id = ?",
+                  (rule["kind"], rule["column"], json.dumps(rule["params"]), rule["on_load"], old["id"]))
         c.execute("UPDATE quality_tables SET owner = ? WHERE ref = ?", (user.get("username", "unknown"), old["ref"]))
         row = c.execute("SELECT * FROM quality_rules WHERE id = ?", (old["id"],)).fetchone()
     _audit(user, "QUALITY_RULE_UPDATE", old["ref"], rule["kind"])
@@ -708,18 +789,30 @@ def view(ref: str, user: Dict[str, Any]) -> Dict[str, Any]:
     rules = list_rules(ref)
     with _conn() as c:
         for rule in rules:
-            hist = c.execute("SELECT r.status, r.value, r.message, q.started_at FROM quality_results r JOIN quality_runs q "
+            hist = c.execute("SELECT r.status, r.value, r.message, q.started_at, q.triggered_by FROM quality_results r JOIN quality_runs q "
                              "ON q.id = r.run_id WHERE r.rule_id = ? ORDER BY q.started_at DESC, q.rowid DESC LIMIT 30",
                              (rule["id"],)).fetchall()
             items = []
             for h in hist:
                 # the reason can name a policy or describe what the owner may see: managers only
                 msg = h["message"] if manage else ("the check could not run" if h["status"] == "ERROR" else None)
-                item = {"at": h["started_at"], "status": h["status"], "message": msg}
+                item = {"at": h["started_at"], "status": h["status"], "message": msg,
+                        "load": str(h["triggered_by"] or "").startswith("load:")}          # a check while a file loaded
                 if values:
                     item["value"] = h["value"]
                 items.append(item)
-            rule["last"] = items[0] if items else None
+            # the rule's status is about what the table holds: skipped or stopped rows of a load never reached it
+            last = next((i for i in items if not i["load"]), None)
+            if last is None:                          # older than the 30 marks shown: look it up on its own
+                h = c.execute("SELECT r.status, r.value, r.message, q.started_at FROM quality_results r JOIN quality_runs q "
+                              "ON q.id = r.run_id WHERE r.rule_id = ? AND coalesce(q.triggered_by, '') NOT LIKE 'load:%' "
+                              "ORDER BY q.started_at DESC, q.rowid DESC LIMIT 1", (rule["id"],)).fetchone()
+                if h is not None:
+                    msg = h["message"] if manage else ("the check could not run" if h["status"] == "ERROR" else None)
+                    last = {"at": h["started_at"], "status": h["status"], "message": msg, "load": False}
+                    if values:
+                        last["value"] = h["value"]
+            rule["last"] = last
             rule["history"] = items
     out = {"ref": ref, "can_manage": manage, "values_shown": values, "rules": rules,
            "schedule": row["schedule"] if row else "off", "enabled": bool(row["enabled"]) if row else True,

@@ -17,6 +17,10 @@ c = auth.get_db_connection(); c.execute("UPDATE users SET must_change_password =
 r = api("POST", "/api/sql/execute", {"query": "CREATE TABLE warehouse.dbo.orders AS SELECT * FROM (VALUES (1, 10), (2, NULL), (3, 11), (4, 12), (5, 13)) t(order_id, customer_id)"})
 tags.set_tag(catalog="warehouse", schema_name="dbo", table_name="orders", column_name="customer_id", tag_key="pii", tag_value="name")
 policies.create_policy({"name": "Mask ids", "tag_key": "pii", "mask_type": "null", "except_roles": ["admin"]}, "admin")
+from web import autoloader, volumes
+volumes.create_volume("warehouse", "dbo", "landing")
+autoloader.create_pipeline({"name": "orders_feed", "source_volume_path": "/Volumes/warehouse/dbo/landing", "file_pattern": "*.csv",
+                            "target_table": "orders", "ingest_mode": "append", "schema_evolution": "addNewColumns"})
 """
 BASE, STUDIO = _ui_studio.self_started("qcui", 8151, SETUP)
 FAIL = []
@@ -94,6 +98,51 @@ with sync_playwright() as p:
           and page.locator("[data-testid=qc-time]").input_value() == "06:00",
           (page.locator("[data-testid=qc-schedule]").input_value(), page.locator("[data-testid=qc-time]").input_value()))
 
+    print("checking while loading")
+    page.locator("[data-testid=qc-kind]").select_option("row_count")
+    check("the when-loading choice is hidden for a table-level rule", page.locator("[data-testid=qc-on-load]:visible").count() == 0)
+    page.locator("[data-testid=qc-kind]").select_option("range")
+    page.locator("[data-testid=qc-column]").select_option("order_id")
+    page.locator("[data-testid=qc-min]").fill("1")
+    check("...shown for a row-level rule", page.locator("[data-testid=qc-on-load]:visible").count() == 1)
+    page.locator("[data-testid=qc-on-load]").select_option("skip")
+    page.locator("[data-testid=qc-add]").click()
+    page.wait_for_function("() => document.querySelectorAll('[data-testid=qc-rule]').length === 3", timeout=20000)
+    badge = page.locator("[data-testid=qc-rule]").nth(2).locator("[data-testid=qc-on-load-badge]")
+    check("the new rule says it checks while loading", badge.count() == 1 and "skip" in badge.inner_text().lower(),
+          page.locator("[data-testid=qc-rule]").nth(2).inner_text())
+    sel = page.locator("[data-testid=qc-rule]").first.locator("[data-testid=qc-rule-on-load]")
+    sel.select_option("skip")
+    try:
+        page.wait_for_function("() => [...document.querySelectorAll('[data-testid=qc-on-load-badge]')].filter(e => e.offsetParent).length === 2", timeout=20000)
+        changed = True
+    except Exception:
+        changed = False
+    check("an existing rule's when-loading setting can be changed", changed and sel.input_value() == "skip",
+          page.evaluate("() => { const d = Alpine.$data(document.body); return {error: d.qc.error, rules: d.qc.data.rules.map(r => [r.kind, r.on_load])}; }"))
+    pid = page.evaluate("async () => (await (await fetch('/api/autoloader/pipelines')).json()).pipelines.find(x => x.name === 'orders_feed').id")
+    up = page.context.request.post(f"{BASE}/api/volumes/warehouse/dbo/landing/upload",
+                                   multipart={"file": {"name": "feed1.csv", "mimeType": "text/csv", "buffer": b"order_id,customer_id\n6,\n7,14\n"}})
+    check("(the feed file is uploaded)", up.ok, up.text()[:200])
+    run = page.context.request.post(f"{BASE}/api/autoloader/pipelines/{pid}/run-now")
+    check("(the pipeline ran)", run.ok, run.text()[:300])
+    page.evaluate("async (id) => { const d = Alpine.$data(document.body); d.currentView = 'autoloader'; await d.fetchAutoloaderPipelines?.(); "
+                  "const p = (d.autoloaderPipelines || []).find(x => x.id === id) || { id, name: 'orders_feed' }; await d.openPipelineHistory(p); }", pid)
+    page.wait_for_function("() => document.querySelector('[data-testid=history-skipped]')", timeout=20000)
+    check("the file history shows the skipped row", page.locator("[data-testid=history-skipped]").first.inner_text().strip() == "1",
+          page.locator("[data-testid=history-skipped]").first.inner_text())
+    page.evaluate("async () => { const d = Alpine.$data(document.body); d.pipelineHistoryModalOpen = false; d.currentView = 'catalog'; await d.selectTable('dbo', 'orders', 'warehouse'); }")
+    page.locator("[data-testid=tab-quality]").click()
+    page.wait_for_function("() => document.querySelectorAll('[data-testid=qc-rule]').length === 3", timeout=20000)
+    try:                                  # the tab shows the cached rules first and refreshes them
+        page.wait_for_function("() => document.querySelector('[data-testid=qc-rule] [data-testid=qc-history-mark][title*=\"while loading\"]')", timeout=20000)
+        marked = True
+    except Exception:
+        marked = False
+    check("the load check shows in the rule's history, marked as such", marked,
+          [m.get_attribute("title") for m in page.locator("[data-testid=qc-rule]").first.locator("[data-testid=qc-history-mark]").all()])
+    check("...but the rule's own status stays the last scheduled run", "FAIL" in page.locator("[data-testid=qc-rule]").first.inner_text())
+
     for mode in ("light", "dark"):
         page.evaluate("(m) => { const d = Alpine.$data(document.body); if ((m === 'dark') !== !!d.isDarkMode) d.toggleTheme(); }", mode)
         page.wait_for_timeout(400)
@@ -105,7 +154,7 @@ with sync_playwright() as p:
     ctx2 = b.new_context(viewport={"width": 1400, "height": 1000})
     page2 = ctx2.new_page(); errs2 = []; page2.on("pageerror", lambda e: errs2.append(str(e)))
     open_quality(page2, "bob", "userpass1234")
-    page2.wait_for_function("() => document.querySelectorAll('[data-testid=qc-rule]').length === 2", timeout=20000)
+    page2.wait_for_function("() => document.querySelectorAll('[data-testid=qc-rule]').length === 3", timeout=20000)
     rules = page2.locator("[data-testid=qc-rule]").all_inner_texts()
     check("bob sees FAIL but not the 20 %", "FAIL" in rules[0] and "20" not in rules[0], rules)
     check("...and no editing tools", page2.locator("[data-testid=qc-add]:visible").count() == 0

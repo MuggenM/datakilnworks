@@ -119,6 +119,11 @@ def init_autoloader_db():
     if "source_options" not in existing_cols:                # conn:// sources: JSON (REST mode, pagination, sftp recursion, ...)
         cursor.execute("ALTER TABLE autoloader_pipelines ADD COLUMN source_options TEXT")
 
+    hist_cols = {row[1] for row in cursor.execute("PRAGMA table_info(autoloader_file_history)").fetchall()}
+    for col in ("rows_skipped", "rows_warned"):             # quality checks while loading (web/quality_load.py)
+        if col not in hist_cols:
+            cursor.execute(f"ALTER TABLE autoloader_file_history ADD COLUMN {col} INTEGER DEFAULT 0")
+
     cursor.execute("""
     CREATE INDEX IF NOT EXISTS idx_file_history_pipeline ON autoloader_file_history(pipeline_id);
     """)
@@ -839,6 +844,69 @@ def purge_legacy_lineage_nodes():
         logger.debug(f"Legacy lineage purge skipped: {err}")
 
 
+REJECT_MAX_ROWS = 1_000_000          # rejected rows per file; beyond it the load stops
+
+
+def _rejected_table(pipeline: Dict[str, Any]) -> str:
+    return f"{pipeline['target_table']}_rejected"
+
+
+def _copy_tags_to_rejected(pipeline: Dict[str, Any], columns: List[str]) -> None:
+    """The target's table-level tags and its columns' tags onto <target>_rejected, BEFORE a row is written there: rejected rows are
+    the target's rows, and must be masked and filtered like them. Raises when a tag cannot be set (nothing is written then)."""
+    from web.governance import tags as gov_tags, store as gov_store
+    cat, sch, tbl = (gov_tags.norm(pipeline["target_catalog"]), gov_tags.norm(pipeline["target_schema"]),
+                     gov_tags.norm(pipeline["target_table"]))
+    rej = gov_tags.norm(_rejected_table(pipeline))
+
+    def own(table):          # the table's own assignments (never a catalog-wide list: a capped one could miss them)
+        with gov_store.get_db() as c:
+            return [tuple(r) for r in c.execute("SELECT column_name, tag_key, tag_value FROM object_tags WHERE catalog = ? AND "
+                                                "schema_name = ? AND table_name = ?", (cat, sch, table)).fetchall()]
+    have = set(own(rej))
+    wanted = {c.lower() for c in columns}
+    todo = [a for a in own(tbl) if (not a[0] or a[0] in wanted) and a not in have]
+    if RESCUED_COLUMN in wanted and not any(a[0] == RESCUED_COLUMN for a in have):
+        todo.append((RESCUED_COLUMN, "sensitivity", "unclassified"))     # unknown fields of the file: flagged like on the target
+    for column, key, value in todo:
+        gov_tags.set_tag(catalog=cat, schema_name=sch, table_name=rej, column_name=column, tag_key=key,
+                         tag_value=value, actor="autoloader", source="propagated")
+
+
+def _write_rejected(pipeline: Dict[str, Any], staged: str, file_hash: str) -> int:
+    """Writes the staged rejected rows of one file to <target>_rejected, replacing earlier rejected rows of the same file (a file
+    loaded again after a checkpoint reset), so they are never doubled. Returns the number of rows."""
+    with pa.memory_map(staged, "r") as src:
+        table = pa.ipc.open_file(src).read_all()
+    # Every value as text: files of one feed differ in columns and inferred types (BIGINT, then DOUBLE, a new column), and a
+    # rejected row must never be lost because its types do not match earlier rejected rows.
+    con = duckdb.connect(":memory:")
+    try:
+        con.register("r", table)
+        cols = ", ".join(f'CAST("{n.replace(chr(34), chr(34) * 2)}" AS VARCHAR) AS "{n.replace(chr(34), chr(34) * 2)}"' for n in table.schema.names)
+        table = con.execute(f"SELECT {cols} FROM r").to_arrow_table()
+    finally:
+        con.close()
+    table = table.cast(pa.schema([pa.field(n, pa.string()) for n in table.schema.names]))
+    _copy_tags_to_rejected(pipeline, table.schema.names)
+    path, so = resolve_target(pipeline["target_catalog"], pipeline["target_schema"], _rejected_table(pipeline))
+    if _is_delta(path, so):
+        existing = [f.name for f in DeltaTable(path, storage_options=so).schema().fields]
+        new = [n for n in table.schema.names if n not in existing]
+        if new:                                         # add the new columns first (an empty commit), then replace by file
+            write_deltalake(path, pa.schema([pa.field(n, pa.string()) for n in new]).empty_table(), mode="append",
+                            schema_mode="merge", storage_options=so)
+        order = existing + new
+        table = pa.table({n: (table.column(n) if n in table.schema.names else pa.nulls(table.num_rows, pa.string())) for n in order})
+        safe = str(file_hash).replace("'", "''")
+        write_deltalake(path, table, mode="overwrite", predicate=f"_source_hash = '{safe}'", storage_options=so)
+    else:
+        if so is None:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+        write_deltalake(path, table, mode="append", storage_options=so)
+    return table.num_rows
+
+
 def process_single_file(pipeline: Dict[str, Any], file_path: str, base_source_dir: str,
                         remote: Optional[Any] = None,
                         remote_conn: Optional[Dict[str, Any]] = None,
@@ -885,6 +953,15 @@ def process_single_file(pipeline: Dict[str, Any], file_path: str, base_source_di
     # The commit happens only after the whole stream is consumed, so a bad row midway aborts atomically.
     duck_conn = duckdb.connect(":memory:")
     read_state = {"opened": False, "error": None, "rows": 0}
+    # Quality checks while loading: the target's row-level rules with a when-loading action (read once per file). Without a
+    # quality store there can be no rules, and web.quality (whose routes need the accounts module) is not even imported.
+    qref = f"{pipeline['target_catalog']}.{pipeline['target_schema']}.{pipeline['target_table']}".lower()
+    checker = None
+    if os.path.exists(os.path.join(METADATA_DIR, "quality.db")):
+        from web import quality as _quality, quality_load as _qload
+        load_rules = _quality.load_rules(qref)
+        checker = _qload.BatchCheck(load_rules) if load_rules else None
+    staged = {"path": None, "writer": None, "rows": 0}
     try:
         if remote is not None:
             remote_module.configure_duckdb(duck_conn, remote_conn, remote.bucket)
@@ -905,14 +982,42 @@ def process_single_file(pipeline: Dict[str, Any], file_path: str, base_source_di
         elif not (not table_exists or ingest_mode == "overwrite"):
             _plan_schema_policy(reader.schema.names, target_path, schema_evol, target_so)
 
+        def _checked(batch):
+            """The batch's good rows; rejected rows go to a staging file (bounded memory); LoadStopped stops the load."""
+            if checker is None:
+                return batch
+            good, bad = checker.check(batch)
+            if bad is not None:
+                if staged["rows"] + bad.num_rows > REJECT_MAX_ROWS:
+                    raise _qload.LoadStopped(f"stopped: more than {REJECT_MAX_ROWS:,} rejected rows in one file")
+                n = bad.num_rows
+                bad = pa.RecordBatch.from_arrays(
+                    bad.columns + [pa.array([rel_path] * n, pa.string()), pa.array([file_hash] * n, pa.string()),
+                                   pa.array([now_iso] * n, pa.string())],
+                    names=bad.schema.names + ["_source_file", "_source_hash", "_loaded_at"])
+                if staged["writer"] is None:
+                    folder = os.path.join(METADATA_DIR, "autoloader_staging", pipeline_id)
+                    os.makedirs(folder, exist_ok=True)
+                    staged["path"] = os.path.join(folder, f".rejected-{uuid.uuid4().hex}.arrow")
+                    staged["writer"] = pa.ipc.new_file(staged["path"], bad.schema)
+                staged["writer"].write_batch(bad)
+                staged["rows"] += n
+            return good
+
         def _batches():
+            yielded = 0
             try:
                 for batch in reader:
                     read_state["rows"] += batch.num_rows
-                    if schema_evol == "rescue":
-                        yield from _rescue_batch(batch, extra_cols)
-                    else:
-                        yield batch
+                    parts = _rescue_batch(batch, extra_cols) if schema_evol == "rescue" else [batch]
+                    for part in parts:
+                        good = _checked(part)
+                        if good is not None and good.num_rows:
+                            yielded += good.num_rows
+                            yield good
+                if checker is not None and table_exists and ingest_mode == "overwrite" and not yielded and checker.rows_skipped:
+                    raise _qload.LoadStopped("stopped: every row of the file was rejected, and loading it would replace the table with "
+                                             "nothing")
             except Exception as stream_err:
                 read_state["error"] = stream_err
                 raise
@@ -939,7 +1044,33 @@ def process_single_file(pipeline: Dict[str, Any], file_path: str, base_source_di
         else:
             raise ValueError(f"Unknown ingest mode '{ingest_mode}'.")
 
-        row_count = read_state["rows"]
+        rows_skipped = checker.rows_skipped if checker else 0
+        rows_warned = checker.rows_warned if checker else 0
+        row_count = read_state["rows"] - rows_skipped
+        reject_error = None
+        if staged["writer"] is not None:
+            staged["writer"].close()
+            staged["writer"] = None
+            try:
+                _write_rejected(pipeline, staged["path"], file_hash)
+            except Exception as rej_err:              # the good rows are committed: the file stays loaded, the loss is reported
+                logger.error(f"AutoLoader [{pipeline['name']}]: rejected rows of '{rel_path}' not saved: {rej_err}")
+                reject_error = f"the rejected rows could not be saved ({type(rej_err).__name__})"
+        if checker is not None and reject_error is None and staged["path"] is None:
+            try:                                        # no rejected rows this time: still bring an existing rejected table's tags up to date
+                rpath, rso = resolve_target(pipeline["target_catalog"], pipeline["target_schema"], _rejected_table(pipeline))
+                if _is_delta(rpath, rso):
+                    _copy_tags_to_rejected(pipeline, [f.name for f in DeltaTable(rpath, storage_options=rso).schema().fields])
+            except Exception as tag_err:
+                logger.error(f"AutoLoader [{pipeline['name']}]: tags of {_rejected_table(pipeline)} not brought up to date: {tag_err}")
+        if checker is not None:
+            results = checker.results()
+            if reject_error:
+                results.append({"rule_id": results[0]["rule_id"], "status": "ERROR", "value": rows_skipped, "message": reject_error})
+            try:
+                _quality.record_load_run(qref, pipeline["name"], results)
+            except Exception as qerr:
+                logger.error(f"AutoLoader [{pipeline['name']}]: load check of '{rel_path}' not recorded: {qerr}")
         elapsed_ms = round((time.perf_counter() - start_time) * 1000, 2)
 
         # Step 3: Record Successful Checkpoint
@@ -947,19 +1078,19 @@ def process_single_file(pipeline: Dict[str, Any], file_path: str, base_source_di
         db.execute("""
             INSERT OR REPLACE INTO autoloader_file_history (
                 pipeline_id, file_path, file_hash, file_size_bytes,
-                status, rows_ingested, execution_ms, error_message, ingested_at
-            ) VALUES (?, ?, ?, ?, 'SUCCESS', ?, ?, NULL, ?)
-        """, (pipeline_id, rel_path, file_hash, file_size, row_count, elapsed_ms, now_iso))
+                status, rows_ingested, execution_ms, error_message, ingested_at, rows_skipped, rows_warned
+            ) VALUES (?, ?, ?, ?, 'SUCCESS', ?, ?, ?, ?, ?, ?)
+        """, (pipeline_id, rel_path, file_hash, file_size, row_count, elapsed_ms, reject_error, now_iso, rows_skipped, rows_warned))
 
         db.execute("""
             UPDATE autoloader_pipelines SET
                 total_files_ingested = total_files_ingested + 1,
                 total_rows_ingested = total_rows_ingested + ?,
                 last_run_at = ?,
-                last_error = NULL,
+                last_error = ?,
                 status = 'IDLE'
             WHERE id = ?
-        """, (row_count, now_iso, pipeline_id))
+        """, (row_count, now_iso, reject_error, pipeline_id))
         db.commit()
         db.close()
 
@@ -982,6 +1113,8 @@ def process_single_file(pipeline: Dict[str, Any], file_path: str, base_source_di
             "status": "SUCCESS",
             "file_path": rel_path,
             "rows": row_count,
+            "rows_skipped": rows_skipped,
+            "rows_warned": rows_warned,
             "execution_ms": elapsed_ms
         }
 
@@ -992,7 +1125,13 @@ def process_single_file(pipeline: Dict[str, Any], file_path: str, base_source_di
                 return e if e is None or local.path not in str(e) else RuntimeError(str(e).replace(local.path, rel_path))
             write_err, read_state["error"] = _named(write_err), _named(read_state["error"])
         source_err = read_state["error"] or write_err
-        remote_io = remote is not None and _looks_like_remote_io_error(source_err)
+        if checker is not None and type(read_state["error"]).__name__ == "LoadStopped":
+            try:                                        # the stop is a load check result too
+                _quality.record_load_run(qref, pipeline["name"], checker.results())
+            except Exception as qerr:
+                logger.error(f"AutoLoader [{pipeline['name']}]: load check of '{rel_path}' not recorded: {qerr}")
+        stopped = type(read_state["error"]).__name__ == "LoadStopped"     # a rule's text can contain "http", "connection", ...
+        remote_io = remote is not None and not stopped and _looks_like_remote_io_error(source_err)
         if (not read_state["opened"] or read_state["error"] is not None) and not remote_io:
             # The source itself is unreadable/corrupt (not a Delta problem): quarantine it and keep going.
             # (An S3 access / network / endpoint problem is not the object's fault: it is FAILED and retried instead.)
@@ -1020,6 +1159,18 @@ def process_single_file(pipeline: Dict[str, Any], file_path: str, base_source_di
         }
     finally:
         duck_conn.close()
+        if checker is not None:
+            checker.close()
+        if staged["writer"] is not None:
+            try:
+                staged["writer"].close()
+            except Exception:
+                pass
+        if staged["path"]:
+            try:
+                os.unlink(staged["path"])
+            except FileNotFoundError:
+                pass
 
 
 _cycle_locks: Dict[str, threading.Lock] = {}
