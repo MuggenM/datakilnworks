@@ -6684,6 +6684,7 @@ async def get_dashboard_embed_code(
     width: str = "100%",
     height: str = "600px",
     theme: str = "auto",
+    request: Request = None,
     current_user: dict = Depends(get_current_user)
 ):
     """Generate iframe embed code for dashboard."""
@@ -6693,11 +6694,18 @@ async def get_dashboard_embed_code(
     if not can_view_dashboard(dashboard_id, current_user["username"], current_user["role"]):
         raise HTTPException(status_code=403, detail="You don't have permission to embed this dashboard")
 
-    # Get base URL from environment or use localhost
-    base_url = os.getenv("BASE_URL", "http://localhost:8891")
+    # The studio's public address (STUDIO_PUBLIC_URL, which the portal's links use too), else the address this request came to.
+    # The values end up in HTML someone pastes into their own site: only plain sizes and the three themes.
+    import re as _re
+    from urllib.parse import quote as _quote
+    if theme not in ("auto", "light", "dark"):
+        raise HTTPException(status_code=400, detail="The theme must be auto, light or dark")
+    for value in (width, height):
+        if not _re.fullmatch(r"\d{1,5}(px|%)|auto", value or ""):
+            raise HTTPException(status_code=400, detail="Width and height must be a size such as 600px, 100% or auto")
+    base_url = (os.getenv("STUDIO_PUBLIC_URL") or "").strip().rstrip("/") or str(request.base_url).rstrip("/")
 
-    # Generate embed URL
-    embed_url = f"{base_url}/embed/dashboard/{dashboard_id}?theme={theme}"
+    embed_url = f"{base_url}/embed/dashboard/{_quote(dashboard_id, safe='')}?theme={theme}"
 
     # Generate iframe code
     iframe_code = f'''<iframe
