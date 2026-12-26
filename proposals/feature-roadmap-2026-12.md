@@ -31,7 +31,7 @@ Checked against the code on 2026-12-23: none of these existed yet. Items 1 to 3 
 | 3 | Download a chart as PNG (**done**) | small | Dashboard image export | **Turned out to exist** (export menu > PNG Image); fixed: file named after the widget, background follows the theme, Chart.js fallback |
 | 4 | Text AI functions (**done**) | medium | Databricks AI functions | Useful at once with a local model server; same path, budget and rights as `ai_query` |
 | 5 | Quality checks while loading (**done**) | medium | Databricks pipeline expectations | Builds directly on `web/quality.py`; catches bad data before it lands |
-| 6 | Column lineage in the lineage view | medium | Unity Catalog column lineage | sqlglot column lineage already runs for the dbt tag carry-over |
+| 6 | Column lineage in the lineage view (**done**) | medium | Unity Catalog column lineage | sqlglot column lineage already runs for the dbt tag carry-over |
 | 7 | Your own dashboard colours | medium | Databricks dashboard themes | Apps and the supplier portal get the organisation's colours |
 | 8 | Self-refreshing views | large | Databricks materialized views, Snowflake dynamic tables | Valuable, but touches governance, jobs and the catalog |
 | 9 | SQL write-back from dashboards | large | Databricks Apps forms | Already designed in `proposals/app-write-back.md`; read-only on purpose until then |
@@ -84,7 +84,7 @@ drawn by the Chart.js fallback export too. Test: the "chart as an image" section
   the Delta commit; table-level rules (row count, unique, freshness) stay with the scheduled checks. Results go into the same history.
 - **Rules to keep:** the batch is checked with the loader's rights; a rule that cannot run counts as failed for "stop".
 
-### 3.6 Column lineage in the lineage view (medium)
+### 3.6 Column lineage in the lineage view (medium) — done (in the details panel, not drawn on the canvas; notebooks not traced)
 
 - **What the user gets:** expand a table in the lineage graph to see its columns, and for a column where it comes from and what reads it.
 - **How:** store column links (`lineage_column_edges`) when a statement is recorded (editor, jobs, dbt), computed with sqlglot like

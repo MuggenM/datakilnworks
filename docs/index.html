@@ -668,8 +668,9 @@ CREATE TABLE sandbox.scratch.emp SHALLOW CLONE warehouse.dbo.silver_employees;</
 
         <h3 id="interactive-data-lineage">Interactive Data Lineage</h3>
         <p>
-          The <strong>Data Lineage</strong> workbench shows which tables, files, jobs, dashboards, saved queries and models are connected. It reads SQL, the dbt project, ingestion pipelines and streams. It works per table, not per column, and may miss some SQL.
+          The <strong>Data Lineage</strong> workbench shows which tables, files, jobs, dashboards, saved queries and models are connected. It reads SQL, the dbt project, ingestion pipelines and streams, and may miss some SQL.
         </p>
+        <p><strong>Columns:</strong> select a table and its columns are listed in the details panel. Click a column to see <em>Comes from</em> (the source columns its data is built from, with the number of steps) and <em>Used by</em> (the columns built from it); click an entry to go to that table and column. Statements run in the SQL editor, SQL tasks of jobs and dbt models are traced; for a table loaded by a file ingestion pipeline or a stream, the panel names it. When a statement cannot be followed column by column (for example <code>SELECT *</code> from a table whose columns are unknown) the panel says some columns are <em>not traced</em>: nothing is guessed. Notebooks are not traced. Links to tables you cannot read are left out.</p>
         <p>Lineage follows the access rules. You only see tables you can read, and only the jobs, saved queries and dashboards you can open. The API, which also returns SQL, gives the SQL of an editor query only to the person who ran it, administrators and power users. If you can read both tables, you still see the link between them.</p>
 
         <h3 id="tags-masking-policies">Tags, Tag-Driven Masking Policies & Row-Level Security</h3>

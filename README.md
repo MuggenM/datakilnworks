@@ -253,7 +253,8 @@ docker compose up -d
 * Active DuckDB engine version, duckrun adapter version, total registered catalogs, and active tables.
 
 ### 14. 🏛️ Data Governance & Interactive Lakehouse Lineage
-* **Access**: tables, jobs, saved queries and dashboards appear only for people who may see them. The SQL of an editor query is only returned to its author, admins and power users; links between readable tables stay for everyone. Lineage works per table, not per column.
+* **Access**: tables, jobs, saved queries and dashboards appear only for people who may see them. The SQL of an editor query is only returned to its author, admins and power users; links between readable tables stay for everyone.
+* **Column lineage**: select a table in the lineage view and click one of its columns to see where its data comes from and which columns are built from it, through every step (SQL editor statements, job SQL tasks, dbt models; file ingestion pipelines and streams are named as the source). A statement that cannot be followed column by column is marked "not traced" instead of guessed; a link to a table you may not read is left out. Notebooks are not traced.
 * **Automated AST Pipeline Parsing**: `sqlglot` DuckDB dialect parser continuously extracts lineage edges from SQL `CREATE TABLE AS SELECT`, `INSERT INTO`, `MERGE INTO`, `SELECT ... FROM read_csv/read_parquet`, jobs, and Dashboards into an embedded SQLite graph store.
 * **5-Stage Medallion Dependency DAG**: Visualizes end-to-end data lifecycle across `1. Sources & Files` $\rightarrow$ `2. Bronze Layer (Raw)` $\rightarrow$ `3. Silver Layer (Cleaned)` $\rightarrow$ `4. Gold Layer (Business Aggregates)` $\rightarrow$ `5. Dashboards & BI`.
 * **Global Lineage Explorer & Search**: Dedicated navigation link (`/lineage`), stage column filtering, real-time node search, and Slide-over Node Inspector displaying full schema metadata, upstream sources, downstream consumers, and direct navigation links.

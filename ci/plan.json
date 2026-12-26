@@ -660,6 +660,9 @@
    "name": "quality_ui"
   },
   {
+   "name": "column_lineage_ui"
+  },
+  {
    "name": "groups_ui"
   },
   {

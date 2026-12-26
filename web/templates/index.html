@@ -10283,7 +10283,7 @@
             <div class="space-y-4">
               <div class="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-dbx-border">
                 <span class="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">Node Inspector</span>
-                <button @click="selectedLineageNode = null" class="text-slate-400 hover:text-slate-700 dark:hover:text-white text-sm">
+                <button @click="selectedLineageNode = null; lineageCols = { tableId: '', data: null, selected: '', loading: false, error: '' }" class="text-slate-400 hover:text-slate-700 dark:hover:text-white text-sm">
                   <i class="ph ph-x"></i>
                 </button>
               </div>
@@ -10324,6 +10324,54 @@
                 <div x-show="selectedLineageNode?.metadata?.run_id" class="flex justify-between">
                   <span class="text-slate-400 text-[10px]">Run ID:</span>
                   <span class="text-slate-500 text-[10px] truncate max-w-[160px]" x-text="selectedLineageNode?.metadata?.run_id"></span>
+                </div>
+              </div>
+
+              <!-- Columns: where each one's data comes from and what uses it -->
+              <div x-show="lineageCols.tableId" data-testid="lineage-columns" class="space-y-2 pt-2 border-t border-slate-200 dark:border-dbx-border/60">
+                <span class="text-[11px] font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider">Columns:</span>
+                <div x-show="lineageCols.loading" class="text-xs text-slate-600 dark:text-slate-400">Loading…</div>
+                <div x-show="lineageCols.error" class="text-xs text-slate-600 dark:text-slate-400" x-text="lineageCols.error"></div>
+                <div x-show="lineageCols.data && !lineageCols.data.traced" data-testid="lineage-not-traced" class="text-xs text-amber-800 dark:text-amber-300">
+                  Some columns are not traced: a statement that writes this table could not be followed column by column, or the data comes from a file.
+                </div>
+                <div x-show="(lineageCols.data?.loaded_by || []).length" data-testid="lineage-loaded-by" class="text-xs text-slate-700 dark:text-slate-300">
+                  <span>Loaded by </span>
+                  <template x-for="l in (lineageCols.data?.loaded_by || [])" :key="l.kind + l.id + l.name">
+                    <span class="font-mono" x-text="(l.kind === 'stream' ? 'stream ' : 'file ingestion pipeline ') + l.name + ' '"></span>
+                  </template>
+                </div>
+                <div class="flex flex-wrap gap-1">
+                  <template x-for="c in (lineageCols.data?.columns || [])" :key="c.name">
+                    <button type="button" data-testid="lineage-column" :data-name="c.name" @click="lineageCols.selected = (lineageCols.selected === c.name ? '' : c.name)"
+                            class="px-1.5 py-0.5 rounded border text-[11px] font-mono"
+                            :class="lineageCols.selected === c.name ? 'border-emerald-600 bg-emerald-100 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-200' : 'border-slate-300 text-slate-700 hover:border-slate-500 dark:border-dbx-border dark:text-slate-300'"
+                            x-text="c.name"></button>
+                  </template>
+                </div>
+                <div x-show="lineageCols.selected" class="space-y-2">
+                  <div>
+                    <div class="text-[11px] font-semibold text-slate-700 dark:text-slate-300">Comes from</div>
+                    <div data-testid="lineage-comes-from" class="space-y-1 mt-1">
+                      <template x-for="l in lineageColumn().comes_from" :key="l.table_id + '.' + l.column">
+                        <button type="button" data-testid="lineage-column-link" @click="selectLineageColumnLink(l)"
+                                class="block w-full text-left text-[11px] font-mono text-slate-800 dark:text-slate-200 hover:underline break-all"
+                                x-text="l.table + '.' + l.column + (l.steps > 1 ? '  (' + l.steps + ' steps)' : '')"></button>
+                      </template>
+                      <div x-show="!lineageColumn().comes_from.length" class="text-[11px] text-slate-600 dark:text-slate-400 italic">No recorded source column.</div>
+                    </div>
+                  </div>
+                  <div>
+                    <div class="text-[11px] font-semibold text-slate-700 dark:text-slate-300">Used by</div>
+                    <div data-testid="lineage-used-by" class="space-y-1 mt-1">
+                      <template x-for="l in lineageColumn().used_by" :key="l.table_id + '.' + l.column">
+                        <button type="button" data-testid="lineage-column-link" @click="selectLineageColumnLink(l)"
+                                class="block w-full text-left text-[11px] font-mono text-slate-800 dark:text-slate-200 hover:underline break-all"
+                                x-text="l.table + '.' + l.column + (l.steps > 1 ? '  (' + l.steps + ' steps)' : '')"></button>
+                      </template>
+                      <div x-show="!lineageColumn().used_by.length" class="text-[11px] text-slate-600 dark:text-slate-400 italic">No recorded column uses it.</div>
+                    </div>
+                  </div>
                 </div>
               </div>
 
@@ -19945,6 +19993,7 @@
         lineageSearch: '',
         lineageLayerFilter: 'ALL',
         selectedLineageNode: null,
+        lineageCols: { tableId: '', data: null, selected: '', loading: false, error: '' },
         tableLineage: { nodes: [], edges: [], upstream_count: 0, downstream_count: 0, downstream_impact: { tables: [], dashboards: [], queries: [], jobs: [] } },
         isLoadingTableLineage: false,
         lineageImpactModalOpen: false,
@@ -34587,8 +34636,46 @@
           return found ? found.name : nodeId;
         },
 
-        selectLineageNode(node) {
+        selectLineageNode(node, column) {
           this.selectedLineageNode = node;
+          this.loadLineageColumns(node, column || '');
+        },
+
+        // Columns of the selected table: where each one's data comes from and what uses it (GET /api/lineage/columns/...).
+        async loadLineageColumns(node, column) {
+          const id = String(node?.id || '');
+          if (!id.startsWith('table:') || id.slice(6).split('.').length < 3) {
+            this.lineageCols = { tableId: '', data: null, selected: '', loading: false, error: '' };
+            return;
+          }
+          this.lineageCols = { tableId: id, data: null, selected: column, loading: true, error: '' };
+          const parts = id.slice(6).split('.');
+          const path = [parts[0], parts[1], parts.slice(2).join('.')].map(encodeURIComponent).join('/');
+          try {
+            const r = await fetch('/api/lineage/columns/' + path);
+            if (this.lineageCols.tableId !== id) return;          // another table was selected meanwhile
+            if (!r.ok) {
+              this.lineageCols = { ...this.lineageCols, loading: false, error: r.status === 404 ? 'No column lineage for this table.' : 'Could not load the columns.' };
+              return;
+            }
+            const data = await r.json();
+            if (this.lineageCols.tableId !== id) return;
+            this.lineageCols = { ...this.lineageCols, data, loading: false };
+          } catch (e) {
+            if (this.lineageCols.tableId === id) this.lineageCols = { ...this.lineageCols, loading: false, error: 'Could not load the columns.' };
+          }
+        },
+
+        lineageColumn() {
+          const c = (this.lineageCols.data?.columns || []).find(x => x.name === this.lineageCols.selected);
+          return c || { name: '', comes_from: [], used_by: [] };
+        },
+
+        selectLineageColumnLink(link) {
+          const found = (this.globalLineage?.nodes || []).find(n => n.id === link.table_id);
+          const parts = String(link.table_id).slice(6).split('.');
+          const node = found || { id: link.table_id, name: parts.slice(2).join('.'), node_type: 'TABLE', catalog: parts[0], schema_name: parts[1] };
+          this.selectLineageNode(node, link.column);
         },
 
         jumpToLineageAsset(node) {
