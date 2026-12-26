@@ -22,6 +22,7 @@ from deltalake import write_deltalake  # noqa: E402
 write_deltalake(f"{WH}/dbo/src", pa.table({"x": [1], "y": [2]}))
 write_deltalake(f"{WH}/dbo/s2", pa.table({"k": [1], "v": [3]}))
 write_deltalake(f"{WH}/dbo/tgt", pa.table({"p": [0], "q": [0]}))
+write_deltalake(f"{WH}/dbo/MixT", pa.table({"CustomerID": [1], "Amount": [2]}))
 # a lineage.db from before column lineage
 old = sqlite3.connect(f"{WH}/.metadata/lineage.db")
 old.execute("CREATE TABLE lineage_edges (id TEXT PRIMARY KEY, source_id TEXT NOT NULL, target_id TEXT NOT NULL, edge_type TEXT NOT NULL, "
@@ -185,7 +186,50 @@ def section_backfill_and_dbt():
     check("...the model's links are not traced (a column could not be)", traced(T("src"), m) == 0, traced(T("src"), m))
 
 
-SECTIONS = [("statements", section_statements), ("route", section_route), ("backfill", section_backfill_and_dbt)]
+def section_review_fixes():
+    print("5. final review fixes")
+    got = links("CREATE TABLE dbo.mout AS SELECT CustomerID, Amount AS Total FROM dbo.MixT")
+    check("mixed case: names as they are in the tables", got == {(T("MixT"), "CustomerID", T("mout"), "CustomerID"), (T("MixT"), "Amount", T("mout"), "Total")}, got)
+    lineage.record_query_lineage("CREATE TABLE dbo.mout AS SELECT CustomerID, Amount AS Total FROM dbo.MixT", user="admin")
+    rows = {(r[1], r[2], r[4]) for r in col_rows("target_id = ?", (T("mout"),))}
+    check("...and recorded on the table link", rows == {(T("MixT"), "CustomerID", "CustomerID"), (T("MixT"), "Amount", "Total")}, rows)
+    got = links("INSERT INTO dbo.tgt BY NAME SELECT y AS q, x AS p FROM dbo.src")
+    check("INSERT BY NAME maps by name", got == {(T("src"), "y", T("tgt"), "q"), (T("src"), "x", T("tgt"), "p")}, got)
+    got = links("INSERT INTO dbo.tgt BY NAME SELECT y AS nosuch FROM dbo.src")
+    check("...a name the target lacks: not traced", got is None, got)
+
+    import asyncio
+    import web.app as app_module
+    from fastapi.testclient import TestClient
+    from web import auth
+    seen = []
+    real = lineage.record_query_lineage
+
+    def probe(*a, **k):
+        try:
+            asyncio.get_running_loop()
+            seen.append("loop")
+        except RuntimeError:
+            seen.append("thread")
+        return real(*a, **k)
+    lineage.record_query_lineage = probe
+    try:
+        c = TestClient(app_module.app, client=("203.0.113.7", 50000))
+        c.cookies.set(auth.COOKIE_NAME, auth.create_access_token(auth.get_user_by_username("admin")))
+        c.post("/api/sql/execute", json={"query": "CREATE TABLE dbo.loopt AS SELECT x FROM dbo.src", "catalog": "warehouse"})
+    finally:
+        lineage.record_query_lineage = real
+    check("the editor records lineage off the event loop", seen and "loop" not in seen, seen)
+
+    from web import dbt_governance
+    models = {"m1": ("main", "m1")}
+    got = dbt_governance._direct_sources("b", "SELECT a AS b FROM m1", models)
+    check("dbt: a model's column comes from the earlier model it reads", got == [("dbt_analytics", "main", "m1", "a")], got)
+    got = dbt_governance._direct_sources("a", "SELECT x AS a FROM warehouse.dbo.src", models)
+    check("...or from a warehouse table", got == [("warehouse", "dbo", "src", "x")], got)
+
+
+SECTIONS = [("statements", section_statements), ("route", section_route), ("backfill", section_backfill_and_dbt), ("review", section_review_fixes)]
 
 if __name__ == "__main__":
     for name, fn in SECTIONS:

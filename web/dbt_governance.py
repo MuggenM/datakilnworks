@@ -254,10 +254,10 @@ def propagate_tags(models: List[Dict[str, Any]], actor: str = "dbt") -> Dict[str
         col_tags: Dict[str, Dict[str, str]] = {}
         table_tags: Dict[str, str] = {}
         all_leaves: List[Tuple[str, str, str, str]] = []
-        traced_columns: Dict[str, Optional[List[Tuple[str, str, str, str]]]] = {}
+        by_alias = {mm["alias"]: (mm["schema"], mm["name"]) for mm in models}
+        traced_columns = {col: _direct_sources(col, sql_by_alias[m["alias"]], by_alias) for col in columns}   # None = not traced
         for col in columns:
             leaves = _leaf_sources(col, sql_by_alias[m["alias"]], upstream)
-            traced_columns[col] = leaves                                  # None = not traced: lineage never stores the fallback
             if leaves is None:                                            # cannot say: assume it may use any upstream column
                 result["fallback_columns"].append(f'{m["alias"]}.{col}')
                 leaves = [(c, s, t, f.name) for c, s, t in _base_tables(sql_by_alias[m["alias"]], upstream)
@@ -295,6 +295,37 @@ def _set(m: Dict[str, Any], column: str, key: str, value: str, actor: str) -> in
     except ValueError as exc:                                              # e.g. a value the tag's allowed list rejects
         logger.warning(f"Could not carry tag {key}={value} to {m['schema']}.{m['alias']}.{column or '*'}: {exc}")
         return 0
+
+
+def _direct_sources(column: str, sql: str, models: Dict[str, Tuple[str, str]]) -> Optional[List[Tuple[str, str, str, str]]]:
+    """[(catalog, schema, table, column)] that `column` of ONE model reads directly: a column of an earlier model (catalog
+    `dbt_analytics`, its schema and name, as the lineage view names models) or of a lakehouse table. None when lineage cannot say.
+    `models` = alias -> (schema, name). Column lineage follows the steps between models from these direct links."""
+    from sqlglot import exp
+    from sqlglot.lineage import lineage
+    try:
+        node = lineage(column, sql, schema={}, dialect="duckdb")
+    except Exception as exc:
+        logger.debug(f"direct lineage of {column} failed: {exc}")
+        return None
+    out: List[Tuple[str, str, str, str]] = []
+    for n in node.walk():
+        if n.downstream:
+            continue
+        src = n.source
+        src_col = n.name.split(".")[-1]
+        if not isinstance(src, exp.Table) or not src.name or not src_col or src_col == "*" or isinstance(n.expression, exp.Star):
+            continue
+        if not src.db and src.name in models:
+            sch, name = models[src.name]
+            item = ("dbt_analytics", sch, name, src_col)
+        elif src.db:
+            item = (src.catalog or SOURCE_CATALOG, src.db, src.name, src_col)
+        else:
+            continue
+        if item not in out:
+            out.append(item)
+    return out
 
 
 def _base_tables(sql: str, upstream: Dict[str, str]) -> Set[Tuple[str, str, str]]:

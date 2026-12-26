@@ -448,6 +448,8 @@ def column_links(stmt_sql: str, catalog: str, schema: str, columns_of) -> Option
         query = query.copy()
         ctes = {c.alias.lower() for c in query.find_all(exp.CTE) if c.alias}
         mapping: Dict[str, Dict[str, Dict[str, str]]] = {}
+        # sqlglot's qualify lower-cases unquoted names; the links keep the names as the tables have them (CSV headers like CustomerID)
+        real_tables: Dict[str, Tuple[str, Dict[str, str]]] = {}   # "cat.db.name" lower -> (table id as written, column lower -> real)
         unknown = False
         for t in query.find_all(exp.Table):
             if not t.name or (not t.db and t.name.lower() in ctes):
@@ -457,10 +459,13 @@ def column_links(stmt_sql: str, catalog: str, schema: str, columns_of) -> Option
             if not t.catalog:
                 t.set("catalog", exp.to_identifier(catalog))
             cols = columns_of(t.catalog.lower(), t.db, t.name)
+            key = f"{t.catalog}.{t.db}.{t.name}".lower()
+            real_tables.setdefault(key, (table_ref(f"{t.catalog}.{t.db}.{t.name}", catalog, schema)[0],
+                                         {c.lower(): c for c in cols or []}))
             if cols is None:
                 unknown = True
                 continue
-            mapping.setdefault(t.catalog.lower(), {}).setdefault(t.db, {})[t.name] = {c: "VARCHAR" for c in cols}
+            mapping.setdefault(t.catalog.lower(), {}).setdefault(t.db.lower(), {})[t.name.lower()] = {c.lower(): "VARCHAR" for c in cols}
         if unknown and any(isinstance(s, exp.Star) or (isinstance(s, exp.Column) and isinstance(s.this, exp.Star))
                            for s in query.find_all(exp.Star, exp.Column)):
             return None                                     # a star over a table whose columns are unknown
@@ -468,16 +473,26 @@ def column_links(stmt_sql: str, catalog: str, schema: str, columns_of) -> Option
         for t in query.find_all(exp.Table):
             if t.catalog:
                 t.set("catalog", exp.to_identifier(t.catalog.lower()))
+        written = [p.alias_or_name for p in query.selects]        # before qualify: the case as written
         qualified = qualify(query, schema=mapping, dialect="duckdb", validate_qualify_columns=False, quote_identifiers=False)
         outputs = [p.alias_or_name for p in qualified.selects]
         if any(not o or o == "*" for o in outputs):
             return None
-        if isinstance(tree, exp.Insert):
-            targets = listed or columns_of(tcat, tsch, ttbl)
+        target_cols = columns_of(tcat, tsch, ttbl)
+        target_real = {c.lower(): c for c in target_cols or []}
+        if isinstance(tree, exp.Insert) and tree.args.get("by_name"):
+            if not target_cols or any(o.lower() not in target_real for o in outputs):
+                return None                                 # BY NAME: each output goes to the target column of that name
+            targets = [target_real[o.lower()] for o in outputs]
+        elif isinstance(tree, exp.Insert):
+            targets = listed or target_cols
             if not targets or len(targets) != len(outputs):
                 return None
+        elif listed and len(listed) == len(outputs):
+            targets = listed
         else:
-            targets = listed if listed and len(listed) == len(outputs) else outputs
+            star_free = len(written) == len(outputs) and not any(w == "*" for w in written)
+            targets = [target_real.get(o.lower()) or (written[i] if star_free else None) or o for i, o in enumerate(outputs)]
         sql = qualified.sql(dialect="duckdb")
         out: List[Tuple[str, str, str, str]] = []
         for out_col, tgt_col in zip(outputs, targets):
@@ -493,7 +508,11 @@ def column_links(stmt_sql: str, catalog: str, schema: str, columns_of) -> Option
                 src_col = n.name.split(".")[-1]
                 if not src_col or src_col == "*":
                     continue
-                src_id = table_ref(".".join(x for x in (src.catalog, src.db, src.name) if x), catalog, schema)[0]
+                src_id, real_cols = real_tables.get(f"{src.catalog}.{src.db}.{src.name}".lower(),
+                                                    (table_ref(".".join(x for x in (src.catalog, src.db, src.name) if x), catalog, schema)[0], {}))
+                src_col = real_cols.get(src_col.lower(), src_col)
+                if tgt_col == out_col and src_col.lower() == tgt_col.lower():
+                    tgt_col = src_col                       # only the lower-cased name was known: a star takes the source's own name
                 link = (src_id, src_col, target_id, tgt_col)
                 if link not in out:
                     out.append(link)

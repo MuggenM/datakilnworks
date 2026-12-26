@@ -3963,7 +3963,8 @@ async def run_sql_as(payload: QueryRequest, current_user: Dict[str, Any], client
 
         try:
             from web.lineage import record_query_lineage
-            record_query_lineage(query, client=client, user=current_user.get("username"), catalog=payload.catalog)
+            # off the event loop: column lineage opens Delta schemas and traces every output column
+            await asyncio.to_thread(record_query_lineage, query, client=client, user=current_user.get("username"), catalog=payload.catalog)
         except Exception:
             pass
 
@@ -4375,7 +4376,7 @@ async def profile_sql(payload: QueryRequest, request: Request):
         if res["success"]:
             try:
                 from web.lineage import record_query_lineage
-                record_query_lineage(query, client="SQL_EDITOR", user=current_user.get("username"), catalog=payload.catalog)
+                await asyncio.to_thread(record_query_lineage, query, client="SQL_EDITOR", user=current_user.get("username"), catalog=payload.catalog)
             except Exception:
                 pass
 
@@ -9340,7 +9341,7 @@ async def restore_table_endpoint(
         res = restore_table_to_version(path, payload.target_version, user=user["username"], catalog=payload.catalog or "warehouse")
         try:
             from web.lineage import record_query_lineage
-            record_query_lineage(f"RESTORE TABLE {schema_name}.{table_name} TO VERSION AS OF {payload.target_version};")
+            await asyncio.to_thread(record_query_lineage, f"RESTORE TABLE {schema_name}.{table_name} TO VERSION AS OF {payload.target_version};")
         except Exception:
             pass
         return res
@@ -9455,7 +9456,7 @@ async def refresh_lineage_endpoint(request: Request):
     user = await resolve_principal(request)
     can_read = table_reader(user)
     try:
-        scan_and_sync_all_assets()
+        await asyncio.to_thread(scan_and_sync_all_assets)
         return {"status": "SUCCESS", "graph": visible_graph(get_global_lineage(), can_read, user)}
     except Exception as e:
         logger.error(f"Error refreshing lineage: {e}")
