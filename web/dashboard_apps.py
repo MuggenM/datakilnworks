@@ -832,6 +832,56 @@ async def save_spec(dashboard_id: str, payload: SpecPayload, user: Dict[str, Any
     return {"success": True, "parameters": d["parameters"], "pages": d["pages"]}
 
 
+class StylePayload(BaseModel):
+    style: Optional[Any] = None
+
+
+def _style_answer(warnings: List[str], dashboard: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    from web import dashboard_style
+    return {"success": True, "warnings": warnings, "colors": dashboard_style.resolve(dashboard or {})}
+
+
+@router.get("/api/dashboard-style")
+async def get_dashboard_style(user: Dict[str, Any] = Depends(get_current_user)):
+    """The organisation's dashboard colours (used by every dashboard without its own) and the presets."""
+    from web import dashboard_style
+    return {"style": dashboard_style.org_style(), "colors": dashboard_style.resolve({}), "presets": dashboard_style.presets_view()}
+
+
+@router.put("/api/dashboard-style")
+async def put_dashboard_style(payload: StylePayload, user: Dict[str, Any] = Depends(get_current_user)):
+    from web import dashboard_style
+    if user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Only an administrator sets the organisation's colours")
+    try:
+        warnings = dashboard_style.set_org_style(payload.style)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return _style_answer(warnings)
+
+
+@router.put("/api/dashboards/{dashboard_id}/style")
+async def put_dashboard_own_style(dashboard_id: str, payload: StylePayload, user: Dict[str, Any] = Depends(get_current_user)):
+    """A dashboard's own colours; null = use the organisation's."""
+    from web import dashboard_style
+    from web.dashboards import load_dashboards_store, save_dashboards_store
+    require_level(dashboard_id, user, "editor")
+    try:
+        clean, warnings = dashboard_style.clean_style(payload.style)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    dashboards = load_dashboards_store()
+    d = next((x for x in dashboards if x["id"] == dashboard_id), None)
+    if not d:
+        raise HTTPException(status_code=404, detail="Dashboard not found")
+    if clean is None:
+        d.pop("style", None)
+    else:
+        d["style"] = clean
+    save_dashboards_store(dashboards)
+    return _style_answer(warnings, d)
+
+
 class WidgetUpdate(BaseModel):
     title: Optional[str] = None
     type: Optional[str] = None
