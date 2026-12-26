@@ -53,7 +53,7 @@ def clean_style(value: Any) -> Tuple[Optional[Dict[str, Any]], List[str]]:
     if not isinstance(value, dict):
         raise ValueError("Colours must be a preset or an accent colour with a palette")
     if "preset" in value:
-        if set(value) != {"preset"} or value["preset"] not in PRESETS:
+        if set(value) != {"preset"} or not isinstance(value["preset"], str) or value["preset"] not in PRESETS:
             raise ValueError(f"Unknown preset; choose one of: {', '.join(PRESETS)}")
         return {"preset": value["preset"]}, []
     if set(value) != {"accent", "palette"}:

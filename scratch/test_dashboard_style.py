@@ -42,7 +42,7 @@ def main():
           ds.clean_style({"accent": "#ABCDEF", "palette": ["#112233"]}))
     check("a preset", ds.clean_style({"preset": "ocean"})[0] == {"preset": "ocean"})
     check("None = the fallback", ds.clean_style(None)[0] is None and ds.clean_style({})[0] is None)
-    bad = [{"accent": "#abc", "palette": ["#112233"]}, {"accent": "red", "palette": ["#112233"]}, {"accent": "#12345g", "palette": ["#112233"]},
+    bad = [{"preset": ["ocean"]}, {"preset": {}}, {"accent": "#abc", "palette": ["#112233"]}, {"accent": "red", "palette": ["#112233"]}, {"accent": "#12345g", "palette": ["#112233"]},
            {"accent": "#ffffff; background:url(x)", "palette": ["#112233"]}, {"accent": 5, "palette": ["#112233"]},
            {"accent": "#112233", "palette": ["#112233"] * 9}, {"accent": "#112233", "palette": []}, {"preset": "nope"},
            {"preset": "ocean", "accent": "#000000"}, {"x": 1}, "ocean", {"accent": "#112233"}, {"accent": "#112233", "palette": "#112233"}]
@@ -108,6 +108,26 @@ def main():
           ds.published_colours({"accent": "#6366f1", "palette": TODAY}) == {"accent": "#6366f1", "palette": TODAY})
     check("the published app carries its resolved colours", apps and apps[0].get("style") == {"accent": "#ffff00", "palette": ["#112233"]},
           apps and apps[0].get("style"))
+
+    # review fixes: a clone keeps the dashboard's own colours; the portal never resolves the studio's setting
+    from web import dashboard_apps
+    copy_ = dashboard_apps.materialize({"widgets": [], "style": {"preset": "ocean"}}, "Copy", "", "admin")
+    check("a clone keeps the dashboard's own colours", copy_.get("style") == {"preset": "ocean"}, copy_.get("style"))
+    os.environ["DKW_STUDIO_DATA_READONLY"] = "1"
+    try:
+        import web.brand_customization as bc
+        real = bc.load_config
+        bc.load_config = lambda: (_ for _ in ()).throw(OSError("read-only file system"))
+        try:
+            pub = portal_apps._public_app({"id": "x", "widgets": []})
+            check("the portal falls back to the Default for an app published without colours, never reading the studio's setting",
+                  pub["style"] == {"accent": "#6366f1", "palette": TODAY}, pub.get("style"))
+        except Exception as e:
+            check("the portal falls back to the Default for an app published without colours, never reading the studio's setting", False, repr(e))
+        finally:
+            bc.load_config = real
+    finally:
+        os.environ.pop("DKW_STUDIO_DATA_READONLY", None)
 
 
 if __name__ == "__main__":

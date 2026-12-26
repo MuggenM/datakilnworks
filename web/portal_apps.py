@@ -427,8 +427,12 @@ def _public_app(dash: Dict[str, Any], gid: Optional[str] = None) -> Dict[str, An
                 pw["downloadable"] = False
         widgets.append(pw)
     from web import dashboard_style
-    # a published app carries its resolved colours; only the studio (no published folder) still resolves them here
-    colours = dashboard_style.published_colours(dash.get("style")) or dashboard_style.resolve(dash)
+    # a published app carries its resolved colours; only the studio (no published folder) still resolves them here. The portal itself
+    # never reads the studio's setting (its folder is read-only): an app published without colours gets the Default.
+    from web import secrets_store
+    colours = dashboard_style.published_colours(dash.get("style"))
+    if not colours:
+        colours = dashboard_style.resolve(dash, None) if secrets_store.studio_data_readonly() else dashboard_style.resolve(dash)
     return {"id": dash["id"], "name": dash.get("name"), "description": dash.get("description") or "",
             "pages": [{"id": p.get("id"), "title": p.get("title")} for p in dash.get("pages") or []], "parameters": params, "widgets": widgets,
             "style": {"accent": colours["accent"], "palette": colours["palette"]}}

@@ -674,7 +674,7 @@ def materialize(spec: Dict[str, Any], name: str, description: str, owner: str) -
         w["id"] = f"w_{uuid.uuid4().hex[:8]}"
         widgets.append(w)
     cleaned = validate_spec(copy.deepcopy(spec.get("parameters")), copy.deepcopy(spec.get("pages")), widgets)
-    return {
+    out = {
         "id": f"dash_{uuid.uuid4().hex[:10]}",
         "name": name,
         "description": description,
@@ -685,6 +685,11 @@ def materialize(spec: Dict[str, Any], name: str, description: str, owner: str) -
         "widgets": cleaned["widgets"],
         "filters": [],
     }
+    from web import dashboard_style
+    style = dashboard_style.clean_style(spec.get("style"))[0] if spec.get("style") else None   # a clone keeps its own colours
+    if style:
+        out["style"] = style
+    return out
 
 
 def _save_new(dash: Dict[str, Any], owner: str) -> None:
