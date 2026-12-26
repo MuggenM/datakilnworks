@@ -125,6 +125,18 @@ with sync_playwright() as p:
     c = chart(page, "Slices")
     check("the pie takes its own palette", c and [x.lower() for x in (c["palette"] or [])][:2] == ["#123456", "#abcdef"], c)
 
+    print("the Refresh button reloads the open dashboard")
+    page.evaluate("""async () => { const d = Alpine.$data(document.body); const w = d.currentDashboard.widgets.find(x => x.title === 'Bars');
+        await fetch('/api/dashboards/' + d.currentDashboard.id + '/widgets/' + w.id, { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ...w, result: undefined, title: 'Bars renamed' }) }); }""")
+    page.locator("button[title='Refresh Platform']").click()
+    try:
+        page.wait_for_function("() => (Alpine.$data(document.body).currentDashboard?.widgets || []).some(w => w.title === 'Bars renamed')", timeout=20000)
+        refreshed = True
+    except Exception:
+        refreshed = False
+    check("Refresh shows a change made elsewhere", refreshed)
+
     print("the embedded view")
     did = page.evaluate("() => Alpine.$data(document.body).currentDashboard.id")
     emb = ctx.new_page(); emb.on("pageerror", lambda e: errs.append("embed: " + str(e)))

@@ -9173,9 +9173,9 @@
                 <div class="md:col-span-2 bg-slate-900 rounded-lg p-3 border border-slate-800 font-mono text-xs flex items-center justify-between">
                   <div class="flex items-center space-x-2 truncate">
                     <span class="text-emerald-400 font-bold">POST</span>
-                    <span class="text-slate-300 truncate" x-text="'http://localhost:8891/api/models/' + selectedRegisteredModel?.name + '/score'"></span>
+                    <span class="text-slate-300 truncate" x-text="window.location.origin + '/api/models/' + selectedRegisteredModel?.name + '/score'"></span>
                   </div>
-                  <button @click="copyToClipboard('http://localhost:8891/api/models/' + selectedRegisteredModel?.name + '/score'); showToast('Endpoint URL copied to clipboard', 'success');" class="text-slate-400 hover:text-white p-1 rounded hover:bg-slate-800 transition" title="Copy URL">
+                  <button @click="copyToClipboard(window.location.origin + '/api/models/' + selectedRegisteredModel?.name + '/score'); showToast('Endpoint URL copied to clipboard', 'success');" class="text-slate-400 hover:text-white p-1 rounded hover:bg-slate-800 transition" title="Copy URL">
                     <i class="ph ph-copy text-xs"></i>
                   </button>
                 </div>
@@ -25675,6 +25675,10 @@
           await this.fetchSqlWarehouses();
           if (this.selectedTable) {
             await this.selectTable(this.selectedTable.schema_name, this.selectedTable.table_name, this.selectedTable.catalog || 'warehouse');
+          }
+          // the open dashboard too: its widgets run their queries again
+          if (this.currentView === 'dashboards' && this.currentDashboard?.id) {
+            await this.fetchDashboard(this.currentDashboard.id);
           }
           this.isRefreshing = false;
         },

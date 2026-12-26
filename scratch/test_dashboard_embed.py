@@ -76,6 +76,22 @@ check("theme=dark is honoured", 'data-theme="dark"' in r.text)
 r = alice.get(f"/embed/dashboard/{did}", params={"theme": "x';alert(1)//"})
 check("any other theme becomes auto", 'data-theme="auto"' in r.text and "alert(1)" not in r.text)
 
+print("embed code")
+os.environ.pop("BASE_URL", None)
+os.environ["STUDIO_PUBLIC_URL"] = "https://studio.example.org/"
+r = alice.get(f"/api/dashboards/{did}/embed-code")
+check("the embed link uses the studio's public address", r.status_code == 200 and r.json()["embed_url"] == f"https://studio.example.org/embed/dashboard/{did}?theme=auto", r.text[:300])
+check("...in both snippets", all(f'src="https://studio.example.org/embed/dashboard/{did}?theme=auto"' in r.json()[k] for k in ("iframe_code", "responsive_code")), r.text[:300])
+os.environ.pop("STUDIO_PUBLIC_URL")
+r = alice.get(f"/api/dashboards/{did}/embed-code")
+check("without one it uses the address the request came to, never localhost", r.status_code == 200 and r.json()["embed_url"].startswith("http://testserver/embed/"), r.text[:300])
+r = alice.get(f"/api/dashboards/{did}/embed-code", params={"theme": 'dark" onload="x', "width": '1" onload="y', "height": "<script>"})
+body = r.json() if r.status_code == 200 else {}
+check("theme, width and height cannot break out of the snippet",
+      r.status_code == 400 or ("onload" not in body.get("iframe_code", "") and "<script>" not in body.get("iframe_code", "")), r.text[:300])
+r = alice.get(f"/api/dashboards/{did}/embed-code", params={"theme": "dark", "width": "800px", "height": "600px"})
+check("ordinary values still give a snippet", r.status_code == 200 and 'width="800px"' in r.json()["iframe_code"] and "theme=dark" in r.json()["embed_url"], r.text[:300])
+
 print("signing out ends access")
 alice.post("/api/auth/logout")
 check("after logout the embed is refused", alice.get(f"/embed/dashboard/{did}").status_code == 401)
