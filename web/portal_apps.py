@@ -426,8 +426,12 @@ def _public_app(dash: Dict[str, Any], gid: Optional[str] = None) -> Dict[str, An
             except ValueError:
                 pw["downloadable"] = False
         widgets.append(pw)
+    from web import dashboard_style
+    # a published app carries its resolved colours; only the studio (no published folder) still resolves them here
+    colours = dashboard_style.published_colours(dash.get("style")) or dashboard_style.resolve(dash)
     return {"id": dash["id"], "name": dash.get("name"), "description": dash.get("description") or "",
-            "pages": [{"id": p.get("id"), "title": p.get("title")} for p in dash.get("pages") or []], "parameters": params, "widgets": widgets}
+            "pages": [{"id": p.get("id"), "title": p.get("title")} for p in dash.get("pages") or []], "parameters": params, "widgets": widgets,
+            "style": {"accent": colours["accent"], "palette": colours["palette"]}}
 
 
 def visible_apps(user: Dict[str, Any]) -> List[Dict[str, Any]]:

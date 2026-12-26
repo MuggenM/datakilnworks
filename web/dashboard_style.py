@@ -111,5 +111,17 @@ def resolve(dashboard: Dict[str, Any], org: Any = "unset") -> Dict[str, Any]:
     return {"accent": DEFAULT["accent"], "palette": list(DEFAULT["palette"]), "source": "default"}
 
 
+def published_colours(style: Any) -> Optional[Dict[str, Any]]:
+    """The colours of a published app ({accent, palette} as portal_publish wrote them, the Default's 15 included), hex values only;
+    None when there are none. Never reads the organisation setting: the portal has no studio files."""
+    if not isinstance(style, dict) or not isinstance(style.get("palette"), list):
+        return None
+    accent = style.get("accent")
+    palette = [c.lower() for c in style["palette"] if isinstance(c, str) and _HEX.match(c)]
+    if not (isinstance(accent, str) and _HEX.match(accent)) or not palette:
+        return None
+    return {"accent": accent.lower(), "palette": palette}
+
+
 def presets_view() -> List[Dict[str, Any]]:
     return [{"id": k, "label": v["label"], "accent": v["accent"], "palette": list(v["palette"])} for k, v in PRESETS.items()]

@@ -104,6 +104,8 @@ def main():
     portal_apps._visible = lambda d, g: True
     portal_apps.validate_portal_app = lambda d: None
     apps = [a for a in portal_publish._apps() if a["id"] == did]
+    check("a published app with the Default's 15 colours is read back as published (the portal never reads the studio's setting)",
+          ds.published_colours({"accent": "#6366f1", "palette": TODAY}) == {"accent": "#6366f1", "palette": TODAY})
     check("the published app carries its resolved colours", apps and apps[0].get("style") == {"accent": "#ffff00", "palette": ["#112233"]},
           apps and apps[0].get("style"))
 

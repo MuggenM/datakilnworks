@@ -98,6 +98,12 @@
     show('home');
   }
 
+  // The app's colours (web/dashboard_style.py); only a #rrggbb value is used.
+  function appAccent() {
+    const a = view.app && view.app.style && view.app.style.accent;
+    return typeof a === 'string' && /^#[0-9a-fA-F]{6}$/.test(a) ? a.toLowerCase() : '#6366f1';
+  }
+
   async function openApp(id) {
     error('');
     const r = await getJson('/portal/api/apps/' + encodeURIComponent(id));
@@ -176,7 +182,9 @@
       const x = w.x_col && cols.includes(w.x_col) ? w.x_col : cols[0];
       const y = w.y_col && cols.includes(w.y_col) ? w.y_col : cols[1];
       const holder = el('div', { class: 'chart' }); const canvas = el('canvas'); holder.appendChild(canvas); body.appendChild(holder);
-      view.charts.push(new window.Chart(canvas, { type: w.type, data: { labels: rows.map((r) => String(r[x])), datasets: [{ label: y, data: rows.map((r) => Number(r[y])) }] },
+      const accent = appAccent();
+      view.charts.push(new window.Chart(canvas, { type: w.type, data: { labels: rows.map((r) => String(r[x])), datasets: [{ label: y, data: rows.map((r) => Number(r[y])),
+        backgroundColor: accent, borderColor: accent }] },
         options: { responsive: true, maintainAspectRatio: false, animation: false, plugins: { legend: { display: false } } } }));
     } else {
       const wrap = el('div', { class: 'tbl' }); const t = el('table'); const head = el('tr');
