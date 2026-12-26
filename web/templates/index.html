@@ -2058,12 +2058,12 @@
 
         <!-- Sub-Tabs: Pipelines vs Volume Explorer -->
         <div class="flex items-center space-x-2 border-b border-dbx-border pb-2 text-xs font-semibold">
-          <button @click="autoloaderTab = 'pipelines'" :class="autoloaderTab === 'pipelines' ? 'bg-emerald-600 text-white shadow-sm' : 'bg-slate-900 text-slate-400 hover:text-white hover:bg-slate-800 border border-dbx-border'" class="px-3.5 py-1.5 rounded-lg transition flex items-center space-x-1.5">
+          <button @click="autoloaderTab = 'pipelines'" data-testid="autoloader-tab-pipelines" :class="autoloaderTab === 'pipelines' ? 'bg-emerald-600 text-white shadow-sm' : 'bg-slate-900 text-slate-400 hover:text-white hover:bg-slate-800 border border-dbx-border'" class="px-3.5 py-1.5 rounded-lg transition flex items-center space-x-1.5">
             <i class="ph ph-git-merge text-sm"></i>
             <span>Ingestion Pipelines</span>
             <span class="text-[10px] px-1.5 py-0.2 rounded-full bg-black/30 font-mono" x-text="autoloaderPipelines.length"></span>
           </button>
-          <button @click="autoloaderTab = 'volumes'; fetchVolumes();" :class="autoloaderTab === 'volumes' ? 'bg-sky-600 text-white shadow-sm' : 'bg-slate-900 text-slate-400 hover:text-white hover:bg-slate-800 border border-dbx-border'" class="px-3.5 py-1.5 rounded-lg transition flex items-center space-x-1.5">
+          <button @click="autoloaderTab = 'volumes'; fetchVolumes();" data-testid="autoloader-tab-volumes" :class="autoloaderTab === 'volumes' ? 'bg-sky-600 text-white shadow-sm' : 'bg-slate-900 text-slate-400 hover:text-white hover:bg-slate-800 border border-dbx-border'" class="px-3.5 py-1.5 rounded-lg transition flex items-center space-x-1.5">
             <i class="ph ph-folder-open text-sm"></i>
             <span>Volumes Explorer</span>
             <span class="text-[10px] px-1.5 py-0.2 rounded-full bg-black/30 font-mono" x-text="volumesList.length"></span>
@@ -2276,7 +2276,7 @@
                       </thead>
                       <tbody class="divide-y divide-slate-100 dark:divide-dbx-border/40 font-mono">
                         <template x-for="f in volumeFiles" :key="f.relative_path">
-                          <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition">
+                          <tr data-testid="volume-file-row" :data-name="f.name" class="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition">
                             <td class="p-3 flex items-center space-x-2">
                               <i :class="f.is_directory ? 'ph ph-folder text-amber-500' : (f.extension === 'parquet' ? 'ph ph-file-code text-emerald-500' : (f.extension === 'json' ? 'ph ph-file-text text-amber-500' : 'ph ph-file-csv text-sky-500'))" class="text-sm"></i>
                               <span class="text-slate-900 dark:text-slate-200 font-medium" x-text="f.name"></span>
@@ -31462,6 +31462,7 @@
         },
 
         async initAutoLoader() {
+          this.startVolumeRefresh();
           await Promise.all([
             this.fetchAutoloaderPipelines(),
             this.fetchAutoloaderStats(),
@@ -31506,6 +31507,7 @@
               }
               await this.fetchAutoloaderPipelines();
               await this.fetchAutoloaderStats();
+              await this.fetchVolumes(true);               // a run can move files to _quarantine
             } else {
               this.showToast(data.detail || 'Failed to run pipeline', 'error');
             }
@@ -32038,19 +32040,46 @@
           }
         },
 
-        async fetchVolumes() {
+        async fetchVolumes(quiet = false) {
           try {
             const res = await fetch('/api/volumes');
             if (res.ok) {
               const data = await res.json();
               this.volumesList = data.volumes || [];
-              if (this.volumesList.length > 0 && !this.selectedVolume) {
+              const sel = this.selectedVolume;
+              const same = sel && this.volumesList.find(v => v.catalog === sel.catalog && v.schema === sel.schema && v.name === sel.name);
+              if (same) {
+                // the selected volume's files change behind the page (a pipeline quarantines or a kernel writes): list them again
+                // together with the counts, so the two always agree (hand test N59, step 5)
+                this.selectedVolume = same;
+                await this.fetchVolumeFiles(same, quiet);
+              } else if (this.volumesList.length > 0) {
                 this.selectVolume(this.volumesList[0]);
+              } else {
+                this.selectedVolume = null;
+                this.volumeFiles = [];
               }
             }
           } catch (e) {
             console.error('Error fetching volumes:', e);
           }
+        },
+        volumeKey(v) { return v ? v.catalog + '.' + v.schema + '.' + v.name : ''; },
+        startVolumeRefresh() {
+          // While the Volumes tab is on screen, list its files again every 10 s (window.__dkwVolumeRefreshMs; 0 = never), so a
+          // file the ingestion daemon moves to _quarantine disappears without a click. Nothing is asked while the tab is hidden.
+          if (window.__dkwVolumeTimer) return;
+          let last = Date.now();
+          window.__dkwVolumeTimer = setInterval(() => {
+            const every = window.__dkwVolumeRefreshMs ?? 10000;
+            if (!every || document.hidden || !this.isAuthenticated || this.currentView !== 'autoloader' || this.autoloaderTab !== 'volumes') {
+              last = Date.now();
+              return;
+            }
+            if (Date.now() - last < every || this.isLoadingVolumeFiles) return;
+            last = Date.now();
+            this.fetchVolumes(true);
+          }, 500);
         },
 
         async selectVolume(vol) {
@@ -32058,19 +32087,21 @@
           await this.fetchVolumeFiles(vol);
         },
 
-        async fetchVolumeFiles(vol) {
+        async fetchVolumeFiles(vol, quiet = false) {
           if (!vol) return;
-          this.isLoadingVolumeFiles = true;
+          const key = this.volumeKey(vol), epoch = this.authEpoch;
+          if (!quiet) this.isLoadingVolumeFiles = true;
           try {
             const res = await fetch(`/api/volumes/${vol.catalog}/${vol.schema}/${vol.name}/files`);
-            if (res.ok) {
+            // an answer for a volume that is no longer selected (or of an earlier session) must not replace the list
+            if (res.ok && key === this.volumeKey(this.selectedVolume) && epoch === this.authEpoch) {
               const data = await res.json();
               this.volumeFiles = data.files || [];
             }
           } catch (e) {
             console.error('Error loading volume files:', e);
           } finally {
-            this.isLoadingVolumeFiles = false;
+            if (!quiet) this.isLoadingVolumeFiles = false;
           }
         },
 
@@ -32193,6 +32224,7 @@
             } else {
               this.showToast(data.detail || 'Failed to preview file', 'error');
               this.volumeFilePreviewModalOpen = false;
+              if (res.status === 404) this.fetchVolumes(true);   // the file was moved or deleted meanwhile: show what is there now
             }
           } catch (e) {
             this.showToast('Error previewing file', 'error');
