@@ -59,6 +59,15 @@
   </div>
 
   <script nonce="{{ csp_nonce }}">
+    // The dashboard's colours (web/dashboard_style.py); only #rrggbb values are used, whatever the server sent.
+    const DEFAULT_PALETTE = ['#6366f1', '#38bdf8', '#34d399', '#f472b6', '#fbbf24', '#a78bfa', '#fb923c', '#2dd4bf', '#f87171', '#4ade80',
+                             '#818cf8', '#60a5fa', '#a3e635', '#e879f9', '#f59e0b'];
+    function safeColors(c) {
+      const ok = (v) => typeof v === 'string' && /^#[0-9a-fA-F]{6}$/.test(v);
+      c = c || {};
+      const palette = Array.isArray(c.palette) ? c.palette.filter(ok) : [];
+      return { accent: ok(c.accent) ? c.accent.toLowerCase() : '#6366f1', palette: palette.length ? palette.map(v => v.toLowerCase()) : DEFAULT_PALETTE };
+    }
     // Everything below writes data with textContent / DOM nodes only, never as HTML: query results are data, not markup.
     const DKW_EMBED = {{ {"id": dashboard_id, "name": dashboard_name, "theme": theme} | tojson }};
     const CHART_TYPES = { bar: 'bar', line: 'line', area: 'line', scatter: 'scatter', pie: 'pie', funnel: 'funnel' };
@@ -78,6 +87,7 @@
         error: '',
         lastRefreshed: null,
         charts: {},
+        colors: null,
 
         async init() {
           if (DKW_EMBED.theme === 'dark') document.documentElement.classList.add('dark');
@@ -98,6 +108,7 @@
             }
             const d = await r.json();
             this.name = d.name || this.name;
+            this.colors = safeColors(d.colors);
             Object.values(this.charts).forEach(c => c.dispose());
             this.charts = {};
             this.widgets = (d.widgets || []).filter(w => !w.page || !(d.pages || []).length || w.page === d.pages[0].id);
@@ -164,14 +175,17 @@
           const kind = CHART_TYPES[widget.type];
           const x = rows.map(r => String(r[cols[0]] ?? ''));
           const y = rows.map(r => r[cols[1]]);
+          const colors = this.colors || safeColors(null);
           let option;
           if (kind === 'pie' || kind === 'funnel') {
-            option = { tooltip: { trigger: 'item' }, series: [{ type: kind, data: x.map((n, i) => ({ name: n, value: y[i] })) }] };
+            option = { color: colors.palette, tooltip: { trigger: 'item' }, series: [{ type: kind, data: x.map((n, i) => ({ name: n, value: y[i] })) }] };
           } else {
             option = {
+              color: colors.palette,
               tooltip: { trigger: 'axis' }, grid: { left: 50, right: 20, top: 20, bottom: 40 },
               xAxis: { type: 'category', data: x }, yAxis: { type: 'value' },
-              series: [{ type: kind, data: y, areaStyle: widget.type === 'area' ? {} : undefined }],
+              series: [{ type: kind, data: y, itemStyle: { color: colors.accent }, lineStyle: kind === 'line' ? { color: colors.accent } : undefined,
+                         areaStyle: widget.type === 'area' ? { color: colors.accent, opacity: 0.3 } : undefined }],
             };
           }
           chart.setOption(option);

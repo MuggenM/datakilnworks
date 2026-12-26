@@ -83,7 +83,7 @@ Snowflake at their scale, and it is not fully compatible with either.
 | Download a chart as an image | ✅ [PNG][dbx-export] | Not confirmed | ✅ PNG from the widget's export menu, named after the widget, on the theme's background |
 | Filter by clicking a chart | ✅ [Cross-filtering][dbx-dash] | ✅ [Chart actions in dashboards][sf-dash] | ✅ |
 | Automatic refresh | ✅ [Scheduled refresh][dbx-dashcache] | Not found in the docs (only refreshing filter values) | ⚠️ With a countdown. Code for refreshing only new rows exists, but this review did not confirm that it works |
-| Themes and branding | ✅ [Colours, fonts and backgrounds per dashboard; custom account URL][dbx-theme] | Not checked | ⚠️ Title, logo, icon, sign-in message and footer. Dashboards have a light and a dark theme, **without your own colours** |
+| Themes and branding | ✅ [Colours, fonts and backgrounds per dashboard; custom account URL][dbx-theme] | Not checked | ⚠️ Title, logo, icon, sign-in message and footer. Dashboards have a light and a dark theme, and your own accent colour and chart palette: organisation-wide or per dashboard, also in the embedded view and the supplier portal (`web/dashboard_style.py`); no own fonts or backgrounds |
 | Embedding | ✅ [Iframe; people without an account in preview][dbx-embed] | Not checked | ⚠️ Iframe, only for signed-in users with access |
 | Reports by email on a schedule | ✅ [Email, Slack and Teams][dbx-export] | Not checked | ⚠️ Email with exported files, set up by admins and power users. "PNG" sends a CSV file. Before this revision, creating an export in the studio failed |
 

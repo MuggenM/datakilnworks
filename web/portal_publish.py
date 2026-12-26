@@ -178,6 +178,13 @@ _PARAM_FIELDS = ("id", "type", "label", "required", "default", "options")
 _WIDGET_FIELDS = ("id", "type", "title", "page", "width", "x_col", "y_col", "unit", "markdown", "query")
 
 
+def _style(d: Dict[str, Any], org: Any) -> Dict[str, Any]:
+    """The colours the portal draws the app's charts with: only the resolved accent and palette, never the stored setting."""
+    from web import dashboard_style
+    c = dashboard_style.resolve(d, org)
+    return {"accent": c["accent"], "palette": c["palette"]}
+
+
 def _apps() -> List[Dict[str, Any]]:
     """The released apps that pass the portal's own checks, each for the audiences that can see it now. Queries read `ds.` datasets only."""
     from web import dashboards, portal_apps
@@ -185,6 +192,8 @@ def _apps() -> List[Dict[str, Any]]:
         return []
     with open(dashboards.DASHBOARDS_FILE, encoding="utf-8") as f:
         stored = json.load(f).get("dashboards", [])           # not load_dashboards_store: it answers with the samples when the file is unreadable
+    from web import dashboard_style
+    org = dashboard_style.org_style()
     out = []
     for d in stored:
         auds = [g for g in (d.get("portal") or {}).get("audiences") or [] if portal_apps._visible(d, g)]
@@ -197,7 +206,7 @@ def _apps() -> List[Dict[str, Any]]:
         widgets = [{k: w[k] for k in _WIDGET_FIELDS if w.get(k) is not None and not (k == "query" and w.get("type") == "text")} for w in d.get("widgets") or []]
         out.append({**{k: d[k] for k in _APP_FIELDS if k in d}, "pages": [{"id": p.get("id"), "title": p.get("title")} for p in d.get("pages") or []],
                     "parameters": [{k: p[k] for k in _PARAM_FIELDS if k in p} for p in d.get("parameters") or []], "filters": [], "widgets": widgets,
-                    "portal": {"audiences": auds}})
+                    "portal": {"audiences": auds}, "style": _style(d, org)})
     return out
 
 
@@ -323,10 +332,10 @@ _thread: Optional[threading.Thread] = None
 
 def _signature() -> tuple:
     """Changes whenever one of the files a publication is made from does."""
-    from web import auth, dashboards, portal_store
+    from web import auth, brand_customization, dashboards, portal_store
     from web.governance import store
     out = []
-    for p in (auth.AUTH_DB_FILE, store.GOV_DB_PATH, portal_store.db_path(), dashboards.DASHBOARDS_FILE):
+    for p in (auth.AUTH_DB_FILE, store.GOV_DB_PATH, portal_store.db_path(), dashboards.DASHBOARDS_FILE, brand_customization.BRAND_CONFIG_FILE):
         for q in (p, p + "-wal"):
             try:
                 st = os.stat(q)

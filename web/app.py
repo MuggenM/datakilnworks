@@ -5325,7 +5325,7 @@ async def list_dashboard_templates(current_user: dict = Depends(get_current_user
 
 @app.get("/api/dashboards/{dashboard_id}")
 async def get_dashboard(dashboard_id: str, request: Request, params: Optional[str] = None, preview_audience: Optional[str] = None):
-    from web import dashboard_apps as da, portal_apps
+    from web import dashboard_apps as da, dashboard_style, portal_apps
     dashboards = load_dashboards_store()
     target = next((d for d in dashboards if d["id"] == dashboard_id), None)
     if not target:
@@ -5361,6 +5361,8 @@ async def get_dashboard(dashboard_id: str, request: Request, params: Optional[st
         "pages": target.get("pages", []),
         "my_access": my_access,
         "portal_preview": portal_apps.preview_info(target, current_user, preview_audience),
+        "style": target.get("style"),
+        "colors": dashboard_style.resolve(target),
         "widgets": hydrated_widgets
     }
 

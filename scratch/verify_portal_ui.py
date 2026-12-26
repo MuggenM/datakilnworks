@@ -318,6 +318,10 @@ print(d['id'])
         apps.first.click(); sp.wait_for_selector("[data-testid=app-view]", state="visible")
         sp.wait_for_function("() => document.querySelectorAll('[data-widget] [data-asof]').length === 2", timeout=20000)
         check("the app title is text, not markup", XSS in sp.inner_text("#app-title"))
+        style = sp.evaluate(f"async () => (await (await fetch('/portal/api/apps/{app_id}')).json()).app.style")
+        check("the app carries the colours published for it (today's by default)", style == {"accent": "#6366f1", "palette": [
+            "#6366f1", "#38bdf8", "#34d399", "#f472b6", "#fbbf24", "#a78bfa", "#fb923c", "#2dd4bf", "#f87171", "#4ade80",
+            "#818cf8", "#60a5fa", "#a3e635", "#e879f9", "#f59e0b"]}, style)
         check("each data widget shows the copy's as-of time", sp.locator("[data-widget] [data-asof]").count() == 2)
         asof = sp.locator("[data-widget] [data-asof]").first.inner_text().strip() if sp.locator("[data-widget] [data-asof]").count() else ""
         check("...as an ISO date and time", re.fullmatch(r"Data as of \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}", asof) is not None, asof)

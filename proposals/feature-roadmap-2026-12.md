@@ -32,7 +32,7 @@ Checked against the code on 2026-12-23: none of these existed yet. Items 1 to 3 
 | 4 | Text AI functions (**done**) | medium | Databricks AI functions | Useful at once with a local model server; same path, budget and rights as `ai_query` |
 | 5 | Quality checks while loading (**done**) | medium | Databricks pipeline expectations | Builds directly on `web/quality.py`; catches bad data before it lands |
 | 6 | Column lineage in the lineage view (**done**) | medium | Unity Catalog column lineage | sqlglot column lineage already runs for the dbt tag carry-over |
-| 7 | Your own dashboard colours | medium | Databricks dashboard themes | Apps and the supplier portal get the organisation's colours |
+| 7 | Your own dashboard colours (**done**) | medium | Databricks dashboard themes | Apps and the supplier portal get the organisation's colours |
 | 8 | Self-refreshing views | large | Databricks materialized views, Snowflake dynamic tables | Valuable, but touches governance, jobs and the catalog |
 | 9 | SQL write-back from dashboards | large | Databricks Apps forms | Already designed in `proposals/app-write-back.md`; read-only on purpose until then |
 | 10 | Vector search | large | Databricks Vector Search, Snowflake Cortex Search | Lets Ask Data find relevant rows and documents; new storage and extension |
@@ -92,7 +92,7 @@ drawn by the Chart.js fallback export too. Test: the "chart as an image" section
 - **Rules to keep:** the visibility rules of `lineage.visible_graph` apply per link; a masked column's links are shown only to those
   who may see the column's lineage at all.
 
-### 3.7 Your own dashboard colours (medium)
+### 3.7 Your own dashboard colours (medium) — done (organisation default + per dashboard; chart colours only, no fonts or backgrounds)
 
 - **What the user gets:** per dashboard an accent colour and a chart palette (from a few presets or your own hex values), applied in the
   studio, the embedded view and the supplier portal.

@@ -6256,6 +6256,7 @@
           <div class="flex items-center space-x-1.5" x-show="canEditDash()">
             <button x-show="!(currentDashboard?.pages || []).length" @click="makeDashboardApp()" data-testid="make-app" class="px-2.5 py-1 bg-violet-100 dark:bg-violet-950 text-violet-700 dark:text-violet-300 border border-violet-200 dark:border-violet-800 rounded-md font-semibold"><i class="ph ph-browser"></i> Turn into an app (pages)</button>
             <button @click="openTextDlg()" data-testid="add-text" class="px-2.5 py-1 bg-white dark:bg-dbx-panel border border-slate-200 dark:border-dbx-border rounded-md text-slate-700 dark:text-slate-200 font-semibold"><i class="ph ph-text-aa"></i> Add text</button>
+            <button @click="openColoursDlg()" data-testid="dash-colours" class="px-2.5 py-1 bg-white dark:bg-dbx-panel border border-slate-200 dark:border-dbx-border rounded-md text-slate-700 dark:text-slate-200 font-semibold"><i class="ph ph-palette"></i> Colours</button>
             <button @click="openParamsDlg()" data-testid="edit-params" class="px-2.5 py-1 bg-white dark:bg-dbx-panel border border-slate-200 dark:border-dbx-border rounded-md text-slate-700 dark:text-slate-200 font-semibold"><i class="ph ph-sliders-horizontal"></i> Parameters</button>
           </div>
         </div>
@@ -6997,6 +6998,37 @@
       </div>
 
       <!-- Parameters of the current app -->
+      <!-- A dashboard's own colours (web/dashboard_style.py) -->
+      <div x-show="colDlg.open" x-cloak class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4" @keydown.escape.window="colDlg.open = false">
+        <div class="bg-white dark:bg-dbx-panel border border-slate-200 dark:border-dbx-border rounded-xl w-full max-w-lg shadow-2xl p-5 space-y-3 text-xs" @click.outside="colDlg.open = false" data-testid="dash-colours-dialog">
+          <h3 class="text-sm font-bold text-slate-900 dark:text-white">Colours</h3>
+          <p class="text-[11px] text-slate-700 dark:text-slate-300">Charts with one series use the accent colour; pies and charts with several series use the palette in order. The same colours appear in the embedded view and in the supplier portal.</p>
+          <label class="block space-y-1"><span class="font-semibold text-slate-700 dark:text-slate-300">Colours</span>
+            <select x-model="colDlg.source" data-testid="colours-source" class="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-2 py-1.5 text-slate-900 dark:text-white">
+              <option value="org">Use the organisation's colours</option>
+              <template x-for="p in orgCol.presets" :key="p.id"><option :value="p.id" x-text="'Preset: ' + p.label" :selected="p.id === colDlg.source"></option></template>
+              <option value="custom">My own colours</option>
+            </select>
+          </label>
+          <div x-show="colDlg.source === 'custom'" class="space-y-2">
+            <label class="block space-y-1"><span class="font-semibold text-slate-700 dark:text-slate-300">Accent colour (#rrggbb)</span>
+              <input x-model="colDlg.accent" data-testid="colours-accent" placeholder="#0284c7" class="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-2 py-1.5 font-mono text-slate-900 dark:text-white">
+            </label>
+            <label class="block space-y-1"><span class="font-semibold text-slate-700 dark:text-slate-300">Palette: 1 to 8 colours, separated by commas</span>
+              <input x-model="colDlg.palette" data-testid="colours-palette" placeholder="#0284c7, #0d9488, #b45309" class="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-2 py-1.5 font-mono text-slate-900 dark:text-white">
+            </label>
+          </div>
+          <p x-show="colDlg.error" x-text="colDlg.error" data-testid="colours-error" class="text-rose-700 dark:text-rose-300"></p>
+          <ul x-show="colDlg.warnings.length" data-testid="colours-warnings" class="list-disc pl-4 text-amber-800 dark:text-amber-300 space-y-0.5">
+            <template x-for="w in colDlg.warnings" :key="w"><li x-text="w"></li></template>
+          </ul>
+          <div class="flex justify-end gap-2 pt-1">
+            <button type="button" @click="colDlg.open = false" class="px-3 py-1.5 bg-slate-100 dark:bg-dbx-hover text-slate-700 dark:text-slate-200 rounded-lg font-semibold">Close</button>
+            <button type="button" @click="saveColoursDlg()" :disabled="colDlg.busy" data-testid="colours-save" class="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-semibold">Save</button>
+          </div>
+        </div>
+      </div>
+
       <div x-show="pDlg.open" x-cloak class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4" @keydown.escape.window="pDlg.open = false">
         <div class="bg-white dark:bg-dbx-panel border border-slate-200 dark:border-dbx-border rounded-xl w-full max-w-3xl max-h-[90vh] overflow-y-auto shadow-2xl p-5 space-y-3 text-xs" @click.outside="pDlg.open = false" data-testid="params-dlg">
           <h3 class="text-sm font-bold text-slate-900 dark:text-white">Parameters</h3>
@@ -16984,7 +17016,7 @@
           <i class="ph ph-plugs-connected mr-1.5 text-teal-500"></i>
           Postgres access
         </button>
-        <button @click="settingsTab = 'branding'" class="shrink-0 whitespace-nowrap px-3.5 py-2.5 text-xs font-semibold border-b-2 transition" :class="settingsTab === 'branding' ? 'text-indigo-600 dark:text-indigo-400 border-indigo-600 dark:border-indigo-400' : 'text-slate-500 dark:text-slate-400 border-transparent hover:text-slate-700 dark:hover:text-slate-300'">
+        <button @click="settingsTab = 'branding'" data-testid="settings-tab-branding" class="shrink-0 whitespace-nowrap px-3.5 py-2.5 text-xs font-semibold border-b-2 transition" :class="settingsTab === 'branding' ? 'text-indigo-600 dark:text-indigo-400 border-indigo-600 dark:border-indigo-400' : 'text-slate-500 dark:text-slate-400 border-transparent hover:text-slate-700 dark:hover:text-slate-300'">
           <i class="ph ph-palette mr-1.5"></i>
           Branding
         </button>
@@ -17899,6 +17931,33 @@
         </div>
 
         <div x-show="settingsTab === 'branding'" class="space-y-4">
+          <!-- The organisation's dashboard colours (web/dashboard_style.py): every dashboard without its own uses them -->
+          <div data-testid="org-colours" class="p-3 border border-slate-200 dark:border-dbx-border rounded-lg space-y-2 text-xs">
+            <span class="block text-slate-700 dark:text-slate-300 font-medium uppercase text-[10px]">Dashboard colours</span>
+            <p class="text-[11px] text-slate-700 dark:text-slate-300">Used by every dashboard that has no colours of its own, in the studio, the embedded view and the supplier portal.</p>
+            <label class="block space-y-1"><span class="font-semibold text-slate-700 dark:text-slate-300">Colours</span>
+              <select x-model="orgCol.source" data-testid="org-colours-source" class="w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded-lg px-3 py-2 text-slate-900 dark:text-white">
+                <template x-for="p in orgCol.presets" :key="p.id"><option :value="p.id" x-text="'Preset: ' + p.label" :selected="p.id === orgCol.source"></option></template>
+                <option value="custom">Our own colours</option>
+              </select>
+            </label>
+            <div x-show="orgCol.source === 'custom'" class="space-y-2">
+              <label class="block space-y-1"><span class="font-semibold text-slate-700 dark:text-slate-300">Accent colour (#rrggbb)</span>
+                <input x-model="orgCol.accent" data-testid="org-colours-accent" placeholder="#0284c7" class="w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded-lg px-3 py-2 font-mono text-slate-900 dark:text-white">
+              </label>
+              <label class="block space-y-1"><span class="font-semibold text-slate-700 dark:text-slate-300">Palette: 1 to 8 colours, separated by commas</span>
+                <input x-model="orgCol.palette" data-testid="org-colours-palette" placeholder="#0284c7, #0d9488, #b45309" class="w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded-lg px-3 py-2 font-mono text-slate-900 dark:text-white">
+              </label>
+            </div>
+            <p x-show="orgCol.error" x-text="orgCol.error" data-testid="org-colours-error" class="text-rose-700 dark:text-rose-300"></p>
+            <ul x-show="orgCol.warnings.length" data-testid="org-colours-warnings" class="list-disc pl-4 text-amber-800 dark:text-amber-300 space-y-0.5">
+              <template x-for="w in orgCol.warnings" :key="w"><li x-text="w"></li></template>
+            </ul>
+            <div class="flex items-center gap-2">
+              <button type="button" @click="saveOrgColours()" :disabled="orgCol.busy" data-testid="org-colours-save" class="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-semibold">Save colours</button>
+              <span x-show="orgCol.saved" data-testid="org-colours-saved" class="text-emerald-700 dark:text-emerald-300">Saved</span>
+            </div>
+          </div>
           <!-- Company Information -->
           <div>
             <label class="block text-slate-700 dark:text-slate-300 font-medium mb-1 uppercase text-[10px]">Company Name</label>
@@ -19692,6 +19751,9 @@
         cloneDlg: { open: false, kind: 'blank', id: '', title: '', name: '', busy: false, error: '' },
         wDlg: { open: false, mode: 'edit', id: '', form: {}, busy: false, error: '' },
         pDlg: { open: false, items: [], busy: false, error: '' },
+        // dashboard colours (web/dashboard_style.py): the open dashboard's own, and the organisation's on the Branding tab
+        colDlg: { open: false, source: 'org', accent: '', palette: '', busy: false, error: '', warnings: [] },
+        orgCol: { source: 'default', accent: '', palette: '', busy: false, error: '', warnings: [], saved: false, presets: [] },
         groupsList: [],
         groupSel: null,
         groupMembers: [],
@@ -22483,6 +22545,69 @@
           }
         },
 
+        colourForm(style, emptySource) {
+          if (!style) return { source: emptySource, accent: '', palette: '' };
+          if (style.preset) return { source: style.preset, accent: '', palette: '' };
+          return { source: 'custom', accent: style.accent || '', palette: (style.palette || []).join(', ') };
+        },
+
+        colourBody(f, emptySource) {
+          if (f.source === emptySource) return null;
+          if (f.source !== 'custom') return { preset: f.source };
+          return { accent: f.accent.trim(), palette: f.palette.split(/[\s,]+/).map(x => x.trim()).filter(Boolean) };
+        },
+
+        colourError(data) {
+          return typeof data.detail === 'string' ? data.detail : 'Could not save the colours.';
+        },
+
+        openColoursDlg() {
+          this.colDlg = { open: true, busy: false, error: '', warnings: [], ...this.colourForm(this.currentDashboard?.style, 'org') };
+          if (!this.orgCol.presets.length) this.loadOrgColours();
+        },
+
+        async saveColoursDlg() {
+          const d = this.colDlg;
+          if (d.busy || !this.currentDashboard) return;
+          d.busy = true; d.error = ''; d.warnings = [];
+          try {
+            const res = await fetch(`/api/dashboards/${this.currentDashboard.id}/style`, { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ style: this.colourBody(d, 'org') }) });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) { d.error = this.colourError(data); return; }
+            d.warnings = data.warnings || [];
+            await this.fetchDashboard(this.currentDashboard.id);
+            if (!d.warnings.length) d.open = false;
+          } finally {
+            d.busy = false;
+          }
+        },
+
+        async loadOrgColours() {
+          try {
+            const res = await fetch('/api/dashboard-style');
+            if (!res.ok) return;
+            const data = await res.json();
+            this.orgCol = { busy: false, error: '', warnings: [], saved: false, presets: data.presets || [], ...this.colourForm(data.style, 'default') };
+          } catch (e) { /* the card keeps its last state */ }
+        },
+
+        async saveOrgColours() {
+          const d = this.orgCol;
+          if (d.busy) return;
+          d.busy = true; d.error = ''; d.warnings = []; d.saved = false;
+          try {
+            const res = await fetch('/api/dashboard-style', { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ style: this.colourBody(d, 'default') }) });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) { d.error = this.colourError(data); return; }
+            d.warnings = data.warnings || [];
+            d.saved = true;
+          } finally {
+            d.busy = false;
+          }
+        },
+
         openParamsDlg() {
           const items = (this.currentDashboard.parameters || []).map(p => ({
             id: p.id, label: p.label || '', type: p.type, default: p.default === null || p.default === undefined ? '' : String(p.default),
@@ -23133,6 +23258,7 @@
           this.showSettingsModal = true;
           await Promise.allSettled([
             this.fetchSettings(),
+            this.loadOrgColours(),
             this.loadLlmConfig ? this.loadLlmConfig() : Promise.resolve(),
             this.loadEmailConfig ? this.loadEmailConfig() : Promise.resolve(),
             this.loadSlackConfig ? this.loadSlackConfig() : Promise.resolve(),
@@ -28315,6 +28441,18 @@
           });
         },
 
+        // Colours of the open dashboard's charts: only #rrggbb values pass, whatever the server sent.
+        dashColors() {
+          const ok = (c) => typeof c === 'string' && /^#[0-9a-fA-F]{6}$/.test(c);
+          const def = ['#6366f1', '#38bdf8', '#34d399', '#f472b6', '#fbbf24', '#a78bfa', '#fb923c', '#2dd4bf', '#f87171', '#4ade80',
+                       '#818cf8', '#60a5fa', '#a3e635', '#e879f9', '#f59e0b'];
+          const c = this.currentDashboard?.colors || {};
+          const accent = (ok(c.accent) ? c.accent : '#6366f1').toLowerCase();
+          const pal = (Array.isArray(c.palette) ? c.palette.filter(ok) : []).map(x => x.toLowerCase());
+          const n = parseInt(accent.slice(1), 16);
+          return { accent, palette: pal.length ? pal : def, accentRgb: `${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}` };
+        },
+
         renderChart(widget) {
           if (!widget.result || !widget.result.rows || widget.result.rows.length === 0) return;
           const chartEl = widget.type === 'big_number_trendline'
@@ -28346,11 +28484,11 @@
           const tooltipBg = isDark ? '#0f172a' : '#ffffff';
           const tooltipBorder = isDark ? '#334155' : '#e2e8f0';
           const tooltipText = isDark ? '#f8fafc' : '#0f172a';
-          const palette = [
-            '#6366f1', '#38bdf8', '#34d399', '#f472b6', '#fbbf24',
-            '#a78bfa', '#fb923c', '#2dd4bf', '#f87171', '#4ade80',
-            '#818cf8', '#60a5fa', '#a3e635', '#e879f9', '#f59e0b'
-          ];
+          // the dashboard's colours (its own, the organisation's, or the Default: web/dashboard_style.py)
+          const dc = this.dashColors();
+          const palette = dc.palette;
+          const accent = dc.accent;
+          const accentRgb = dc.accentRgb;
 
           if (typeof echarts !== 'undefined') {
             try {
@@ -28367,7 +28505,7 @@
                   series: [{
                     data: data,
                     type: 'bar',
-                    itemStyle: { color: '#6366f1', borderRadius: [4, 4, 0, 0] }
+                    itemStyle: { color: accent, borderRadius: [4, 4, 0, 0] }
                   }]
                 };
               } else if (widget.type === 'line') {
@@ -28381,8 +28519,8 @@
                     data: data,
                     type: 'line',
                     smooth: true,
-                    itemStyle: { color: '#6366f1' },
-                    lineStyle: { width: 3, color: '#6366f1' },
+                    itemStyle: { color: accent },
+                    lineStyle: { width: 3, color: accent },
                     symbolSize: 6
                   }]
                 };
@@ -28397,12 +28535,12 @@
                     data: data,
                     type: 'line',
                     smooth: true,
-                    itemStyle: { color: '#6366f1' },
-                    lineStyle: { width: 2.5, color: '#6366f1' },
+                    itemStyle: { color: accent },
+                    lineStyle: { width: 2.5, color: accent },
                     areaStyle: {
                       color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
-                        { offset: 0, color: 'rgba(99, 102, 241, 0.5)' },
-                        { offset: 1, color: 'rgba(99, 102, 241, 0.02)' }
+                        { offset: 0, color: `rgba(${accentRgb}, 0.5)` },
+                        { offset: 1, color: `rgba(${accentRgb}, 0.02)` }
                       ])
                     }
                   }]
@@ -28454,7 +28592,7 @@
                     min: 0,
                     max: 100,
                     splitNumber: 5,
-                    itemStyle: { color: '#6366f1' },
+                    itemStyle: { color: accent },
                     progress: { show: true, width: 12, roundCap: true },
                     pointer: { show: true, length: '60%', width: 4 },
                     axisLine: { lineStyle: { width: 12, color: [[1, isDark ? '#1e293b' : '#e2e8f0']] }, roundCap: true },
@@ -28535,8 +28673,8 @@
                     data: [{
                       value: radarValues.slice(0, 8),
                       name: widget.title,
-                      itemStyle: { color: '#6366f1' },
-                      areaStyle: { color: 'rgba(99, 102, 241, 0.35)' }
+                      itemStyle: { color: accent },
+                      areaStyle: { color: `rgba(${accentRgb}, 0.35)` }
                     }]
                   }]
                 };
@@ -28552,7 +28690,7 @@
                     symbolSize: 10,
                     data: scatterData,
                     type: 'scatter',
-                    itemStyle: { color: '#6366f1' }
+                    itemStyle: { color: accent }
                   }]
                 };
               } else if (widget.type === 'bubble') {
@@ -28574,7 +28712,7 @@
                     data: bubbleData,
                     type: 'scatter',
                     symbolSize: val => Math.min(Math.max(Math.sqrt(Math.abs(val[2])) * 3, 8), 45),
-                    itemStyle: { color: 'rgba(99, 102, 241, 0.7)', borderColor: '#818cf8', borderWidth: 1 }
+                    itemStyle: { color: `rgba(${accentRgb}, 0.7)`, borderColor: '#818cf8', borderWidth: 1 }
                   }]
                 };
               } else if (widget.type === 'mixed') {
@@ -28591,7 +28729,7 @@
                     { type: 'value', splitLine: { show: false }, axisLabel: { color: textColor, fontSize: 10 } }
                   ],
                   series: [
-                    { name: yCol, type: 'bar', data: data, itemStyle: { color: '#6366f1', borderRadius: [4, 4, 0, 0] } },
+                    { name: yCol, type: 'bar', data: data, itemStyle: { color: accent, borderRadius: [4, 4, 0, 0] } },
                     { name: zCol, type: 'line', yAxisIndex: 1, data: lineData, smooth: true, itemStyle: { color: '#10b981' }, lineStyle: { width: 3, color: '#10b981' } }
                   ]
                 };
@@ -28612,7 +28750,7 @@
                   yAxis: { type: 'value', splitLine: { lineStyle: { color: gridColor } }, axisLabel: { color: textColor, fontSize: 10 } },
                   series: [
                     { name: 'Base', type: 'bar', stack: 'Total', itemStyle: { borderColor: 'transparent', color: 'transparent' }, emphasis: { itemStyle: { borderColor: 'transparent', color: 'transparent' } }, data: baseData },
-                    { name: 'Change', type: 'bar', stack: 'Total', label: { show: true, position: 'top', color: textColor, fontSize: 10 }, itemStyle: { color: '#6366f1', borderRadius: 3 }, data: stepData }
+                    { name: 'Change', type: 'bar', stack: 'Total', label: { show: true, position: 'top', color: textColor, fontSize: 10 }, itemStyle: { color: accent, borderRadius: 3 }, data: stepData }
                   ]
                 };
               } else if (widget.type === 'heatmap') {
@@ -28659,7 +28797,7 @@
                     name: 'Distribution',
                     type: 'boxplot',
                     data: [[boxMin, q1, med, q3, boxMax]],
-                    itemStyle: { color: 'rgba(99, 102, 241, 0.35)', borderColor: '#6366f1', borderWidth: 2 }
+                    itemStyle: { color: `rgba(${accentRgb}, 0.35)`, borderColor: accent, borderWidth: 2 }
                   }]
                 };
               } else if (widget.type === 'gantt') {
@@ -28672,7 +28810,7 @@
                   series: [{
                     type: 'bar',
                     data: data.slice(0, 10),
-                    itemStyle: { color: '#6366f1', borderRadius: [0, 4, 4, 0] },
+                    itemStyle: { color: accent, borderRadius: [0, 4, 4, 0] },
                     barWidth: 16
                   }]
                 };
@@ -28708,7 +28846,7 @@
                     data: treeData,
                     top: '10%', left: '15%', bottom: '10%', right: '20%',
                     symbolSize: 12,
-                    itemStyle: { color: '#6366f1', borderColor: '#818cf8' },
+                    itemStyle: { color: accent, borderColor: '#818cf8' },
                     label: { position: 'left', verticalAlign: 'middle', align: 'right', fontSize: 9, color: textColor },
                     leaves: { label: { position: 'right', verticalAlign: 'middle', align: 'left', color: textColor, fontSize: 9 } },
                     expandAndCollapse: false,
@@ -28728,7 +28866,7 @@
                     itemStyle: {
                       color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
                         { offset: 0, color: '#38bdf8' },
-                        { offset: 1, color: '#6366f1' }
+                        { offset: 1, color: accent }
                       ]),
                       borderRadius: [4, 4, 0, 0]
                     }
@@ -28771,11 +28909,11 @@
                 datasets: [{
                   label: widget.title,
                   data: data,
-                  backgroundColor: isCircular ? palette.slice(0, labels.length) : 'rgba(99, 102, 241, 0.75)',
+                  backgroundColor: isCircular ? palette.slice(0, labels.length) : `rgba(${accentRgb}, 0.75)`,
                   borderColor: isCircular ? '#0b111e' : '#818cf8',
                   borderWidth: isCircular ? 2 : 1.5,
                   borderRadius: chartType === 'bar' ? 4 : 0,
-                  fill: chartType === 'line' ? { target: 'origin', above: 'rgba(99, 102, 241, 0.15)' } : false,
+                  fill: chartType === 'line' ? { target: 'origin', above: `rgba(${accentRgb}, 0.15)` } : false,
                   tension: chartType === 'line' ? 0.35 : 0
                 }]
               },

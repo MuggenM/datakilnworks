@@ -85,6 +85,7 @@ docker compose up -d
 * **KPI Number Cards**: Single-metric KPI tiles with currency / unit formatting, sub-millisecond query latency badges, and query hints.
 * **Live In-Process Query Execution**: Dashboards execute SQL queries directly against underlying Delta Lake tables via DuckDB's vectorized C++ engine, returning sub-10ms results without cluster startup delays.
 * **Dashboard Management**: Switch between multiple dashboards, create new dashboards, and delete dashboards.
+* **Your own colours**: an organisation-wide accent colour and chart palette (Platform Settings > Branding: a preset or up to 8 colours of your own), overridable per dashboard (its *Colours* button). Charts with one series use the accent, pies and multi-series charts the palette, in the studio, the embedded view and the supplier portal. Only `#rrggbb` values are accepted; a hard-to-read colour is saved with a warning.
 * **Widget Designer Modal**:
   - Add widgets on the fly with custom SQL queries.
   - The query field of the Add widget and Edit widget dialogs is a SQL code editor (colours, line numbers); **Format** (or Shift+Alt+F) lays a query out over several lines with upper-case keywords and changes nothing else (comments, `:parameters`, strings kept; Ctrl+Z undoes it).
