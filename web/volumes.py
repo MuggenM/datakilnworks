@@ -596,7 +596,10 @@ def preview_volume_file(catalog: str, schema: str, volume_name: str, rel_path: s
     parts = split_path(rel_path)
     if not parts:
         raise FileNotFoundError(f"File not found: {rel_path}")
-    _, ext = os.path.splitext(parts[-1])
+    name = parts[-1]
+    if re.fullmatch(r".+\.\d+\.bad", name):          # a quarantined file (<name>.<time>.bad): read it as what it was
+        name = name.rsplit(".", 2)[0]
+    _, ext = os.path.splitext(name)
     ext_lower = ext.lower().lstrip(".")
     readers = {"csv": "read_csv_auto", "tsv": "read_csv_auto", "txt": "read_csv_auto", "parquet": "read_parquet",
                "json": "read_json_auto", "jsonl": "read_json_auto", "ndjson": "read_json_auto"}

@@ -2244,7 +2244,7 @@
                 <!-- Dropzone for Uploading Files -->
                 <div class="border-2 border-dashed border-slate-300 dark:border-dbx-border hover:border-sky-500 dark:hover:border-sky-400 rounded-xl p-6 text-center bg-slate-50/50 dark:bg-dbx-panel/40 transition flex flex-col items-center justify-center space-y-2 cursor-pointer"
                      @click="$refs.volumeFileInput.click()">
-                  <input type="file" x-ref="volumeFileInput" @change="uploadVolumeFile($event)" class="hidden" accept=".csv,.parquet,.pq,.json,.jsonl,.ndjson">
+                  <input type="file" x-ref="volumeFileInput" data-testid="volume-file-input" @change="uploadVolumeFile($event)" class="hidden" accept=".csv,.parquet,.pq,.json,.jsonl,.ndjson">
                   <i class="ph ph-upload-simple text-2xl text-sky-500" :class="{ 'animate-bounce': isUploadingVolumeFile }"></i>
                   <span class="text-xs font-semibold text-slate-700 dark:text-slate-200" x-text="isUploadingVolumeFile ? 'Uploading file...' : 'Drop data file here or click to upload into volume'"></span>
                   <span class="text-[10px] text-slate-400">Supports .csv, .parquet, .json (the pipeline will immediately detect and load new files)</span>
@@ -2257,6 +2257,13 @@
                       <i class="ph ph-files text-sm text-sky-500"></i>
                       <span>Files in Volume</span>
                       <span class="text-[10px] text-slate-400 font-mono" x-text="'(' + volumeFiles.length + ')'"></span>
+                      <span class="flex items-center font-mono font-normal text-[11px] ml-2" x-show="volumeFolder">
+                        <button @click="openVolumeFolder('')" data-testid="volume-crumb" class="text-sky-600 dark:text-sky-400 hover:underline" :title="'The top of ' + (selectedVolume ? selectedVolume.name : 'the volume')" x-text="selectedVolume ? selectedVolume.name : ''"></button>
+                        <template x-for="c in volumeCrumbs()" :key="c.path">
+                          <span class="flex items-center"><span class="mx-1 text-slate-400">/</span>
+                            <button @click="openVolumeFolder(c.path)" data-testid="volume-crumb" class="text-sky-600 dark:text-sky-400 hover:underline" x-text="c.name"></button></span>
+                        </template>
+                      </span>
                     </span>
                     <button @click="fetchVolumeFiles(selectedVolume)" class="p-1 text-slate-400 hover:text-white text-xs">
                       <i class="ph ph-arrows-clockwise"></i>
@@ -2279,7 +2286,8 @@
                           <tr data-testid="volume-file-row" :data-name="f.name" class="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition">
                             <td class="p-3 flex items-center space-x-2">
                               <i :class="f.is_directory ? 'ph ph-folder text-amber-500' : (f.extension === 'parquet' ? 'ph ph-file-code text-emerald-500' : (f.extension === 'json' ? 'ph ph-file-text text-amber-500' : 'ph ph-file-csv text-sky-500'))" class="text-sm"></i>
-                              <span class="text-slate-900 dark:text-slate-200 font-medium" x-text="f.name"></span>
+                              <button x-show="f.is_directory" @click="openVolumeFolder(f.relative_path)" data-testid="volume-folder-open" :title="'Open ' + f.name" class="text-sky-700 dark:text-sky-300 font-medium hover:underline" x-text="f.name"></button>
+                              <span x-show="!f.is_directory" class="text-slate-900 dark:text-slate-200 font-medium" x-text="f.name"></span>
                               <span x-show="f.is_quarantine" class="text-[9px] px-1.5 py-0.2 bg-rose-950 text-rose-400 rounded border border-rose-800 font-bold">QUARANTINE</span>
                             </td>
                             <td class="p-3 text-slate-400" x-text="f.is_directory ? '--' : (f.size_bytes > 1048576 ? (f.size_bytes / 1048576).toFixed(1) + ' MB' : (f.size_bytes / 1024).toFixed(1) + ' KB')"></td>
@@ -2293,7 +2301,7 @@
                               <a x-show="!f.is_directory" :href="volumeDownloadUrl(f)" :download="f.name" data-testid="volume-file-download" title="Download the file" class="inline-block px-2 py-1 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-emerald-700 dark:text-emerald-400 rounded text-[11px] font-semibold transition">
                                 Download
                               </a>
-                              <button x-show="!f.is_directory" @click="previewVolumeFile(f)" title="Preview Data Rows" class="px-2 py-1 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-sky-600 dark:text-sky-400 rounded text-[11px] font-semibold transition">
+                              <button x-show="!f.is_directory" @click="previewVolumeFile(f)" data-testid="volume-file-preview" title="Preview Data Rows" class="px-2 py-1 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-sky-600 dark:text-sky-400 rounded text-[11px] font-semibold transition">
                                 Preview
                               </button>
                               <button @click="deleteVolumeFile(f)" title="Delete File" class="px-2 py-1 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-rose-600 dark:text-rose-400 rounded text-[11px] font-semibold transition">
@@ -19589,6 +19597,7 @@
         // Bumped when a sign-out starts and on every sign-in (onUserChanged): a load compares it after its fetch and drops an answer
         // that belongs to an earlier session (a 401 from the revoked session, or the previous user's data). Not shown in the UI.
         authEpoch: 0,
+        volumeFolder: '',
         // Supplier portal (web/portal_admin.py, web/portal_release.py): the admin view and the approver team's review.
         appRelease: { open: false, id: '', name: '', audiences: [], selected: [], before: [], loaded: false, busy: false, error: '' },
         portal: { audiences: [], datasets: [], apps: [], groups: [], teamId: '', newAudience: '', invite: {}, link: '', error: '',
@@ -32083,18 +32092,32 @@
         },
 
         async selectVolume(vol) {
+          if (this.volumeKey(vol) !== this.volumeKey(this.selectedVolume)) this.volumeFolder = '';   // another volume: start at its top
           this.selectedVolume = vol;
           await this.fetchVolumeFiles(vol);
+        },
+        volumeCrumbs() {
+          // the path of the open folder, each part with the folder it opens ('' = the volume's top)
+          const parts = (this.volumeFolder || '').split('/').filter(Boolean);
+          return parts.map((name, i) => ({ name, path: parts.slice(0, i + 1).join('/') }));
+        },
+        openVolumeFolder(path) {
+          this.volumeFolder = path || '';
+          this.fetchVolumeFiles(this.selectedVolume);
         },
 
         async fetchVolumeFiles(vol, quiet = false) {
           if (!vol) return;
-          const key = this.volumeKey(vol), epoch = this.authEpoch;
+          const folder = this.volumeFolder || '';
+          const key = this.volumeKey(vol) + '/' + folder, epoch = this.authEpoch;
+          const seq = (this._volumeFilesSeq = (this._volumeFilesSeq || 0) + 1);
           if (!quiet) this.isLoadingVolumeFiles = true;
           try {
-            const res = await fetch(`/api/volumes/${vol.catalog}/${vol.schema}/${vol.name}/files`);
-            // an answer for a volume that is no longer selected (or of an earlier session) must not replace the list
-            if (res.ok && key === this.volumeKey(this.selectedVolume) && epoch === this.authEpoch) {
+            const res = await fetch(`/api/volumes/${vol.catalog}/${vol.schema}/${vol.name}/files?subpath=${encodeURIComponent(folder)}`);
+            // only the newest request's answer counts: an older one (a timed refresh sent before an upload, another volume or
+            // folder, an earlier session) must not replace the list
+            if (res.ok && seq === this._volumeFilesSeq && key === this.volumeKey(this.selectedVolume) + '/' + (this.volumeFolder || '')
+                && epoch === this.authEpoch) {
               const data = await res.json();
               this.volumeFiles = data.files || [];
             }
@@ -32165,6 +32188,7 @@
           const send = (overwrite) => {
             const formData = new FormData();
             formData.append('file', file);
+            if (this.volumeFolder) formData.append('subpath', this.volumeFolder);     // into the open folder
             if (overwrite) formData.append('overwrite', 'true');
             return fetch(url, { method: 'POST', body: formData });
           };

@@ -178,6 +178,44 @@ with sync_playwright() as p:
         ok = False
     check("with the list left open, a file the pipeline quarantines disappears on its own", ok, names())
     page.evaluate("() => { window.__dkwVolumeRefreshMs = 0; }")
+
+    print("browsing into a volume's folders")
+    page.locator("[data-testid=volume-file-row][data-name=_quarantine] [data-testid=volume-folder-open]").click()
+    try:
+        page.wait_for_function("() => [...document.querySelectorAll('[data-testid=volume-file-row]')].some(e => /^stop1\\.csv\\.\\d+\\.bad$/.test(e.dataset.name))", timeout=15000)
+        inside = True
+    except Exception:
+        inside = False
+    check("opening _quarantine lists the quarantined files", inside, names())
+    crumbs = page.locator("[data-testid=volume-crumb]").all_inner_texts()
+    check("...the path above the list says where you are", [c.strip() for c in crumbs][-1:] == ["_quarantine"], crumbs)
+    page.locator("[data-testid=volume-file-row]").filter(has_text="stop1.csv").locator("[data-testid=volume-file-preview]").click()
+    try:
+        page.wait_for_function("() => { const d = Alpine.$data(document.body); return d.volumeFilePreviewModalOpen && d.volumeFilePreviewData; }", timeout=15000)
+        previewed = page.evaluate("() => JSON.stringify(Alpine.$data(document.body).volumeFilePreviewData)")
+    except Exception:
+        previewed = ""
+    check("...a quarantined CSV can be previewed", "customer_id" in previewed, previewed[:300])
+    page.evaluate("() => { Alpine.$data(document.body).volumeFilePreviewModalOpen = false; }")
+    page.locator("[data-testid=volume-file-input]").set_input_files({"name": "note.csv", "mimeType": "text/csv", "buffer": b"a\n1\n"})
+    try:
+        page.wait_for_function("() => [...document.querySelectorAll('[data-testid=volume-file-row]')].some(e => e.dataset.name === 'note.csv')", timeout=15000)
+        up_in = True
+    except Exception:
+        up_in = False
+    check("...an upload lands in the open folder", up_in, names())
+    page.locator("[data-testid=volume-crumb]").first.click()
+    try:
+        page.wait_for_function("() => { const n = [...document.querySelectorAll('[data-testid=volume-file-row]')].map(e => e.dataset.name); "
+                               "return n.includes('_quarantine') && n.includes('feed1.csv') && !n.includes('note.csv'); }", timeout=15000)
+        back = True
+    except Exception:
+        back = False
+    check("the first part of the path goes back to the volume's top", back, names())
+    page.evaluate("async () => { const d = Alpine.$data(document.body); d.autoloaderTab = 'volumes'; const v = d.volumesList.find(x => x.name === 'landing'); "
+                  "d.volumeFolder = '_quarantine'; await d.fetchVolumeFiles(d.selectedVolume); await d.selectVolume(d.volumesList.find(x => x.name !== 'landing') || v); await d.selectVolume(v); }")
+    check("choosing a volume again starts at its top", page.evaluate("() => Alpine.$data(document.body).volumeFolder") == "",
+          page.evaluate("() => Alpine.$data(document.body).volumeFolder"))
     page.evaluate("async () => { const d = Alpine.$data(document.body); d.pipelineHistoryModalOpen = false; d.currentView = 'catalog'; await d.selectTable('dbo', 'orders', 'warehouse'); }")
     page.locator("[data-testid=tab-quality]").click()
     page.wait_for_function("() => document.querySelectorAll('[data-testid=qc-rule]').length === 3", timeout=20000)
