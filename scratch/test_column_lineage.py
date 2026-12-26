@@ -93,7 +93,99 @@ def section_statements():
           not col_rows("target_id = ?", (T("w"),)) and traced(T("nosuch"), T("w")) == 0, (col_rows(), traced(T("nosuch"), T("w"))))
 
 
-SECTIONS = [("statements", section_statements)]
+def section_route():
+    print("3. the column route, visibility, upkeep")
+    from fastapi.testclient import TestClient
+    from web import auth, warehouses
+    import web.app as app_module
+    auth.create_user("alice", "userpass1234", "Alice", role="user")
+    with auth.get_db_connection() as c:
+        c.execute("UPDATE users SET must_change_password = 0")
+    warehouses.create_catalog("Secret", "secret", "", None, False, "admin")
+    os.makedirs(f"{WH}/catalogs/secret/dbo", exist_ok=True)
+    write_deltalake(f"{WH}/catalogs/secret/dbo/hidden", pa.table({"h": [1]}))
+
+    def client(name):
+        c = TestClient(app_module.app, client=("203.0.113.7", 50000))
+        c.cookies.set(auth.COOKIE_NAME, auth.create_access_token(auth.get_user_by_username(name)))
+        return c
+    A, AL = client("admin"), client("alice")
+
+    def sql(q):
+        r = A.post("/api/sql/execute", json={"query": q, "catalog": "warehouse"})
+        assert r.status_code == 200 and r.json().get("success") is not False, (q, r.text[:300])
+
+    def cols(c, ref):
+        r = c.get(f"/api/lineage/columns/{ref.replace('.', '/')}")
+        return r.status_code, (r.json() if r.status_code == 200 else {}), r.text
+
+    def entries(body, col, key):
+        return [(e["table"], e["column"], e["steps"]) for c in body.get("columns", []) if c["name"] == col for e in c[key]]
+
+    sql("CREATE TABLE dbo.r1 AS SELECT x AS a FROM dbo.src")
+    sql("CREATE TABLE dbo.r2 AS SELECT a AS b FROM dbo.r1")
+    st, body, _ = cols(A, "warehouse.dbo.r2")
+    got = entries(body, "b", "comes_from")
+    check("route_basics: b comes from r1.a (1 step) and src.x (2 steps)",
+          st == 200 and ("warehouse.dbo.r1", "a", 1) in got and ("warehouse.dbo.src", "x", 2) in got, (st, body))
+    st, body, _ = cols(A, "warehouse.dbo.src")
+    got = entries(body, "x", "used_by")
+    check("...src.x is used by r1.a and r2.b", ("warehouse.dbo.r1", "a", 1) in got and ("warehouse.dbo.r2", "b", 2) in got, got)
+    check("...traced", body.get("traced") is True, body.get("traced"))
+
+    sql("INSERT INTO dbo.r1 SELECT a + 1 AS a FROM dbo.r1")
+    st, body, _ = cols(A, "warehouse.dbo.r1")
+    got = entries(body, "a", "comes_from")
+    check("cycle: a table written from itself answers, each column once", st == 200 and len(got) == len(set((t, c) for t, c, _s in got)), (st, got))
+
+    lineage.record_query_lineage("CREATE TABLE dbo.mix AS SELECT h AS m FROM secret.dbo.hidden", user="admin")
+    st, body, raw = cols(AL, "warehouse.dbo.mix")
+    check("hidden_link: alice sees column m without its hidden source", st == 200 and entries(body, "m", "comes_from") == [] and "hidden" not in raw, (st, raw[:300]))
+    st, body, raw = cols(A, "warehouse.dbo.mix")
+    check("...admin sees it", ("secret.dbo.hidden", "h", 1) in entries(body, "m", "comes_from"), raw[:300])
+    st, _b, _r = cols(AL, "secret.dbo.hidden")
+    check("unreadable_table: 404", st == 404, st)
+
+    lineage.record_query_lineage("CREATE TABLE dbo.nt AS SELECT * FROM dbo.gone", user="admin")
+    st, body, _ = cols(A, "warehouse.dbo.nt")
+    check("not_traced: traced is false", st == 200 and body.get("traced") is False, (st, body))
+
+    lineage.upsert_node("volume:warehouse.raw.v", "v", "VOLUME")
+    lineage.upsert_edge("volume:warehouse.raw.v", T("r1"), edge_type="AUTOLOADED_TO", job_id="pipe_x")
+    st, body, _ = cols(A, "warehouse.dbo.r1")
+    check("pipeline: loaded_by names the pipeline's link", any(x.get("kind") == "pipeline" for x in body.get("loaded_by", [])), body.get("loaded_by"))
+
+    sql("DROP TABLE dbo.r1")
+    left = col_rows("source_id = ? OR target_id = ?", (T("r1"), T("r1")))
+    check("purge: dropping r1 removes its column links both ways", not left, left)
+
+
+def section_backfill_and_dbt():
+    print("4. back-fill and dbt")
+    from web import experiments
+    experiments.init_experiments_db()                     # the scan reads the experiments store
+    eid = f"{T('src')}->{T('bf')}:TRANSFORMS_TO"
+    write_deltalake(f"{WH}/dbo/bf", pa.table({"w": [2]}))   # the scan drops the links of a table that does not exist
+    with lineage.get_db_connection() as c:
+        c.execute("PRAGMA user_version = 0")
+        c.execute("INSERT INTO lineage_edges (id, source_id, target_id, edge_type, query_text, last_executed_at) VALUES (?, ?, ?, 'TRANSFORMS_TO', ?, 'x')",
+                  (eid, T("src"), T("bf"), "CREATE TABLE dbo.bf AS SELECT y AS w FROM dbo.src"))
+    lineage.scan_and_sync_all_assets()
+    check("backfill: an old link with a statement gets its column links", (eid, T("src"), "y", T("bf"), "w") in col_rows(), col_rows("target_id = ?", (T("bf"),)))
+    with lineage.get_db_connection() as c:
+        uv = c.execute("PRAGMA user_version").fetchone()[0]
+    check("...once (user_version 1)", uv == 1, uv)
+
+    m = "table:dbt_analytics.main.m"
+    lineage.upsert_node(m, "m", "TABLE", catalog="dbt_analytics", schema_name="main")
+    lineage.upsert_edge(T("src"), m, edge_type="TRANSFORMS_TO", query_text="dbt source: src")
+    lineage.record_dbt_columns(m, {"c": [("warehouse", "dbo", "src", "x")], "d": None})
+    rows = col_rows("target_id = ?", (m,))
+    check("dbt: c from src.x, nothing for d", {(r[2], r[4]) for r in rows} == {("x", "c")}, rows)
+    check("...the model's links are not traced (a column could not be)", traced(T("src"), m) == 0, traced(T("src"), m))
+
+
+SECTIONS = [("statements", section_statements), ("route", section_route), ("backfill", section_backfill_and_dbt)]
 
 if __name__ == "__main__":
     for name, fn in SECTIONS:

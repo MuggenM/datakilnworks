@@ -2398,6 +2398,11 @@ async def delete_catalog_endpoint(cat_id: str, request: Request):
             quality_module.purge(cat_id)
         except Exception as e_qc:
             logger.warning(f"Could not remove the quality checks of catalog '{cat_id}': {e_qc}")
+        try:
+            from web import lineage as _lineage
+            _lineage.purge_catalog(cat_id)
+        except Exception as e_lin:
+            logger.warning(f"Could not remove the column lineage of catalog '{cat_id}': {e_lin}")
     except Exception as e:
         logger.warning(f"Failed cleaning permissions for deleted catalog {cat_id}: {e}")
 
@@ -3216,6 +3221,11 @@ def _purge_dropped_table(catalog: str, schema: str, table: str, path: str, actor
         quality_module.purge(catalog, schema, table)
     except Exception as e_qc:
         logger.warning(f"Could not remove the quality checks of {ref}: {e_qc}")
+    try:
+        from web import lineage as _lineage
+        _lineage.purge_table(_lineage.make_table_id(catalog, schema, table))
+    except Exception as e_lin:
+        logger.warning(f"Could not remove the column lineage of {ref}: {e_lin}")
     try:
         from web.governance import tags as gov_tags
         removed = gov_tags.drop_object(catalog, schema, table, actor=actor)
@@ -9397,6 +9407,27 @@ async def get_table_lineage_endpoint(
     except Exception as e:
         logger.error(f"Error getting table lineage: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/lineage/columns/{catalog}/{schema_name}/{table_name}")
+async def get_column_lineage_endpoint(catalog: str, schema_name: str, table_name: str, request: Request):
+    """A table's columns with where each one's data comes from and what uses it (lineage.table_columns_lineage)."""
+    from web.lineage import get_db_connection, make_table_id, table_columns_lineage, _table_visible
+    from web.permissions import table_reader
+    user = await resolve_principal(request)
+    can_read = table_reader(user)
+    table_id = make_table_id(catalog.lower(), schema_name, table_name)
+
+    def answer():
+        with get_db_connection() as conn:
+            known = conn.execute("SELECT 1 FROM lineage_nodes WHERE id = ?", (table_id,)).fetchone()
+        if not known or not _table_visible(table_id, can_read):
+            return None
+        return table_columns_lineage(table_id, can_read, user)
+    res = await asyncio.to_thread(answer)
+    if res is None:
+        raise HTTPException(status_code=404, detail="Table not found in lineage")
+    return res
 
 
 @app.get("/api/lineage/node/{node_id:path}/impact")

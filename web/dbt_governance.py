@@ -254,8 +254,10 @@ def propagate_tags(models: List[Dict[str, Any]], actor: str = "dbt") -> Dict[str
         col_tags: Dict[str, Dict[str, str]] = {}
         table_tags: Dict[str, str] = {}
         all_leaves: List[Tuple[str, str, str, str]] = []
+        traced_columns: Dict[str, Optional[List[Tuple[str, str, str, str]]]] = {}
         for col in columns:
             leaves = _leaf_sources(col, sql_by_alias[m["alias"]], upstream)
+            traced_columns[col] = leaves                                  # None = not traced: lineage never stores the fallback
             if leaves is None:                                            # cannot say: assume it may use any upstream column
                 result["fallback_columns"].append(f'{m["alias"]}.{col}')
                 leaves = [(c, s, t, f.name) for c, s, t in _base_tables(sql_by_alias[m["alias"]], upstream)
@@ -276,6 +278,11 @@ def propagate_tags(models: List[Dict[str, Any]], actor: str = "dbt") -> Dict[str
             for key, value in kv.items():
                 n += _set(m, col, key, value, actor)
         result["tables"][f'{m["schema"]}.{m["alias"]}'] = {"tags_set": n, "tagged_columns": sorted(col_tags)}
+        try:
+            from web import lineage
+            lineage.record_dbt_columns(lineage.make_table_id("dbt_analytics", m["schema"], m["name"]), traced_columns)
+        except Exception as exc:
+            logger.warning(f"Could not record the column lineage of {m['schema']}.{m['alias']}: {exc}")
     return result
 
 

@@ -124,6 +124,7 @@ reason it does not need to. `file.py::*` covers every function in a file.
 | workflow.py::init_runs_db | sqlite | Job-run store (SQLite) |
 | workflow.py::_state_get | sqlite | Scheduler bookkeeping (last cron look, table versions) in the run store |
 | app.py::readyz | sqlite | Readiness probe: `SELECT 1 FROM users LIMIT 1` on the accounts database, no user data returned |
+| app.py::answer | sqlite | Column lineage route: one lookup in lineage.db that the table is known (`get_column_lineage_endpoint`) |
 | remote_logs.py::_list_log | metadata | Lists the Delta log files of a table in a bucket (names, sizes, times) |
 | remote_logs.py::_fetch | metadata | Fetches a bucket table's Delta log to check and rewrite it; the content is stored root-only, never returned |
 | remote_logs.py::_register_view | ddl | duckrun's view registration for a bucket's table, over its checked log; no data returned |

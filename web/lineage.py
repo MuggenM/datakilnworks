@@ -537,7 +537,13 @@ def scan_and_sync_all_assets():
 def _scan_and_sync():
     logger.info("Starting comprehensive Lakehouse data lineage scan...")
 
+    try:
+        _backfill_column_links()
+    except Exception as exc:
+        logger.warning(f"Column lineage back-fill failed: {exc}")
     with get_db_connection() as conn:
+        # links the scan writes again keep whether their columns were traced (dbt's are traced after each dbt run, not by the scan)
+        traced_before = dict(conn.execute(f"SELECT id, columns_traced FROM lineage_edges WHERE NOT {_RECORDED} AND columns_traced IS NOT NULL").fetchall())
         conn.execute(f"DELETE FROM lineage_edges WHERE NOT {_RECORDED}")
         conn.execute("DELETE FROM lineage_nodes WHERE id NOT IN (SELECT source_id FROM lineage_edges UNION SELECT target_id FROM lineage_edges)")
         recorded = [(e["id"], e["source_id"], e["target_id"]) for e in conn.execute("SELECT id, source_id, target_id FROM lineage_edges").fetchall()]
@@ -698,6 +704,11 @@ def _scan_and_sync():
     except Exception as e:
         logger.warning(f"Error scanning ML models for lineage: {e}")
 
+    with get_db_connection() as conn:
+        for edge_id, value in traced_before.items():
+            conn.execute("UPDATE lineage_edges SET columns_traced = ? WHERE id = ? AND columns_traced IS NULL", (value, edge_id))
+        conn.execute("DELETE FROM lineage_column_edges WHERE edge_id NOT IN (SELECT id FROM lineage_edges) "
+                     "AND NOT (edge_id LIKE 'dbt:%' AND target_id IN (SELECT id FROM lineage_nodes))")
     logger.info("Lakehouse data lineage scan completed successfully.")
 
 
@@ -781,6 +792,137 @@ def get_global_lineage(
             "total_edges": len(edges),
             "layers": counts_by_layer
         }
+
+
+MAX_COLUMN_STEPS = 10          # steps followed from a column, each way
+MAX_COLUMN_ENTRIES = 200       # entries per list
+
+
+def _split_table_id(table_id: str) -> Optional[Tuple[str, str, str]]:
+    if not str(table_id).startswith("table:"):
+        return None
+    parts = table_id[6:].split(".")
+    return (parts[0], parts[1], ".".join(parts[2:])) if len(parts) >= 3 else None
+
+
+def _table_visible(table_id: str, can_read) -> bool:
+    """The rule of visible_graph's seen() for a table node: dbt's own nodes are shown, every other table needs READ."""
+    parts = _split_table_id(table_id)
+    if parts is None:
+        return False
+    return parts[0] == "dbt_analytics" or bool(can_read(parts[0], parts[1], parts[2]))
+
+
+def record_dbt_columns(model_table_id: str, columns: Dict[str, Optional[List[Tuple[str, str, str, str]]]]) -> None:
+    """The column links of a dbt model: each output column -> the lakehouse columns it derives from (catalog, schema, table, column),
+    as dbt_governance traced them. A column that could not be traced (None) marks the model's links not traced; nothing is guessed."""
+    rows, untraced = [], any(v is None for v in columns.values())
+    for col, leaves in columns.items():
+        for cat, sch, tbl, src_col in leaves or []:
+            src_id = make_table_id(cat, sch, tbl)
+            rows.append((f"dbt:{model_table_id}", src_id, src_col, model_table_id, col))     # a model's own key: its leaves skip models
+    with get_db_connection() as conn:
+        conn.execute("DELETE FROM lineage_column_edges WHERE target_id = ?", (model_table_id,))
+        conn.executemany("INSERT OR IGNORE INTO lineage_column_edges (edge_id, source_id, source_column, target_id, target_column) "
+                         "VALUES (?, ?, ?, ?, ?)", rows)
+        conn.execute("UPDATE lineage_edges SET columns_traced = ? WHERE target_id = ? AND edge_type = 'TRANSFORMS_TO'",
+                     (0 if untraced else 1, model_table_id))
+
+
+def purge_table(table_id: str) -> None:
+    """A dropped table's column links, both ways."""
+    with get_db_connection() as conn:
+        conn.execute("DELETE FROM lineage_column_edges WHERE source_id = ? OR target_id = ?", (table_id, table_id))
+
+
+def purge_catalog(catalog: str) -> None:
+    """A deleted catalog's column links, both ways."""
+    prefix = f"table:{catalog}.".replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+    with get_db_connection() as conn:
+        conn.execute("DELETE FROM lineage_column_edges WHERE source_id LIKE ? ESCAPE '\\' OR target_id LIKE ? ESCAPE '\\'", (prefix, prefix))
+
+
+def _backfill_column_links() -> int:
+    """Once per database: the column links of table links recorded before column lineage existed (their statement is stored)."""
+    with get_db_connection() as conn:
+        if conn.execute("PRAGMA user_version").fetchone()[0] >= 1:
+            return 0
+        todo = conn.execute("SELECT DISTINCT target_id, query_text FROM lineage_edges WHERE edge_type = 'TRANSFORMS_TO' "
+                            "AND query_text IS NOT NULL AND columns_traced IS NULL").fetchall()
+    done = 0
+    for target_id, text in todo:
+        try:
+            for stmt_sql, catalog, schema in _statements_in_scope(text, "warehouse"):
+                target, sources, _files = parse_sql_lineage(stmt_sql)
+                if target and table_ref(target, catalog, schema)[0] == target_id:
+                    record_column_links(stmt_sql, catalog, schema, target_id, [table_ref(x, catalog, schema)[0] for x in sources])
+                    done += 1
+        except Exception as exc:
+            logger.debug(f"column back-fill of {target_id} skipped: {exc}")
+    with get_db_connection() as conn:
+        conn.execute("PRAGMA user_version = 1")
+    return done
+
+
+def table_columns_lineage(table_id: str, can_read, user: Dict[str, Any]) -> Dict[str, Any]:
+    """A table's columns, each with where its data comes from and what is built from it, through every recorded step. Only links
+    whose both tables the reader may read; never a statement's text. Pipelines and streams that load the table are named."""
+    with get_db_connection() as conn:
+        rows = conn.execute("SELECT source_id, source_column, target_id, target_column FROM lineage_column_edges").fetchall()
+        incoming = [dict(r) for r in conn.execute("SELECT * FROM lineage_edges WHERE target_id = ?", (table_id,)).fetchall()]
+        nodes = {r["id"]: dict(r) for r in conn.execute(
+            "SELECT * FROM lineage_nodes WHERE id = ? OR id IN (SELECT source_id FROM lineage_edges WHERE target_id = ?)",
+            (table_id, table_id)).fetchall()}
+    seen_tables: Dict[str, bool] = {}
+
+    def visible(tid: str) -> bool:
+        if tid not in seen_tables:
+            seen_tables[tid] = _table_visible(tid, can_read)
+        return seen_tables[tid]
+
+    up: Dict[Tuple[str, str], List[Tuple[str, str]]] = {}
+    down: Dict[Tuple[str, str], List[Tuple[str, str]]] = {}
+    for s, sc, t, tc in rows:
+        if visible(s) and visible(t):
+            up.setdefault((t, tc), []).append((s, sc))
+            down.setdefault((s, sc), []).append((t, tc))
+
+    def walk(start: Tuple[str, str], graph) -> List[Dict[str, Any]]:
+        out, seen, frontier = [], {start}, [start]
+        for step in range(1, MAX_COLUMN_STEPS + 1):
+            nxt = []
+            for here in frontier:
+                for there in graph.get(here, []):
+                    if there in seen:
+                        continue
+                    seen.add(there)
+                    nxt.append(there)
+                    parts = _split_table_id(there[0]) or ("", "", there[0])
+                    out.append({"table_id": there[0], "table": ".".join(parts), "column": there[1], "steps": step})
+                    if len(out) >= MAX_COLUMN_ENTRIES:
+                        return out
+            frontier = nxt
+            if not frontier:
+                break
+        return out
+
+    parts = _split_table_id(table_id)
+    names = list(local_columns(*parts) or []) if parts else []
+    for (t, c) in list(up) + list(down):
+        if t == table_id and c not in names:
+            names.append(c)
+    # columns that come from a file, or from a statement that could not be traced, are not traced
+    traced = all(e.get("columns_traced") == 1 for e in incoming if e["edge_type"] in ("TRANSFORMS_TO", "INGESTS_TO"))
+    loaders = [e for e in incoming if e["edge_type"] in ("AUTOLOADED_TO", "STREAMED_TO")]
+    loaded_by = []
+    if loaders:
+        graph = visible_graph({"nodes": [n for n in nodes.values()], "edges": loaders}, can_read, user)
+        for e in graph["edges"]:
+            src = nodes.get(e["source_id"], {})
+            loaded_by.append({"kind": "pipeline" if e["edge_type"] == "AUTOLOADED_TO" else "stream", "id": e.get("job_id") or "",
+                              "name": src.get("name") or e["source_id"]})
+    return {"table_id": table_id, "traced": traced, "loaded_by": loaded_by,
+            "columns": [{"name": c, "comes_from": walk((table_id, c), up), "used_by": walk((table_id, c), down)} for c in names]}
 
 
 def visible_graph(graph: Dict[str, Any], can_read, user: Dict[str, Any]) -> Dict[str, Any]:
