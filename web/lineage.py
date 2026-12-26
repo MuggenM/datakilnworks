@@ -70,8 +70,23 @@ def init_lineage_db():
                     UNIQUE(source_id, target_id, edge_type)
                 );
             """)
-            if "recorded_by" not in {r[1] for r in conn.execute("PRAGMA table_info(lineage_edges)")}:
+            edge_cols = {r[1] for r in conn.execute("PRAGMA table_info(lineage_edges)")}
+            if "recorded_by" not in edge_cols:
                 conn.execute("ALTER TABLE lineage_edges ADD COLUMN recorded_by TEXT")      # older texts: author unknown
+            if "columns_traced" not in edge_cols:     # NULL = not attempted, 0 = the statement could not be traced, 1 = traced
+                conn.execute("ALTER TABLE lineage_edges ADD COLUMN columns_traced INTEGER")
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS lineage_column_edges (
+                    edge_id TEXT NOT NULL,
+                    source_id TEXT NOT NULL,
+                    source_column TEXT NOT NULL,
+                    target_id TEXT NOT NULL,
+                    target_column TEXT NOT NULL,
+                    PRIMARY KEY (edge_id, source_column, target_column)
+                );
+            """)
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_colline_target ON lineage_column_edges(target_id, target_column);")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_colline_source ON lineage_column_edges(source_id, source_column);")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_lineage_source ON lineage_edges(source_id);")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_lineage_target ON lineage_edges(target_id);")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_lineage_layer ON lineage_nodes(layer);")
@@ -377,9 +392,152 @@ def _record_statement(stmt_sql: str, sql_text: str, catalog: str, schema: str, j
             upsert_edge(file_id, target_id, edge_type="INGESTS_TO", query_text=sql_text, job_id=job_id, recorded_by=user)
 
         # Connect source tables -> target
+        source_ids = []
         for s in sources:
             src_id = _upsert_table(s, catalog, schema)
             upsert_edge(src_id, target_id, edge_type="TRANSFORMS_TO", query_text=sql_text, job_id=job_id, recorded_by=user)
+            source_ids.append(src_id)
+        record_column_links(stmt_sql, catalog, schema, target_id, source_ids)
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------
+# Column lineage (design docs/superpowers/specs/2026-12-26-column-lineage-design.md): which source columns each output column of a
+# statement derives from, stored per table link (lineage_column_edges.edge_id = lineage_edges.id). A statement that cannot be traced
+# stores nothing and marks its links columns_traced = 0: never "every column from every source column".
+
+_IDENT = re.compile(r"^[A-Za-z0-9_]+$")
+
+
+def local_columns(cat: str, sch: str, tbl: str) -> Optional[List[str]]:
+    """The column names of a local catalog's Delta table, in order; None for a mount, a missing table or an odd name."""
+    if not all(_IDENT.match(x or "") for x in (cat, sch, tbl)):
+        return None
+    root = WAREHOUSE_DIR if cat.lower() == "warehouse" else os.path.join(WAREHOUSE_DIR, "catalogs", cat)
+    path = os.path.join(root, sch, tbl)
+    if not os.path.isdir(os.path.join(path, "_delta_log")):
+        return None
+    try:
+        from deltalake import DeltaTable
+        return [f.name for f in DeltaTable(path).schema().fields]
+    except Exception:
+        return None
+
+
+def column_links(stmt_sql: str, catalog: str, schema: str, columns_of) -> Optional[List[Tuple[str, str, str, str]]]:
+    """[(source table id, source column, target table id, target column)] of a statement that writes a table (CREATE ... AS, INSERT ...
+    SELECT), or None when it cannot be traced (unparsable, a star over a table whose columns are unknown, a column count that does not
+    match). A literal or count(*) is traced but derives from no column. `columns_of(cat, sch, tbl)` = a table's column names or None."""
+    from sqlglot.lineage import lineage as _lineage
+    from sqlglot.optimizer.qualify import qualify
+    try:
+        tree = sqlglot.parse_one(stmt_sql, read="duckdb")
+        if not isinstance(tree, (exp.Create, exp.Insert)):
+            return None
+        query = tree.expression
+        if not isinstance(query, exp.Query):
+            return None
+        target = tree.this
+        listed = None
+        if isinstance(target, exp.Schema):
+            listed = [c.name for c in target.expressions]
+            target = target.this
+        if not isinstance(target, exp.Table) or not target.name:
+            return None
+        target_id, tcat, tsch, ttbl = table_ref(".".join(x for x in (target.catalog, target.db, target.name) if x), catalog, schema)
+
+        query = query.copy()
+        ctes = {c.alias.lower() for c in query.find_all(exp.CTE) if c.alias}
+        mapping: Dict[str, Dict[str, Dict[str, str]]] = {}
+        # sqlglot's qualify lower-cases unquoted names; the links keep the names as the tables have them (CSV headers like CustomerID)
+        real_tables: Dict[str, Tuple[str, Dict[str, str]]] = {}   # "cat.db.name" lower -> (table id as written, column lower -> real)
+        unknown = False
+        for t in query.find_all(exp.Table):
+            if not t.name or (not t.db and t.name.lower() in ctes):
+                continue
+            if not t.db:
+                t.set("db", exp.to_identifier(schema))
+            if not t.catalog:
+                t.set("catalog", exp.to_identifier(catalog))
+            cols = columns_of(t.catalog.lower(), t.db, t.name)
+            key = f"{t.catalog}.{t.db}.{t.name}".lower()
+            real_tables.setdefault(key, (table_ref(f"{t.catalog}.{t.db}.{t.name}", catalog, schema)[0],
+                                         {c.lower(): c for c in cols or []}))
+            if cols is None:
+                unknown = True
+                continue
+            mapping.setdefault(t.catalog.lower(), {}).setdefault(t.db.lower(), {})[t.name.lower()] = {c.lower(): "VARCHAR" for c in cols}
+        if unknown and any(isinstance(s, exp.Star) or (isinstance(s, exp.Column) and isinstance(s.this, exp.Star))
+                           for s in query.find_all(exp.Star, exp.Column)):
+            return None                                     # a star over a table whose columns are unknown
+        # the catalog names in the SQL are lower-cased like the mapping's keys
+        for t in query.find_all(exp.Table):
+            if t.catalog:
+                t.set("catalog", exp.to_identifier(t.catalog.lower()))
+        written = [p.alias_or_name for p in query.selects]        # before qualify: the case as written
+        qualified = qualify(query, schema=mapping, dialect="duckdb", validate_qualify_columns=False, quote_identifiers=False)
+        outputs = [p.alias_or_name for p in qualified.selects]
+        if any(not o or o == "*" for o in outputs):
+            return None
+        target_cols = columns_of(tcat, tsch, ttbl)
+        target_real = {c.lower(): c for c in target_cols or []}
+        if isinstance(tree, exp.Insert) and tree.args.get("by_name"):
+            if not target_cols or any(o.lower() not in target_real for o in outputs):
+                return None                                 # BY NAME: each output goes to the target column of that name
+            targets = [target_real[o.lower()] for o in outputs]
+        elif isinstance(tree, exp.Insert):
+            targets = listed or target_cols
+            if not targets or len(targets) != len(outputs):
+                return None
+        elif listed and len(listed) == len(outputs):
+            targets = listed
+        else:
+            star_free = len(written) == len(outputs) and not any(w == "*" for w in written)
+            targets = [target_real.get(o.lower()) or (written[i] if star_free else None) or o for i, o in enumerate(outputs)]
+        sql = qualified.sql(dialect="duckdb")
+        out: List[Tuple[str, str, str, str]] = []
+        for out_col, tgt_col in zip(outputs, targets):
+            node = _lineage(out_col, sql, schema=mapping, dialect="duckdb")
+            for n in node.walk():
+                if n.downstream:
+                    continue
+                src = n.source
+                if not (isinstance(src, exp.Table) and src.db and src.name):
+                    continue                                # a literal, count(*), a star: no source column
+                if isinstance(n.expression, exp.Star):
+                    continue
+                src_col = n.name.split(".")[-1]
+                if not src_col or src_col == "*":
+                    continue
+                src_id, real_cols = real_tables.get(f"{src.catalog}.{src.db}.{src.name}".lower(),
+                                                    (table_ref(".".join(x for x in (src.catalog, src.db, src.name) if x), catalog, schema)[0], {}))
+                src_col = real_cols.get(src_col.lower(), src_col)
+                if tgt_col == out_col and src_col.lower() == tgt_col.lower():
+                    tgt_col = src_col                       # only the lower-cased name was known: a star takes the source's own name
+                link = (src_id, src_col, target_id, tgt_col)
+                if link not in out:
+                    out.append(link)
+        return out
+    except Exception as exc:
+        logger.debug(f"column lineage of a statement could not be traced: {exc}")
+        return None
+
+
+def record_column_links(stmt_sql: str, catalog: str, schema: str, target_id: str, source_ids: List[str]) -> None:
+    """Replaces the column links of each table link source -> target this statement recorded, and marks whether it was traced."""
+    if not source_ids:
+        return
+    found = column_links(stmt_sql, catalog, schema, local_columns)
+    with get_db_connection() as conn:
+        for src_id in dict.fromkeys(source_ids):
+            if src_id == target_id:
+                continue                                    # no table link for a table read from itself
+            edge_id = f"{src_id}->{target_id}:TRANSFORMS_TO"
+            conn.execute("DELETE FROM lineage_column_edges WHERE edge_id = ?", (edge_id,))
+            if found is not None:
+                conn.executemany("INSERT OR IGNORE INTO lineage_column_edges (edge_id, source_id, source_column, target_id, target_column) "
+                                 "VALUES (?, ?, ?, ?, ?)",
+                                 [(edge_id, s, sc, t, tc) for s, sc, t, tc in found if s == src_id])
+            conn.execute("UPDATE lineage_edges SET columns_traced = ? WHERE id = ?", (0 if found is None else 1, edge_id))
 
 
 _SCAN_LOCK = threading.Lock()
@@ -398,7 +556,13 @@ def scan_and_sync_all_assets():
 def _scan_and_sync():
     logger.info("Starting comprehensive Lakehouse data lineage scan...")
 
+    try:
+        _backfill_column_links()
+    except Exception as exc:
+        logger.warning(f"Column lineage back-fill failed: {exc}")
     with get_db_connection() as conn:
+        # links the scan writes again keep whether their columns were traced (dbt's are traced after each dbt run, not by the scan)
+        traced_before = dict(conn.execute(f"SELECT id, columns_traced FROM lineage_edges WHERE NOT {_RECORDED} AND columns_traced IS NOT NULL").fetchall())
         conn.execute(f"DELETE FROM lineage_edges WHERE NOT {_RECORDED}")
         conn.execute("DELETE FROM lineage_nodes WHERE id NOT IN (SELECT source_id FROM lineage_edges UNION SELECT target_id FROM lineage_edges)")
         recorded = [(e["id"], e["source_id"], e["target_id"]) for e in conn.execute("SELECT id, source_id, target_id FROM lineage_edges").fetchall()]
@@ -459,9 +623,12 @@ def _scan_and_sync():
                             upsert_node(f_id, f, "FILE", layer="RAW_FILE")
                             upsert_edge(f_id, t_id, edge_type="INGESTS_TO", query_text=query, job_id=job["id"])
 
+                        s_ids = []
                         for s in sources:
                             s_id = _upsert_table(s)
                             upsert_edge(s_id, t_id, edge_type="TRANSFORMS_TO", query_text=query, job_id=job["id"])
+                            s_ids.append(s_id)
+                        record_column_links(query, "warehouse", "dbo", t_id, s_ids)
 
                 elif task.get("type") == "optimize":
                     target_tbl = params.get("target_table", "")
@@ -556,6 +723,11 @@ def _scan_and_sync():
     except Exception as e:
         logger.warning(f"Error scanning ML models for lineage: {e}")
 
+    with get_db_connection() as conn:
+        for edge_id, value in traced_before.items():
+            conn.execute("UPDATE lineage_edges SET columns_traced = ? WHERE id = ? AND columns_traced IS NULL", (value, edge_id))
+        conn.execute("DELETE FROM lineage_column_edges WHERE edge_id NOT IN (SELECT id FROM lineage_edges) "
+                     "AND NOT (edge_id LIKE 'dbt:%' AND target_id IN (SELECT id FROM lineage_nodes))")
     logger.info("Lakehouse data lineage scan completed successfully.")
 
 
@@ -639,6 +811,137 @@ def get_global_lineage(
             "total_edges": len(edges),
             "layers": counts_by_layer
         }
+
+
+MAX_COLUMN_STEPS = 10          # steps followed from a column, each way
+MAX_COLUMN_ENTRIES = 200       # entries per list
+
+
+def _split_table_id(table_id: str) -> Optional[Tuple[str, str, str]]:
+    if not str(table_id).startswith("table:"):
+        return None
+    parts = table_id[6:].split(".")
+    return (parts[0], parts[1], ".".join(parts[2:])) if len(parts) >= 3 else None
+
+
+def _table_visible(table_id: str, can_read) -> bool:
+    """The rule of visible_graph's seen() for a table node: dbt's own nodes are shown, every other table needs READ."""
+    parts = _split_table_id(table_id)
+    if parts is None:
+        return False
+    return parts[0] == "dbt_analytics" or bool(can_read(parts[0], parts[1], parts[2]))
+
+
+def record_dbt_columns(model_table_id: str, columns: Dict[str, Optional[List[Tuple[str, str, str, str]]]]) -> None:
+    """The column links of a dbt model: each output column -> the lakehouse columns it derives from (catalog, schema, table, column),
+    as dbt_governance traced them. A column that could not be traced (None) marks the model's links not traced; nothing is guessed."""
+    rows, untraced = [], any(v is None for v in columns.values())
+    for col, leaves in columns.items():
+        for cat, sch, tbl, src_col in leaves or []:
+            src_id = make_table_id(cat, sch, tbl)
+            rows.append((f"dbt:{model_table_id}", src_id, src_col, model_table_id, col))     # a model's own key: its leaves skip models
+    with get_db_connection() as conn:
+        conn.execute("DELETE FROM lineage_column_edges WHERE target_id = ?", (model_table_id,))
+        conn.executemany("INSERT OR IGNORE INTO lineage_column_edges (edge_id, source_id, source_column, target_id, target_column) "
+                         "VALUES (?, ?, ?, ?, ?)", rows)
+        conn.execute("UPDATE lineage_edges SET columns_traced = ? WHERE target_id = ? AND edge_type = 'TRANSFORMS_TO'",
+                     (0 if untraced else 1, model_table_id))
+
+
+def purge_table(table_id: str) -> None:
+    """A dropped table's column links, both ways."""
+    with get_db_connection() as conn:
+        conn.execute("DELETE FROM lineage_column_edges WHERE source_id = ? OR target_id = ?", (table_id, table_id))
+
+
+def purge_catalog(catalog: str) -> None:
+    """A deleted catalog's column links, both ways."""
+    prefix = f"table:{catalog}.".replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+    with get_db_connection() as conn:
+        conn.execute("DELETE FROM lineage_column_edges WHERE source_id LIKE ? ESCAPE '\\' OR target_id LIKE ? ESCAPE '\\'", (prefix, prefix))
+
+
+def _backfill_column_links() -> int:
+    """Once per database: the column links of table links recorded before column lineage existed (their statement is stored)."""
+    with get_db_connection() as conn:
+        if conn.execute("PRAGMA user_version").fetchone()[0] >= 1:
+            return 0
+        todo = conn.execute("SELECT DISTINCT target_id, query_text FROM lineage_edges WHERE edge_type = 'TRANSFORMS_TO' "
+                            "AND query_text IS NOT NULL AND columns_traced IS NULL").fetchall()
+    done = 0
+    for target_id, text in todo:
+        try:
+            for stmt_sql, catalog, schema in _statements_in_scope(text, "warehouse"):
+                target, sources, _files = parse_sql_lineage(stmt_sql)
+                if target and table_ref(target, catalog, schema)[0] == target_id:
+                    record_column_links(stmt_sql, catalog, schema, target_id, [table_ref(x, catalog, schema)[0] for x in sources])
+                    done += 1
+        except Exception as exc:
+            logger.debug(f"column back-fill of {target_id} skipped: {exc}")
+    with get_db_connection() as conn:
+        conn.execute("PRAGMA user_version = 1")
+    return done
+
+
+def table_columns_lineage(table_id: str, can_read, user: Dict[str, Any]) -> Dict[str, Any]:
+    """A table's columns, each with where its data comes from and what is built from it, through every recorded step. Only links
+    whose both tables the reader may read; never a statement's text. Pipelines and streams that load the table are named."""
+    with get_db_connection() as conn:
+        rows = conn.execute("SELECT source_id, source_column, target_id, target_column FROM lineage_column_edges").fetchall()
+        incoming = [dict(r) for r in conn.execute("SELECT * FROM lineage_edges WHERE target_id = ?", (table_id,)).fetchall()]
+        nodes = {r["id"]: dict(r) for r in conn.execute(
+            "SELECT * FROM lineage_nodes WHERE id = ? OR id IN (SELECT source_id FROM lineage_edges WHERE target_id = ?)",
+            (table_id, table_id)).fetchall()}
+    seen_tables: Dict[str, bool] = {}
+
+    def visible(tid: str) -> bool:
+        if tid not in seen_tables:
+            seen_tables[tid] = _table_visible(tid, can_read)
+        return seen_tables[tid]
+
+    up: Dict[Tuple[str, str], List[Tuple[str, str]]] = {}
+    down: Dict[Tuple[str, str], List[Tuple[str, str]]] = {}
+    for s, sc, t, tc in rows:
+        if visible(s) and visible(t):
+            up.setdefault((t, tc), []).append((s, sc))
+            down.setdefault((s, sc), []).append((t, tc))
+
+    def walk(start: Tuple[str, str], graph) -> List[Dict[str, Any]]:
+        out, seen, frontier = [], {start}, [start]
+        for step in range(1, MAX_COLUMN_STEPS + 1):
+            nxt = []
+            for here in frontier:
+                for there in graph.get(here, []):
+                    if there in seen:
+                        continue
+                    seen.add(there)
+                    nxt.append(there)
+                    parts = _split_table_id(there[0]) or ("", "", there[0])
+                    out.append({"table_id": there[0], "table": ".".join(parts), "column": there[1], "steps": step})
+                    if len(out) >= MAX_COLUMN_ENTRIES:
+                        return out
+            frontier = nxt
+            if not frontier:
+                break
+        return out
+
+    parts = _split_table_id(table_id)
+    names = list(local_columns(*parts) or []) if parts else []
+    for (t, c) in list(up) + list(down):
+        if t == table_id and c not in names:
+            names.append(c)
+    # columns that come from a file, or from a statement that could not be traced, are not traced
+    traced = all(e.get("columns_traced") == 1 for e in incoming if e["edge_type"] in ("TRANSFORMS_TO", "INGESTS_TO"))
+    loaders = [e for e in incoming if e["edge_type"] in ("AUTOLOADED_TO", "STREAMED_TO")]
+    loaded_by = []
+    if loaders:
+        graph = visible_graph({"nodes": [n for n in nodes.values()], "edges": loaders}, can_read, user)
+        for e in graph["edges"]:
+            src = nodes.get(e["source_id"], {})
+            loaded_by.append({"kind": "pipeline" if e["edge_type"] == "AUTOLOADED_TO" else "stream", "id": e.get("job_id") or "",
+                              "name": src.get("name") or e["source_id"]})
+    return {"table_id": table_id, "traced": traced, "loaded_by": loaded_by,
+            "columns": [{"name": c, "comes_from": walk((table_id, c), up), "used_by": walk((table_id, c), down)} for c in names]}
 
 
 def visible_graph(graph: Dict[str, Any], can_read, user: Dict[str, Any]) -> Dict[str, Any]:

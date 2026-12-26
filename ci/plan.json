@@ -129,6 +129,10 @@
    "extras": ""
   },
   {
+   "name": "column_lineage",
+   "extras": ""
+  },
+  {
    "name": "file_route_access",
    "extras": ""
   },
@@ -654,6 +658,9 @@
   },
   {
    "name": "quality_ui"
+  },
+  {
+   "name": "column_lineage_ui"
   },
   {
    "name": "groups_ui"

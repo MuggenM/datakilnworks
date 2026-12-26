@@ -2398,6 +2398,11 @@ async def delete_catalog_endpoint(cat_id: str, request: Request):
             quality_module.purge(cat_id)
         except Exception as e_qc:
             logger.warning(f"Could not remove the quality checks of catalog '{cat_id}': {e_qc}")
+        try:
+            from web import lineage as _lineage
+            _lineage.purge_catalog(cat_id)
+        except Exception as e_lin:
+            logger.warning(f"Could not remove the column lineage of catalog '{cat_id}': {e_lin}")
     except Exception as e:
         logger.warning(f"Failed cleaning permissions for deleted catalog {cat_id}: {e}")
 
@@ -3217,6 +3222,11 @@ def _purge_dropped_table(catalog: str, schema: str, table: str, path: str, actor
     except Exception as e_qc:
         logger.warning(f"Could not remove the quality checks of {ref}: {e_qc}")
     try:
+        from web import lineage as _lineage
+        _lineage.purge_table(_lineage.make_table_id(catalog, schema, table))
+    except Exception as e_lin:
+        logger.warning(f"Could not remove the column lineage of {ref}: {e_lin}")
+    try:
         from web.governance import tags as gov_tags
         removed = gov_tags.drop_object(catalog, schema, table, actor=actor)
         if removed:
@@ -3953,7 +3963,8 @@ async def run_sql_as(payload: QueryRequest, current_user: Dict[str, Any], client
 
         try:
             from web.lineage import record_query_lineage
-            record_query_lineage(query, client=client, user=current_user.get("username"), catalog=payload.catalog)
+            # off the event loop: column lineage opens Delta schemas and traces every output column
+            await asyncio.to_thread(record_query_lineage, query, client=client, user=current_user.get("username"), catalog=payload.catalog)
         except Exception:
             pass
 
@@ -4365,7 +4376,7 @@ async def profile_sql(payload: QueryRequest, request: Request):
         if res["success"]:
             try:
                 from web.lineage import record_query_lineage
-                record_query_lineage(query, client="SQL_EDITOR", user=current_user.get("username"), catalog=payload.catalog)
+                await asyncio.to_thread(record_query_lineage, query, client="SQL_EDITOR", user=current_user.get("username"), catalog=payload.catalog)
             except Exception:
                 pass
 
@@ -9330,7 +9341,7 @@ async def restore_table_endpoint(
         res = restore_table_to_version(path, payload.target_version, user=user["username"], catalog=payload.catalog or "warehouse")
         try:
             from web.lineage import record_query_lineage
-            record_query_lineage(f"RESTORE TABLE {schema_name}.{table_name} TO VERSION AS OF {payload.target_version};")
+            await asyncio.to_thread(record_query_lineage, f"RESTORE TABLE {schema_name}.{table_name} TO VERSION AS OF {payload.target_version};")
         except Exception:
             pass
         return res
@@ -9399,6 +9410,27 @@ async def get_table_lineage_endpoint(
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@app.get("/api/lineage/columns/{catalog}/{schema_name}/{table_name}")
+async def get_column_lineage_endpoint(catalog: str, schema_name: str, table_name: str, request: Request):
+    """A table's columns with where each one's data comes from and what uses it (lineage.table_columns_lineage)."""
+    from web.lineage import get_db_connection, make_table_id, table_columns_lineage, _table_visible
+    from web.permissions import table_reader
+    user = await resolve_principal(request)
+    can_read = table_reader(user)
+    table_id = make_table_id(catalog.lower(), schema_name, table_name)
+
+    def answer():
+        with get_db_connection() as conn:
+            known = conn.execute("SELECT 1 FROM lineage_nodes WHERE id = ?", (table_id,)).fetchone()
+        if not known or not _table_visible(table_id, can_read):
+            return None
+        return table_columns_lineage(table_id, can_read, user)
+    res = await asyncio.to_thread(answer)
+    if res is None:
+        raise HTTPException(status_code=404, detail="Table not found in lineage")
+    return res
+
+
 @app.get("/api/lineage/node/{node_id:path}/impact")
 async def get_node_impact_endpoint(node_id: str, request: Request):
     from web.lineage import get_node_impact_analysis, visible_graph
@@ -9424,7 +9456,7 @@ async def refresh_lineage_endpoint(request: Request):
     user = await resolve_principal(request)
     can_read = table_reader(user)
     try:
-        scan_and_sync_all_assets()
+        await asyncio.to_thread(scan_and_sync_all_assets)
         return {"status": "SUCCESS", "graph": visible_graph(get_global_lineage(), can_read, user)}
     except Exception as e:
         logger.error(f"Error refreshing lineage: {e}")
