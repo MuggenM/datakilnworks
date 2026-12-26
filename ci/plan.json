@@ -129,6 +129,10 @@
    "extras": ""
   },
   {
+   "name": "column_lineage",
+   "extras": ""
+  },
+  {
    "name": "file_route_access",
    "extras": ""
   },
