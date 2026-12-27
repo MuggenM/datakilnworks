@@ -191,7 +191,10 @@ def expand(sql: str, principal, client: str) -> str:
     tree = trees[0]
     if not isinstance(tree, (exp.Select, exp.Union, exp.Intersect, exp.Except)):
         # a write would copy the rows without their column tags (tag propagation and lineage read the user's text, not the expansion)
-        raise VectorSearchError("vector_search works only in a plain query (SELECT); copy its rows with a separate statement")
+        raise VectorSearchError("vector_search works only in a plain query (SELECT), not in CREATE TABLE ... AS or INSERT: the copy "
+                                "would lose the source columns' governance tags. Run the search first, then copy the rows you want "
+                                "from the table itself, for example: CREATE TABLE <new table> AS SELECT * FROM <table> WHERE <id "
+                                "column> IN (<ids from the search>).")
     calls = _calls(tree)
     if not calls or any(True for n in tree.walk() if _is_call(n) and not isinstance(n.parent, exp.Table)):
         raise VectorSearchError("vector_search can only be used in FROM, like a table")
@@ -207,7 +210,8 @@ def expand(sql: str, principal, client: str) -> str:
             raise VectorSearchError(f"vector_search: you cannot read {ref}")
         ix = vector_index.find(ref, column)
         if not ix:
-            raise VectorSearchError(f"vector_search: the column '{column}' of {ref} has no search index")
+            raise VectorSearchError(f"vector_search: the column '{column}' of {ref} has no search index. Create one in the table's "
+                                   f"Search index tab (Catalog > {ref} > Search index), wait until it is ready, then run the query again.")
         if not ix["searchable"]:
             raise VectorSearchError(f"vector_search: the search index on {ref}.{ix['column']} is not ready ({ix['state']})")
         duck = vector_index._open_connection()

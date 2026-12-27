@@ -260,7 +260,7 @@ check("...in any case", not r.get("success") and "only in the SQL editor" in (r.
 
 print("11. bad calls")
 for text, why in ((f"SELECT * FROM vector_search('warehouse.dbo.tickets', 'body', 'x', 1 + 1)", "literal"),
-                  ("SELECT * FROM vector_search('warehouse.dbo.tickets', 'region', 'x', 1)", "no search index"),
+                  ("SELECT * FROM vector_search('warehouse.dbo.tickets', 'region', 'x', 1)", "Search index tab (Catalog > warehouse.dbo.tickets > Search index)"),
                   ("SELECT * FROM vector_search('warehouse.dbo.tickets', 'body', 'x', 101)", "100"),
                   ("SELECT * FROM vector_search('warehouse.dbo.tickets', 'body')", "arguments"),
                   ("SELECT * FROM vector_search('tickets', 'body', 'x', 1)", "catalog.schema.table")):
@@ -325,7 +325,7 @@ check("a table whose name contains the word can be indexed", ix and ix["state"] 
 for text in ("CREATE TABLE warehouse.dbo.vs_copy AS SELECT * FROM vector_search('warehouse.dbo.tickets', 'body', 'late', 2)",
              "INSERT INTO warehouse.dbo.tickets SELECT id, body, region FROM vector_search('warehouse.dbo.tickets', 'body', 'late', 1)"):
     r = sql("admin", text)
-    check(f"a write that reads vector_search is refused: {text[:24]}", not r.get("success") and "plain query" in (r.get("error") or ""), r)
+    check(f"a write that reads vector_search is refused: {text[:24]}", not r.get("success") and "plain query" in (r.get("error") or "") and "copy the rows you want from the table itself" in (r.get("error") or ""), r)
 import pyarrow.parquet as _pq  # noqa: E402
 _real_read = _pq.read_table
 
