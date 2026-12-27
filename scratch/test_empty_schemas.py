@@ -114,5 +114,32 @@ os.makedirs(f"{WH}/catalogs/mine/keep")
 r = B.post("/api/sql/execute", json={"query": "DROP SCHEMA mine.keep"}).json()
 check("a user who may not change the catalog cannot drop", not r.get("success") and os.path.isdir(f"{WH}/catalogs/mine/keep"), r)
 
+print("5. the Delete schema button (DELETE /api/catalogs/{catalog}/schemas/{schema})")
+os.makedirs(f"{WH}/btn_s"); _groups.grant("schema", "warehouse.btn_s", f"user:{auth.get_user_by_username('bob')['id']}", "SELECT", "admin")
+r = C.delete("/api/catalogs/warehouse/schemas/btn_s")
+s = schemas("warehouse")
+check("an empty schema is deleted: gone from the tree and the disk", r.status_code == 200 and s is not None and "btn_s" not in s
+      and not os.path.exists(f"{WH}/btn_s"), (r.status_code, r.text[:200], s and sorted(s)))
+check("...with its grants", not _groups.list_grants("schema", "warehouse.btn_s"))
+r = C.delete("/api/catalogs/warehouse/schemas/btn_s")
+check("a schema that does not exist is 404", r.status_code == 404, (r.status_code, r.text[:200]))
+r = C.delete("/api/catalogs/warehouse/schemas/gold")
+check("a schema with a table is 409 and says what is in it", r.status_code == 409 and "1 table" in r.text
+      and os.path.isdir(f"{WH}/gold/t/_delta_log"), (r.status_code, r.text[:200]))
+for name in ("dbo", "volumes", "..", "Bad-Name"):
+    r = C.delete(f"/api/catalogs/warehouse/schemas/{name}")
+    check(f"'{name}' is refused (400)", r.status_code in (400, 404) and os.path.isdir(f"{WH}/dbo") and os.path.isdir(f"{WH}/volumes"),
+          (r.status_code, r.text[:200]))
+os.makedirs(f"{WH}/catalogs/mine/keep2")
+r = B.delete("/api/catalogs/mine/schemas/keep2")
+check("a user who may not change the catalog gets 403", r.status_code == 403 and os.path.isdir(f"{WH}/catalogs/mine/keep2"),
+      (r.status_code, r.text[:200]))
+r = C.delete("/api/catalogs/nosuchcat/schemas/x")
+check("an unknown catalog is 404", r.status_code == 404, (r.status_code, r.text[:200]))
+h = C.get("/api/history").json()
+rows = h.get("history", h if isinstance(h, list) else [])
+check("the deletion is in the query history as DROP SCHEMA", any("DROP SCHEMA warehouse.btn_s" in (x.get("query_text") or "") for x in rows),
+      [x.get("query_text") for x in rows[:5]])
+
 print("FAILED: " + ", ".join(FAIL) if FAIL else "ALL PASS")
 os._exit(1 if FAIL else 0)

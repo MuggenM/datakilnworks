@@ -2392,13 +2392,20 @@
                   <template x-for="schema in cat.schemas" :key="schema.name">
                     <div>
                       <!-- Schema Header (Collapsible) -->
-                      <div @click="toggleSchema(cat.id, schema.name)" class="flex items-center justify-between px-2 py-1 text-slate-600 dark:text-slate-400 font-medium hover:text-slate-900 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-dbx-hover/40 rounded cursor-pointer transition select-none group">
+                      <div @click="toggleSchema(cat.id, schema.name)" data-testid="schema-row" :data-schema="cat.id + '.' + schema.name" class="flex items-center justify-between px-2 py-1 text-slate-600 dark:text-slate-400 font-medium hover:text-slate-900 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-dbx-hover/40 rounded cursor-pointer transition select-none group">
                         <div class="flex items-center space-x-1.5 truncate">
                           <i class="ph text-xs text-slate-400 group-hover:text-slate-500 dark:text-slate-500 dark:group-hover:text-slate-400 transition-transform duration-150" :class="isSchemaExpanded(cat.id, schema.name) ? 'ph-caret-down' : 'ph-caret-right'"></i>
                           <i class="ph text-sky-500 dark:text-sky-400 text-sm" :class="isSchemaExpanded(cat.id, schema.name) ? 'ph-folder-open' : 'ph-folder'"></i>
                           <span class="text-slate-700 dark:text-slate-300 group-hover:text-slate-900 dark:group-hover:text-white" x-text="schema.name"></span>
                         </div>
-                        <span class="text-[10px] text-slate-500 font-mono" x-text="'(' + (schema.tables.length + (schema.models ? schema.models.length : 0)) + ')'"></span>
+                        <div class="flex items-center space-x-1 shrink-0">
+                          <button type="button" x-show="canDeleteSchema(cat, schema)" @click.stop="deleteSchema(cat, schema)" data-testid="schema-delete"
+                                  :title="'Delete the empty schema ' + cat.id + '.' + schema.name" :aria-label="'Delete schema ' + schema.name"
+                                  class="md:opacity-0 md:group-hover:opacity-100 focus:opacity-100 text-slate-400 hover:text-red-600 dark:hover:text-red-400 transition">
+                            <i class="ph ph-trash text-xs"></i>
+                          </button>
+                          <span class="text-[10px] text-slate-500 font-mono" x-text="'(' + (schema.tables.length + (schema.models ? schema.models.length : 0)) + ')'"></span>
+                        </div>
                       </div>
 
                       <!-- Tables & Models (Collapsible) -->
@@ -25751,6 +25758,26 @@
           } catch (e) {
             console.error('Status fetch failed:', e);
           }
+        },
+
+        canDeleteSchema(cat, schema) {
+          // an EMPTY schema of a local catalog, never dbo; the server checks the same (and WRITE on the catalog)
+          return ['admin', 'power_user'].includes(this.currentUser?.role) && !cat.is_mounted && !cat.read_only && schema.name !== 'dbo'
+            && !(schema.tables || []).length && !(schema.models || []).length;
+        },
+
+        async deleteSchema(cat, schema) {
+          const name = `${cat.id}.${schema.name}`;
+          if (!confirm(`Delete the empty schema ${name}? Its grants are removed too.`)) return;
+          try {
+            const res = await fetch(`/api/catalogs/${encodeURIComponent(cat.id)}/schemas/${encodeURIComponent(schema.name)}`, { method: 'DELETE' });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) { this.showToast(typeof data.detail === 'string' ? data.detail : 'The schema could not be deleted', 'error'); return; }
+            this.showToast(`Deleted schema ${name}`, 'info');
+          } catch (e) {
+            this.showToast('The schema could not be deleted', 'error');
+          }
+          await this.fetchCatalogs();
         },
 
         async fetchCatalogs() {

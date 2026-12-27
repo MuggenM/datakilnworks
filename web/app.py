@@ -2488,6 +2488,31 @@ async def create_catalog_schema_endpoint(cat_id: str, payload: Dict[str, Any], r
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
+@app.delete("/api/catalogs/{cat_id}/schemas/{schema_name}")
+async def delete_catalog_schema_endpoint(cat_id: str, schema_name: str, request: Request):
+    """The catalog explorer's Delete schema button: the rule of SQL `DROP SCHEMA` (WRITE on the catalog, local catalogs only, only an
+    EMPTY schema, never dbo or a reserved folder; the schema's grants go with it). Recorded in the query history as that statement."""
+    user = await resolve_principal(request)
+    cat_id, schema = cat_id.lower(), schema_name.lower()
+    cat = get_catalog(cat_id)
+    if not cat or "://" in str(cat.get("path") or "://"):
+        raise HTTPException(status_code=404, detail=f"Catalog '{cat_id}' is not a local catalog.")
+    if not can_user_access_catalog(user, cat_id, action="WRITE") or cat.get("read_only"):
+        raise HTTPException(status_code=403, detail=f"Access denied: you cannot change catalog '{cat_id}'.")
+    start = time.perf_counter()
+    try:
+        message = await asyncio.to_thread(_drop_empty_schema, cat_id, cat, schema, {"exists": False, "cascade": False})
+    except SchemaMissing as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except SchemaNotEmpty as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    log_query(query_text=f"DROP SCHEMA {cat_id}.{schema}", duration_ms=round((time.perf_counter() - start) * 1000, 2), rows_produced=0,
+              status="SUCCESS", error_message=None, client="CATALOG_EXPLORER", is_mutation=True, warehouse_id="wh_starter",
+              catalog=cat_id, user=user.get("username", "admin"), executed_by="Studio (schema)")
+    return {"success": True, "catalog": cat_id, "schema": schema, "message": message}
+
 # ==================== ONELAKE EXTERNAL CATALOGS ====================
 
 class OneLakeMountRequest(BaseModel):
@@ -3164,6 +3189,14 @@ def _create_schema_statement(query: str) -> Optional[Dict[str, Any]]:
             "schema": target.args["db"].name, "exists": bool(tree.args.get("exists")), "cascade": bool(tree.args.get("cascade"))}
 
 
+class SchemaMissing(ValueError):
+    pass
+
+
+class SchemaNotEmpty(ValueError):
+    pass
+
+
 def _drop_empty_schema(cat_id: str, cat: Dict[str, Any], schema: str, stmt: Dict[str, Any]) -> str:
     """Removes an EMPTY schema folder and the grants on the schema. Anything in it (a table, a file) = refused, CASCADE included:
     tables go with DROP TABLE, which also purges their grants, tags and checks."""
@@ -3178,14 +3211,14 @@ def _drop_empty_schema(cat_id: str, cat: Dict[str, Any], schema: str, stmt: Dict
     if not os.path.isdir(path):
         if stmt["exists"]:
             return f"Schema {cat_id}.{schema} does not exist; nothing to drop."
-        raise ValueError(f"Schema {cat_id}.{schema} does not exist.")
+        raise SchemaMissing(f"Schema {cat_id}.{schema} does not exist.")
     entries = os.listdir(path)
     if entries:
         tables = sum(1 for e in entries if os.path.isdir(os.path.join(path, e, "_delta_log")))
         other = len(entries) - tables
         what = ", ".join(p for p in ((f"{tables} table" + ("s" if tables != 1 else "")) if tables else "",
                                      (f"{other} other item" + ("s" if other != 1 else "")) if other else "") if p)
-        raise ValueError(f"Schema {cat_id}.{schema} is not empty ({what}). Drop its tables first (DROP TABLE); "
+        raise SchemaNotEmpty(f"Schema {cat_id}.{schema} is not empty ({what}). Drop its tables first (DROP TABLE); "
                          f"DROP SCHEMA removes only an empty schema" + (", CASCADE included." if stmt["cascade"] else "."))
     os.rmdir(path)
     try:

@@ -496,6 +496,9 @@ summary_df.show()</code></pre>
         <p>
           DataKilnWorks implements a 3-level namespace: <code>catalog.schema.table</code>.
         </p>
+        <p>
+          A schema is made with <strong>+ Schema</strong> in the catalog explorer or <code>CREATE SCHEMA [IF NOT EXISTS] catalog.schema</code> in the SQL editor, and it shows in the tree at once, even while it has no tables. An empty schema has a trash button on its row (shown when you point at it; administrators and power users who may change the catalog); <code>DROP SCHEMA [IF EXISTS] catalog.schema</code> does the same. Only an empty schema can be removed: drop its tables first. <code>dbo</code> and the catalog's own folders are never removed, and the schema's grants go with it.
+        </p>
 
         <h3 id="3-level-namespace">Namespace Architecture & Cross-Catalog Joins</h3>
         <p>

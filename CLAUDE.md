@@ -420,7 +420,7 @@ docker compose exec datakilnworks-studio python scratch/test_sql_native_inferenc
   (`_execute_create_schema`, before governance, like RESTORE) = the New schema dialog's rule and folder (`create_catalog_schema`, which
   refuses reserved names); on DuckDB alone it lived in memory only. `DROP SCHEMA [IF EXISTS] [c.]s` likewise (`_drop_empty_schema`): only an EMPTY folder
   is removed (a table or file in it = refused, CASCADE too; tables go with DROP TABLE), never `dbo` or a reserved name, with the schema's grants. In sqlglot a schema name is a `Table` with `this=None`: governance's
-  table walk skips those (it raised, so a masked user's CREATE / DROP SCHEMA was "could not be verified"). Test: `scratch/test_empty_schemas.py`.
+  table walk skips those (it raised, so a masked user's CREATE / DROP SCHEMA was "could not be verified"). The tree's trash button on an EMPTY schema (`canDeleteSchema` / `deleteSchema`, admin / power user, local catalogs, never dbo) calls `DELETE /api/catalogs/{catalog}/schemas/{schema}`: the same `_drop_empty_schema` (404 missing = `SchemaMissing`, 409 not empty = `SchemaNotEmpty`, 400 reserved), recorded in history as `DROP SCHEMA c.s` (client `CATALOG_EXPLORER`). Test: `scratch/test_empty_schemas.py`, `scratch/verify_schema_delete_ui.py` (`sdui` on 8155).
 
 - **Predictions are the model's own or an error** (`serving.score_model`, `PredictionError` = 422; the SQL functions in `ai_sql.py` raise,
   so the query fails: never return a placeholder such as 0.0 or "UNKNOWN"). Every input the model names must be in every record (nothing is
