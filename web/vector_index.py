@@ -96,6 +96,19 @@ def init_db() -> None:
             owner_lost INTEGER NOT NULL DEFAULT 0, texts INTEGER, delta_version INTEGER, gov_state TEXT, created_at TEXT, built_at TEXT,
             refreshed_at TEXT, error TEXT, progress_done INTEGER, progress_total INTEGER,
             UNIQUE (catalog, schema_name, table_name, column_name))""")
+        if "next_try_at" not in {r[1] for r in c.execute("PRAGMA table_info(vector_indexes)")}:
+            c.execute("ALTER TABLE vector_indexes ADD COLUMN next_try_at TEXT")
+
+
+def retry_seconds() -> int:
+    try:
+        return max(0, int(os.getenv("VECTOR_INDEX_RETRY_SECONDS", "") or 300))     # 0 = retry at the next tick
+    except ValueError:
+        return 300
+
+
+def _later() -> str:
+    return (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=retry_seconds())).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _now() -> str:
@@ -385,17 +398,26 @@ def _build(index_id: str, full: bool = False) -> None:
             done += len(part)
             _update(index_id, progress_done=done)
         hashes = sorted(vectors)
+        if _row(index_id) is None:
+            return                            # deleted while it was built: write nothing
         _write(index_id, hashes, [vectors[h] for h in hashes], dim or 1)
+        if _row(index_id) is None:            # deleted while the file was written
+            try:
+                os.unlink(file_of(index_id))
+            except FileNotFoundError:
+                pass
+            return
         now = _now()
         _update(index_id, state="ready", searchable=1, owner_lost=0, texts=len(hashes), dim=dim, delta_version=version, gov_state=state,
-                error=None, refreshed_at=now, **({"built_at": now} if full or not had_file else {}))
+                error=None, refreshed_at=now, next_try_at=None, **({"built_at": now} if full or not had_file else {}))
     except _OwnerLost as exc:
         _update(index_id, state="error", searchable=0, owner_lost=1, error=str(exc))
     except (VectorIndexError, ai_llm.AiQueryError) as exc:
-        _update(index_id, state="error", searchable=1 if had_file else 0, error=str(exc))
+        _update(index_id, state="error", searchable=1 if had_file else 0, error=str(exc), next_try_at=_later())
     except Exception as exc:
         logger.warning("vector index %s: %s", index_id, type(exc).__name__)
-        _update(index_id, state="error", searchable=1 if had_file else 0, error=f"the index could not be built ({type(exc).__name__})")
+        _update(index_id, state="error", searchable=1 if had_file else 0, error=f"the index could not be built ({type(exc).__name__})",
+                next_try_at=_later())
     finally:
         if duck is not None:
             try:
@@ -404,14 +426,18 @@ def _build(index_id: str, full: bool = False) -> None:
                 pass
 
 
-def _start(index_id: str, full: bool = False) -> None:
+def _start(index_id: str, full: bool = False, before=None) -> bool:
+    """Starts a build unless one runs; `before` (under the same lock) prepares the row. False = one was running, nothing done."""
     with _LOCK:
         t = _THREADS.get(index_id)
         if t and t.is_alive():
-            return
+            return False
+        if before is not None:
+            before()
         t = threading.Thread(target=_build, args=(index_id, full), daemon=True, name=f"vector-index-{index_id}")
         _THREADS[index_id] = t
         t.start()
+        return True
 
 
 def wait_idle(index_id: Optional[str], timeout: float = 60) -> None:
@@ -420,35 +446,36 @@ def wait_idle(index_id: Optional[str], timeout: float = 60) -> None:
         t.join(timeout)
 
 
-def _needs_refresh(ix: Dict[str, Any]) -> bool:
-    duck = None
+def _needs_refresh(ix: Dict[str, Any], cur) -> bool:
     try:
         owner = _owner_account(ix["owner"])
-        duck = _open_connection()
-        version = _delta_version(_delta_path(ix["ref"], duck.con.cursor()))
+        version = _delta_version(_delta_path(ix["ref"], cur))
         return version != ix["delta_version"] or gov_state(owner) != ix["gov_state"]
     except Exception:
         return True                      # let the build record why
-    finally:
-        if duck is not None:
-            try:
-                duck.close()
-            except Exception:
-                pass
 
 
 def refresh_tick() -> None:
     """Refresh every index whose table or owner's governance state moved (owner-lost ones wait for a rebuild)."""
     with _conn() as c:
         rows = [_plain(r) for r in c.execute("SELECT * FROM vector_indexes").fetchall()]
-    for ix in rows:
-        if ix["owner_lost"] or ix["state"] in ("building", "refreshing", "stale"):
-            continue
-        t = _THREADS.get(ix["id"])
-        if t and t.is_alive():
-            continue
-        if _needs_refresh(ix):
-            _start(ix["id"])
+    now = _now()
+    todo = [ix for ix in rows if not ix["owner_lost"] and ix["state"] not in ("building", "refreshing", "stale")
+            and not (ix.get("next_try_at") and ix["next_try_at"] > now)          # a failed one waits VECTOR_INDEX_RETRY_SECONDS
+            and not ((_THREADS.get(ix["id"]) or threading.Thread()).is_alive())]
+    if not todo:
+        return
+    duck = _open_connection()                 # one connection for the whole tick
+    try:
+        cur = duck.con.cursor()
+        for ix in todo:
+            if _needs_refresh(ix, cur):
+                _start(ix["id"])
+    finally:
+        try:
+            duck.close()
+        except Exception:
+            pass
 
 
 async def refresh_loop() -> None:
@@ -533,12 +560,9 @@ def delete(user: Dict[str, Any], index_id: str) -> Dict[str, Any]:
 def rebuild(user: Dict[str, Any], index_id: str) -> Dict[str, Any]:
     ix = _index_for(user, index_id)
     _may_manage(user, ix["catalog"])
-    t = _THREADS.get(index_id)
-    if t and t.is_alive():
+    if not _start(index_id, full=True, before=lambda: _update(index_id, owner=user["username"], owner_lost=0, error=None, next_try_at=None)):
         raise Conflict("the index is being built already")
-    _update(index_id, owner=user["username"], owner_lost=0, error=None)
     _audit(user, "VECTOR_INDEX_REBUILD", {"index": index_id, "table": ix["ref"], "column": ix["column"]})
-    _start(index_id, full=True)
     return get(index_id)
 
 

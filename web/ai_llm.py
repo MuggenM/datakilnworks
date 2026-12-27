@@ -6,6 +6,7 @@ default 120 s), identical (model, text) pairs asked once. Every failure raises A
 answer is never invented.
 """
 import json
+import math
 import os
 import threading
 import time
@@ -233,4 +234,6 @@ def embed(model: str, texts: list, timeout: float = 120.0, any_model: bool = Fal
         raise AiQueryError("the model server gave no embeddings")
     if len(vectors) != len(texts) or not vectors or len({len(v) for v in vectors}) != 1 or not vectors[0]:
         raise AiQueryError("the model server gave no embeddings")
+    if not all(math.isfinite(x) for v in vectors for x in v):
+        raise AiQueryError("the model server answered numbers that are not finite (NaN or infinity): check the embedding model")
     return vectors

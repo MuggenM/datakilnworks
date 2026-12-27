@@ -15,6 +15,7 @@ The rest of governance then treats it like any read of the table (rights, masks,
 never take part in the ranking, and the SQL never names the index file.
 """
 import os
+import threading
 from typing import Any, Dict, List, Optional, Tuple
 
 import sqlglot
@@ -110,9 +111,41 @@ def _user_of(principal) -> Dict[str, Any]:
     return user
 
 
+_ASK = threading.local()           # Ask Data's lookups: one embedding per model and question, one short wait, stop after a failure
+
+
+def ask_timeout() -> float:
+    try:
+        return max(1.0, min(120.0, float(os.getenv("VECTOR_SEARCH_ASK_TIMEOUT", "") or 15)))
+    except ValueError:
+        return 15.0
+
+
+def _query_vector(model: str, text: str):
+    import numpy as np
+    from web import ai_llm
+    ask = getattr(_ASK, "state", None)
+    if ask is not None:
+        if ask["failed"]:
+            raise VectorSearchError(f"vector_search: {ask['failed']}")
+        if model in ask["cache"]:
+            return ask["cache"][model]
+    try:
+        vec = ai_llm.embed(model, [text], **({"timeout": ask["timeout"]} if ask is not None else {}))[0]
+    except ai_llm.AiQueryError as exc:
+        if ask is not None:
+            ask["failed"] = str(exc)
+        raise VectorSearchError(f"vector_search: {exc}") from None
+    q = np.asarray(vec, dtype=np.float32)
+    if ask is not None:
+        ask["cache"][model] = q
+    return q
+
+
 def _rank(ix: Dict[str, Any], visible: List[str], text: str, k: int) -> List[Tuple[str, float]]:
     import numpy as np
-    from web import ai_llm, vector_index
+    from web import vector_index
+    q = _query_vector(ix["model"], text)            # first: a server that is down says so even when nothing is visible
     hashes, matrix = vector_index.load_vectors(ix["id"])
     if not hashes:
         return []
@@ -120,10 +153,6 @@ def _rank(ix: Dict[str, Any], visible: List[str], text: str, k: int) -> List[Tup
     rows = [position[h] for h in visible if h in position]
     if not rows:
         return []
-    try:
-        q = np.asarray(ai_llm.embed(ix["model"], [text])[0], dtype=np.float32)
-    except ai_llm.AiQueryError as exc:
-        raise VectorSearchError(f"vector_search: {exc}") from None
     if q.shape[0] != matrix.shape[1]:
         raise VectorSearchError("vector_search: the model's vectors changed size; the index needs a rebuild")
     norm = float(np.linalg.norm(q)) or 1.0
@@ -223,6 +252,16 @@ def expand(sql: str, principal, client: str) -> str:
             duck.close()
         if ix["column"].lower() in vector_index.masked_for(ref, cols, user):
             raise VectorSearchError("vector_search cannot search a masked column")
+        try:
+            owner = vector_index._owner_account(ix["owner"])
+            owner_masked = ix["column"].lower() in vector_index.masked_for(ref, cols, owner)
+        except vector_index.VectorIndexError:
+            owner, owner_masked = None, True
+        if owner_masked:                      # checked at every search, not only at the next refresh
+            vector_index._start(ix["id"])     # the build records why and takes the index out of search
+            raise VectorSearchError(f"vector_search: the search index on {ref}.{ix['column']} can no longer be used: its owner "
+                                    f"{'has no active account' if owner is None else 'sees the column masked'}. "
+                                    f"Someone who manages the catalog must rebuild it.")
         ranked = _rank(ix, _visible_hashes(ref, ix["column"], principal, user), text, k)
         alias = node.alias if node.alias else None
         node.replace(_replacement(ref, ix["column"], ranked, k, alias))
@@ -270,12 +309,19 @@ def prompt_block(user: Dict[str, Any], question: str, schema_info: Dict[str, Any
         log.warning("vector search lookup skipped: %s", exc)
         return ""
     parts = []
-    for ix in indexes:
-        try:
-            found = search(user, ix["ref"], ix["column"], question, ASK_ROWS)
-        except Exception as exc:
-            log.warning("vector search lookup on %s.%s skipped: %s", ix["ref"], ix["column"], type(exc).__name__)
-            continue
+    _ASK.state = {"cache": {}, "timeout": ask_timeout(), "failed": None}
+    try:
+        found_all = []
+        for ix in indexes:
+            if _ASK.state["failed"]:
+                break                       # the model server failed once: no further wait for this question
+            try:
+                found_all.append((ix, search(user, ix["ref"], ix["column"], question, ASK_ROWS)))
+            except Exception as exc:
+                log.warning("vector search lookup on %s.%s skipped: %s", ix["ref"], ix["column"], type(exc).__name__)
+    finally:
+        _ASK.state = None
+    for ix, found in found_all:
         if not found["rows"]:
             continue
         others = [c for c in found["columns"] if c not in (ix["column"], "score")][:ASK_OTHER_COLUMNS]
