@@ -3137,7 +3137,8 @@ async def _execute_clone_statement(payload, query: str, stmt: Dict[str, Any], us
 
 
 def _create_schema_statement(query: str) -> Optional[Dict[str, Any]]:
-    """{"catalog": c or None, "schema": s, "exists": IF NOT EXISTS} for ONE `CREATE SCHEMA [IF NOT EXISTS] [c.]s`, else None."""
+    """{"action": "create" | "drop", "catalog": c or None, "schema": s, "exists": IF [NOT] EXISTS, "cascade": bool} for ONE
+    `CREATE SCHEMA [IF NOT EXISTS] [c.]s` or `DROP SCHEMA [IF EXISTS] [c.]s [CASCADE]`, else None."""
     if "schema" not in (query or "").lower():
         return None
     import sqlglot
@@ -3146,13 +3147,53 @@ def _create_schema_statement(query: str) -> Optional[Dict[str, Any]]:
         trees = [t for t in sqlglot.parse(query, read="duckdb") if t is not None]
     except Exception:
         return None
-    if len(trees) != 1 or not isinstance(trees[0], _exp.Create) or str(trees[0].args.get("kind") or "").upper() != "SCHEMA":
+    if len(trees) != 1 or not isinstance(trees[0], (_exp.Create, _exp.Drop)) or str(trees[0].args.get("kind") or "").upper() != "SCHEMA":
         return None
-    target = trees[0].this
+    tree = trees[0]
+    if isinstance(tree, _exp.Drop):
+        targets = tree.args.get("tables") or ([tree.this] if tree.this is not None else [])
+        if len(targets) != 1:
+            return None
+        target = targets[0]
+    else:
+        target = tree.this
     if not isinstance(target, _exp.Table) or target.this is not None or not target.args.get("db"):
         return None
     cat = target.args.get("catalog")
-    return {"catalog": cat.name if cat is not None else None, "schema": target.args["db"].name, "exists": bool(trees[0].args.get("exists"))}
+    return {"action": "drop" if isinstance(tree, _exp.Drop) else "create", "catalog": cat.name if cat is not None else None,
+            "schema": target.args["db"].name, "exists": bool(tree.args.get("exists")), "cascade": bool(tree.args.get("cascade"))}
+
+
+def _drop_empty_schema(cat_id: str, cat: Dict[str, Any], schema: str, stmt: Dict[str, Any]) -> str:
+    """Removes an EMPTY schema folder and the grants on the schema. Anything in it (a table, a file) = refused, CASCADE included:
+    tables go with DROP TABLE, which also purges their grants, tags and checks."""
+    import re as _re
+    from web.permissions import is_reserved_schema
+    if not _re.fullmatch(r"[a-z0-9_]+", schema) or is_reserved_schema(cat_id, schema) or schema == "dbo":
+        raise ValueError(f"Schema {cat_id}.{schema} cannot be dropped: it is " +
+                         ("the default schema." if schema == "dbo" else "one of the catalog's own folders."))
+    path = os.path.join(cat["path"], schema)
+    if os.path.islink(path) or (os.path.exists(path) and not os.path.isdir(path)):
+        raise ValueError(f"Schema {cat_id}.{schema} cannot be dropped here.")
+    if not os.path.isdir(path):
+        if stmt["exists"]:
+            return f"Schema {cat_id}.{schema} does not exist; nothing to drop."
+        raise ValueError(f"Schema {cat_id}.{schema} does not exist.")
+    entries = os.listdir(path)
+    if entries:
+        tables = sum(1 for e in entries if os.path.isdir(os.path.join(path, e, "_delta_log")))
+        other = len(entries) - tables
+        what = ", ".join(p for p in ((f"{tables} table" + ("s" if tables != 1 else "")) if tables else "",
+                                     (f"{other} other item" + ("s" if other != 1 else "")) if other else "") if p)
+        raise ValueError(f"Schema {cat_id}.{schema} is not empty ({what}). Drop its tables first (DROP TABLE); "
+                         f"DROP SCHEMA removes only an empty schema" + (", CASCADE included." if stmt["cascade"] else "."))
+    os.rmdir(path)
+    try:
+        from web import groups as _groups
+        _groups.delete_grants_prefix(("schema", "table"), f"{cat_id}.{schema}")
+    except Exception as exc:
+        logger.warning(f"grants of schema {cat_id}.{schema} not removed: {exc}")
+    return f"Schema {cat_id}.{schema} was dropped."
 
 
 async def _execute_create_schema(payload, query: str, stmt: Dict[str, Any], user: Dict[str, Any]) -> Dict[str, Any]:
@@ -3168,6 +3209,8 @@ async def _execute_create_schema(payload, query: str, stmt: Dict[str, Any], user
     def work():
         if not can_user_access_catalog(user, cat_id, action="WRITE") or cat.get("read_only"):
             raise HTTPException(status_code=403, detail=f"Access denied: you cannot change catalog '{cat_id}'.")
+        if stmt.get("action") == "drop":
+            return _drop_empty_schema(cat_id, cat, schema, stmt)
         if os.path.isdir(os.path.join(cat["path"], schema)) and not stmt["exists"]:
             raise ValueError(f"Schema {cat_id}.{schema} already exists.")
         create_catalog_schema(cat_id, schema)
@@ -3180,8 +3223,8 @@ async def _execute_create_schema(payload, query: str, stmt: Dict[str, Any], user
     except ValueError as exc:
         message, ok = str(exc), False
     except Exception as exc:
-        logger.error(f"CREATE SCHEMA failed: {exc}")
-        message, ok = "The schema could not be created.", False
+        logger.error(f"{stmt.get('action', 'create').upper()} SCHEMA failed: {exc}")
+        message, ok = ("The schema could not be dropped." if stmt.get("action") == "drop" else "The schema could not be created."), False
     elapsed = round((time.perf_counter() - start) * 1000, 2)
     qid = log_query(query_text=query, duration_ms=elapsed, rows_produced=0, status="SUCCESS" if ok else "FAILED",
                     error_message=None if ok else message, client="SQL_EDITOR", is_mutation=True, warehouse_id=wh_id,
