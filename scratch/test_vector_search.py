@@ -351,5 +351,16 @@ except AssertionError as exc:
 _pq.read_table = _real_read
 check("vectors are loaded as one numpy block, never as Python lists", ok is True, ok)
 
+print("14. Test a typed model before saving")
+r = call("POST", "admin", "/api/vector-indexes/test-model", json={"model": "typed-not-saved"})
+check("an admin tests a model that is not saved yet", r.status_code == 200 and r.json().get("dimension") == len(fake.VOCAB) + 1, (r.status_code, r.text[:200]))
+check("...and testing does not allow it", "typed-not-saved" not in (_ls.load_llm_config().get("embedding_models") or []))
+r = call("POST", "admin", "/api/vector-indexes/test-model", json={"model": "  "})
+check("an empty name is refused", r.status_code == 400, (r.status_code, r.text[:200]))
+r = call("POST", "bob", "/api/vector-indexes/test-model", json={"model": "fake-embed"})
+check("a plain user cannot test", r.status_code == 403, r.status_code)
+r = sql("admin", "SELECT * FROM vector_search('warehouse.dbo.tickets', 'body', 'late', 1)")
+check("search still needs a saved model", r.get("success"), r)
+
 print("FAILED: " + ", ".join(FAIL) if FAIL else "ALL PASS")
 os._exit(1 if FAIL else 0)

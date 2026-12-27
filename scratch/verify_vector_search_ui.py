@@ -74,9 +74,10 @@ with sync_playwright() as p:
     page.evaluate("async () => { const d = Alpine.$data(document.body); await d.loadLlmConfig?.(); }")
     has_field = page.evaluate("() => !!document.querySelector('[data-testid=embedding-models]')")
     check("the AI settings have an embedding models field", has_field)
-    page.evaluate("async () => { const d = Alpine.$data(document.body); d.llmConfig.embedding_models_text = 'fake-embed'; await d.saveLlmConfig(); await d.testEmbeddingModel(); }")
+    page.evaluate("async () => { const d = Alpine.$data(document.body); d.llmConfig.embedding_models_text = 'fake-embed'; await d.testEmbeddingModel(); }")
     msg = page.evaluate("() => Alpine.$data(document.body).embedTest")
-    check("Test says the model works and how long its vectors are", msg.get("ok") and "numbers per text" in msg.get("message", ""), msg)
+    check("Test tries the typed model before saving and says how long its vectors are", msg.get("ok") and "numbers per text" in msg.get("message", ""), msg)
+    page.evaluate("async () => { await Alpine.$data(document.body).saveLlmConfig(); }")
 
     print("2. the Search index tab")
     open_tab(page)
