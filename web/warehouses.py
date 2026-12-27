@@ -618,6 +618,9 @@ def create_catalog_schema(cat_id: str, schema_name: str) -> str:
     s_clean = schema_name.strip().lower().replace(" ", "_").replace("-", "_")
     if not re.fullmatch(r"[a-z0-9_]+", s_clean):
         raise ValueError("A schema name may only contain letters, digits and underscores.")
+    from web.permissions import is_reserved_schema
+    if is_reserved_schema(cat_id, s_clean):
+        raise ValueError(f"'{s_clean}' is one of the catalog's own folders and cannot be a schema.")
     target_path = os.path.join(cat["path"], s_clean)
     os.makedirs(target_path, exist_ok=True)
     return target_path
@@ -740,6 +743,19 @@ def scan_all_catalogs_and_tables(conn=None) -> Dict[str, Any]:
                         "num_files": num_files,
                         "size_bytes": total_size
                     })
+
+        # Schemas without tables yet (the New schema dialog, CREATE SCHEMA): every plain top-level folder that is no table itself
+        if os.path.isdir(cat_path):
+            from web.permissions import is_reserved_schema
+            try:
+                for entry in os.scandir(cat_path):
+                    name = entry.name
+                    if (name in cat_schemas or not re.fullmatch(r"[a-z0-9_]+", name) or is_reserved_schema(cat_id, name)
+                            or not entry.is_dir(follow_symlinks=False) or os.path.isdir(os.path.join(entry.path, "_delta_log"))):
+                        continue
+                    cat_schemas[name] = []
+            except OSError as e:
+                logger.warning(f"Could not list the schemas of catalog {cat_id}: {e}")
 
         # Ensure dbo schema always appears
         if "dbo" not in cat_schemas:

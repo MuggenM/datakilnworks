@@ -1263,6 +1263,8 @@ def _rewrite_statement(stmt: exp.Expression, ctx: _Ctx) -> exp.Expression:
         raise _Block(f"{type(stmt).__name__.upper()} cannot be used on tables with {'; '.join(parts)}.")
     # file scans inside non-query statements (e.g. COPY (SELECT ... FROM read_parquet(...))) still need sandboxing
     for t in stmt.find_all(exp.Table):
+        if t.this is None:                  # a schema name (CREATE / DROP SCHEMA c.s): no table, no file
+            continue
         if not isinstance(t.this, exp.Identifier) or _looks_like_path(t):
             _rewrite_function_ref(t, ctx, 0, ())
     return stmt
