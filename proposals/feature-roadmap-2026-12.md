@@ -34,7 +34,7 @@ Checked against the code on 2026-12-23: none of these existed yet. Items 1 to 3 
 | 6 | Column lineage in the lineage view (**done**) | medium | Unity Catalog column lineage | sqlglot column lineage already runs for the dbt tag carry-over |
 | 7 | Your own dashboard colours (**done**) | medium | Databricks dashboard themes | Apps and the supplier portal get the organisation's colours |
 | 8 | Self-refreshing views | large | Databricks materialized views, Snowflake dynamic tables | Valuable, but touches governance, jobs and the catalog |
-| 9 | SQL write-back from dashboards | large | Databricks Apps forms | Already designed in `proposals/app-write-back.md`; read-only on purpose until then |
+| 9 | SQL write-back from dashboards (**dropped**, user decision 2026-12-27) | large | Databricks Apps forms | Dashboards stay read-only; inserting or changing records belongs in an app form (`proposals/app-write-back.md`), not in a dashboard |
 | 10 | Vector search (**done**) | large | Databricks Vector Search, Snowflake Cortex Search | Lets Ask Data find relevant rows and documents; new storage and extension |
 | 11 | Explaining predictions | large | Databricks model explanations (SHAP) | Mainly helps users of the model functions; heavy for the model runner |
 
@@ -106,7 +106,10 @@ drawn by the Chart.js fallback export too. Test: the "chart as an image" section
   (`gateway.propagate_tags`), the source change trigger reused from the job triggers.
 - **Needs its own proposal:** what a reader may see when the owner's rights differ from the reader's.
 
-### 3.9 SQL write-back from dashboards (large)
+### 3.9 SQL write-back from dashboards (large, **dropped**)
+
+- **Decision (user, 2026-12-27):** dashboards stay read-only. Writing records (inserts, write-backs) is done from an app form only, as designed in `proposals/app-write-back.md`; no dashboard gets a write path.
+
 
 Designed in `proposals/app-write-back.md`. Waiting for a decision.
 
