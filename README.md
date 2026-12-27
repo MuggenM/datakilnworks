@@ -152,7 +152,7 @@ docker compose up -d
 * **Zero-Copy Cross-Catalog Joins**: Secondary lakehouses are mounted via DuckDB's in-memory `ATTACH` mechanism, allowing seamless cross-catalog queries, joins, and aggregations in a single SQL statement.
 * **Catalog & Schema Management**:
   - Create new catalogs (`+ Catalog`) with custom descriptions and storage isolation.
-  - Create new schemas (`+ Schema`) within any existing catalog.
+  - Create new schemas (`+ Schema`) within any existing catalog; delete an empty one with the trash button on its row (or `DROP SCHEMA`).
   - **Collapsible Hierarchical Tree**: Interactive carets allow collapsing/expanding individual schemas (e.g., `dbo`) and entire catalogs to manage large namespaces, complete with a one-click "Expand / Collapse All" toggle in the header.
 * **Schema & Metadata Explorer**: Column names, data types, nullability, and storage footprint.
 * **Sample Data Preview**: Instant vectorized preview of Delta table rows with zero cold start.

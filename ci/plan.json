@@ -678,6 +678,9 @@
    "name": "dashboard_colours_ui"
   },
   {
+   "name": "schema_delete_ui"
+  },
+  {
    "name": "vector_search_ui"
   },
   {
