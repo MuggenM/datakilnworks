@@ -3136,6 +3136,62 @@ async def _execute_clone_statement(payload, query: str, stmt: Dict[str, Any], us
             "warehouse_id": wh_id, "executed_by": "Studio (shallow clone)"}
 
 
+def _create_schema_statement(query: str) -> Optional[Dict[str, Any]]:
+    """{"catalog": c or None, "schema": s, "exists": IF NOT EXISTS} for ONE `CREATE SCHEMA [IF NOT EXISTS] [c.]s`, else None."""
+    if "schema" not in (query or "").lower():
+        return None
+    import sqlglot
+    from sqlglot import exp as _exp
+    try:
+        trees = [t for t in sqlglot.parse(query, read="duckdb") if t is not None]
+    except Exception:
+        return None
+    if len(trees) != 1 or not isinstance(trees[0], _exp.Create) or str(trees[0].args.get("kind") or "").upper() != "SCHEMA":
+        return None
+    target = trees[0].this
+    if not isinstance(target, _exp.Table) or target.this is not None or not target.args.get("db"):
+        return None
+    cat = target.args.get("catalog")
+    return {"catalog": cat.name if cat is not None else None, "schema": target.args["db"].name, "exists": bool(trees[0].args.get("exists"))}
+
+
+async def _execute_create_schema(payload, query: str, stmt: Dict[str, Any], user: Dict[str, Any]) -> Dict[str, Any]:
+    """`CREATE SCHEMA [IF NOT EXISTS] [catalog.]schema` from the SQL editor: the same rule and folder as the New schema dialog. A catalog
+    that is not a local one (a mount) is handed to the engine as before."""
+    start = time.perf_counter()
+    default_cat = payload.catalog or "warehouse"
+    cat_id = (stmt["catalog"] or default_cat).lower()
+    wh_id = payload.warehouse_id or "wh_starter"
+    cat = get_catalog(cat_id)
+    schema = stmt["schema"].lower()
+
+    def work():
+        if not can_user_access_catalog(user, cat_id, action="WRITE") or cat.get("read_only"):
+            raise HTTPException(status_code=403, detail=f"Access denied: you cannot change catalog '{cat_id}'.")
+        if os.path.isdir(os.path.join(cat["path"], schema)) and not stmt["exists"]:
+            raise ValueError(f"Schema {cat_id}.{schema} already exists.")
+        create_catalog_schema(cat_id, schema)
+        return f"Schema {cat_id}.{schema} is ready."
+
+    try:
+        message, ok = await asyncio.to_thread(work), True
+    except HTTPException as exc:
+        message, ok = str(exc.detail), False
+    except ValueError as exc:
+        message, ok = str(exc), False
+    except Exception as exc:
+        logger.error(f"CREATE SCHEMA failed: {exc}")
+        message, ok = "The schema could not be created.", False
+    elapsed = round((time.perf_counter() - start) * 1000, 2)
+    qid = log_query(query_text=query, duration_ms=elapsed, rows_produced=0, status="SUCCESS" if ok else "FAILED",
+                    error_message=None if ok else message, client="SQL_EDITOR", is_mutation=True, warehouse_id=wh_id,
+                    catalog=default_cat, user=user.get("username", "admin"), executed_by="Studio (schema)")
+    if not ok:
+        return {"success": False, "query_id": qid, "error": message, "elapsed_ms": elapsed, "warehouse_id": wh_id}
+    return {"success": True, "query_id": qid, "is_mutation": True, "message": message, "elapsed_ms": elapsed, "row_count": 0,
+            "warehouse_id": wh_id, "executed_by": "Studio (schema)"}
+
+
 async def _execute_restore_statement(payload, query: str, stmt: Dict[str, Any], user: Dict[str, Any]) -> Dict[str, Any]:
     """`RESTORE [TABLE] t [TO] VERSION AS OF n | TIMESTAMP AS OF <time>` from the SQL editor: the Restore button's rule and rollback."""
     from web import sql_restore
@@ -3723,6 +3779,10 @@ async def run_sql_as(payload: QueryRequest, current_user: Dict[str, Any], client
     clone_stmt = table_clone.parse_clone_sql(query)
     if clone_stmt:                       # not SQL any engine understands: handled (and governed) here, never dispatched
         return await _execute_clone_statement(payload, query, clone_stmt, current_user)
+
+    schema_stmt = _create_schema_statement(query)
+    if schema_stmt and get_catalog((schema_stmt["catalog"] or payload.catalog or "warehouse").lower()):                      # CREATE SCHEMA: the New schema dialog's folder (DuckDB alone kept it in memory, never in the tree)
+        return await _execute_create_schema(payload, query, schema_stmt, current_user)
 
     from web import sql_restore
     try:
