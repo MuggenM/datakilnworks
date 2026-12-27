@@ -201,6 +201,83 @@ if __name__ == "__main__" and "--part1" in sys.argv:
     sys.exit(1 if FAIL else 0)
 
 # PART2
+import asyncio  # noqa: E402
+from web.governance import gateway  # noqa: E402
+from web import llm_settings as _ls, warehouses  # noqa: E402
+
+
+def sql(user, text, client="SQL_EDITOR"):
+    return asyncio.run(app_module.run_sql_as(app_module.QueryRequest(query=text), auth.get_user_by_username(user), client=client))
+
+
+print("8. vector_search in the SQL editor")
+Q = "SELECT id, score FROM vector_search('warehouse.dbo.tickets', 'body', 'late parcel delivery week', 3)"
+r = sql("admin", Q)
+rows = r.get("rows") or []
+check("three rows, the late parcel first", r.get("success") and len(rows) == 3 and rows[0]["id"] == 1, r)
+check("...scores best first", r.get("success") and [x["score"] for x in rows] == sorted([x["score"] for x in rows], reverse=True), rows)
+r = sql("bob", "SELECT * FROM vector_search('warehouse.dbo.tickets', 'body', 'refund money back', 1)")
+check("a plain reader searches too, every column plus score", r.get("success") and r["rows"] and r["rows"][0]["id"] in (3, 8)
+      and {"id", "body", "region", "score"} <= set(r["rows"][0]), r)
+r = sql("admin", "SELECT v.id FROM vector_search('warehouse.dbo.tickets', 'body', 'great service', 2) AS v WHERE v.region = 'EU'")
+check("it can be aliased and filtered like a table", r.get("success") and [x["id"] for x in r["rows"]] == [2], r)
+hist = [h for h in __import__("web.audit", fromlist=["x"]).get_history(limit=5)] if hasattr(__import__("web.audit", fromlist=["x"]), "get_history") else []
+check("history keeps the user's text", not hist or any("vector_search(" in (h.get("query_text") or "") for h in hist), hist[:1])
+
+print("9. governance")
+RP = row_filters.create_row_policy({"name": "EU only", "tag_key": "scoped", "filter_column": "region", "filter_mode": "custom",
+                                    "filter_expr": "{col} = 'EU'", "except_roles": ["admin"]}, "admin")
+r = sql("bob", "SELECT id, region FROM vector_search('warehouse.dbo.tickets', 'body', 'wrong invoice order', 1)")
+check("a row-filtered reader gets the best VISIBLE row (a hidden better match does not push it out)",
+      r.get("success") and [x["id"] for x in r["rows"]] == [7], r)
+r = sql("bob", "SELECT id, region FROM vector_search('warehouse.dbo.tickets', 'body', 'wrong invoice', 10)")
+check("...and never a hidden row", r.get("success") and r["rows"] and all(x["region"] == "EU" for x in r["rows"]), r)
+row_filters.delete_row_policy(RP["id"], "admin")
+MASK = policies.create_policy({"name": "Hide bodies from users", "tag_key": "pii", "mask_type": "null", "except_roles": ["admin"]}, "admin")
+r = sql("bob", Q)
+check("a masked column cannot be searched", not r.get("success") and "masked column" in (r.get("error") or "") and not r.get("governance_blocked"), r)
+r = sql("admin", Q)
+check("...the owner (exempt) still can", r.get("success") and r["rows"], r)
+policies.delete_policy(MASK["id"], "admin")
+os.makedirs(f"{WH}/catalogs/hr/dbo", exist_ok=True)
+write_deltalake(f"{WH}/catalogs/hr/dbo/notes", pa.table({"t": ["late parcel", "great service"]}))
+warehouses.create_catalog("Hr", "hr", "", None, False, "admin")
+r = call("POST", "admin", "/api/vector-indexes/hr/dbo/notes", json={"column": "t", "model": "fake-embed"})
+vector_index.wait_idle(r.json().get("id"), 60)
+r = sql("bob", "SELECT * FROM vector_search('hr.dbo.notes', 't', 'late parcel', 1)")
+check("a table the caller cannot read is refused", not r.get("success") and "notes" not in str(r.get("rows")), r)
+r = sql("admin", "SELECT * FROM vector_search('hr.dbo.notes', 't', 'late parcel', 1)")
+check("...admin reads it", r.get("success") and r["rows"] and r["rows"][0]["t"] == "late parcel", r)
+
+print("10. only in the SQL editor")
+for client in ("dashboard", "dashboard-param", "job", "alert", "app", "notebook", "genie", "pg_wire", "quality", "sql"):
+    g = gateway.govern_sql(Q, ADMIN, client=client)
+    check(f"client {client} refuses it", g.blocked and "only in the SQL editor" in g.blocked and not g.blocked_by_policy, g.blocked)
+r = sql("admin", Q, client="NOTEBOOK_SANDBOX")
+check("the sandbox door refuses it", not r.get("success") and "only in the SQL editor" in (r.get("error") or ""), r)
+r = sql("admin", "select ID from VECTOR_SEARCH('warehouse.dbo.tickets', 'body', 'late', 1)", client="NOTEBOOK_SANDBOX")
+check("...in any case", not r.get("success") and "only in the SQL editor" in (r.get("error") or ""), r)
+
+print("11. bad calls")
+for text, why in ((f"SELECT * FROM vector_search('warehouse.dbo.tickets', 'body', 'x', 1 + 1)", "literal"),
+                  ("SELECT * FROM vector_search('warehouse.dbo.tickets', 'region', 'x', 1)", "no search index"),
+                  ("SELECT * FROM vector_search('warehouse.dbo.tickets', 'body', 'x', 101)", "100"),
+                  ("SELECT * FROM vector_search('warehouse.dbo.tickets', 'body')", "arguments"),
+                  ("SELECT * FROM vector_search('tickets', 'body', 'x', 1)", "catalog.schema.table")):
+    r = sql("admin", text)
+    check(f"refused: {text[22:90]}", not r.get("success") and why in (r.get("error") or "") and not r.get("governance_blocked"), r)
+fake.STATE["fail"] = 500
+r = sql("admin", Q)
+check("server down: a clear error, no rows", not r.get("success") and "model server" in (r.get("error") or "") and not r.get("rows"), r)
+fake.STATE["fail"] = None
+_ls.save_llm_config({"embedding_models": []})
+r = sql("admin", Q)
+check("a model removed from the allowlist: refused", not r.get("success") and "not allowed" in (r.get("error") or ""), r)
+_ls.save_llm_config({"embedding_models": ["fake-embed"]})
+r = sql("admin", "SELECT count(*) AS n FROM vector_search('warehouse.dbo.tickets', 'body', 'zzz qqq', 5)")
+check("no word in common still ranks (vectors, not words)", r.get("success"), r)
+
+# PART3
 
 print("FAILED: " + ", ".join(FAIL) if FAIL else "ALL PASS")
 os._exit(1 if FAIL else 0)

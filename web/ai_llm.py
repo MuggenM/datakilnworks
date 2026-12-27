@@ -223,6 +223,8 @@ def embed(model: str, texts: list, timeout: float = 120.0) -> list:
         raise AiQueryError(f"the model server did not answer within {timeout:.0f} s")
     except requests.exceptions.RequestException:
         raise AiQueryError("the model server is not reachable")
+    except AiQueryError as exc:
+        raise AiQueryError(str(exc).replace("the LLM server", "the model server")) from None
     try:
         data = json.loads(raw)["data"]
         ordered = sorted(data, key=lambda d: d.get("index", 0))

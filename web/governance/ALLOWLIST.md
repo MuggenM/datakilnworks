@@ -79,6 +79,8 @@ reason it does not need to. `file.py::*` covers every function in a file.
 | vector_index.py::purge | sqlite | Search-index store: removes the indexes of a dropped table or catalog |
 | vector_index.py::recover_on_start | sqlite | Search-index store: resets builds a restart interrupted; no warehouse data |
 | vector_index.py::refresh_tick | sqlite | Search-index store: lists the definitions to check; each refresh runs through `_build` |
+| vector_search_sql.py::_visible_hashes | executor | The caller's `SELECT DISTINCT sha256(column)` after enforce_sql_permissions + `enforce.rewrite_for_principal` as the caller (their masks and row filters); hashes only, used to rank, never returned |
+| vector_search_sql.py::expand | executor | Runs only the governed DESCRIBE (`vector_index.table_columns`) and `_visible_hashes`; the statement it writes is governed by `enforce.govern` right after |
 | quality.py::update_rule | sqlite | Quality-check store: updates a rule row |
 | quality.py::view | sqlite | Quality-check store: reads a table's rules and history; values only for a viewer `show_values` allows |
 | semantics.py::visible_tables | metadata | Lists table names from information_schema.tables and keeps the ones `table_reader` allows; reads no rows |

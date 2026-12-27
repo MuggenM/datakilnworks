@@ -1477,7 +1477,14 @@ def govern(sql: str, principal: Principal, con, *, default_catalog: Optional[str
     The call every egress path makes: rewrite + audit + mode handling.
     In `audit` mode nothing is changed or blocked; what would have happened is recorded and the original SQL returned.
     """
-    from web import time_travel_sql
+    from web import time_travel_sql, vector_search_sql
+    if vector_search_sql.mentions(sql):
+        # vector_search(...) -> a plain read of the table limited to the caller's best-matching rows (web/vector_search_sql.py);
+        # only the SQL editor and Ask Data's lookup, every other path refuses it
+        try:
+            sql = vector_search_sql.expand(sql, principal, client)
+        except vector_search_sql.VectorSearchError as exc:
+            return RewriteResult(sql=sql, original_sql=sql, blocked=str(exc), blocked_by_policy=False)
     try:
         # `t VERSION AS OF n` -> delta_scan(<t's folder>, version => n): governed below like any scan of t's files
         sql = time_travel_sql.expand(sql, con, default_catalog or "warehouse")
