@@ -862,6 +862,10 @@ async def put_dashboard_style(payload: StylePayload, user: Dict[str, Any] = Depe
         warnings = dashboard_style.set_org_style(payload.style)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    except (RuntimeError, OSError) as e:
+        logger.warning("organisation dashboard colours not saved: %s", e)
+        raise HTTPException(status_code=500, detail="The organisation's colours could not be saved: the settings file could not be "
+                                                    "written. Nothing was changed; try again or check the studio's log.")
     return _style_answer(warnings)
 
 

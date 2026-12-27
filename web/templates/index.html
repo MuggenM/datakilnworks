@@ -22638,10 +22638,12 @@
         },
 
         async loadOrgColours() {
+          const epoch = this.authEpoch;
           try {
             const res = await fetch('/api/dashboard-style');
-            if (!res.ok) return;
+            if (!res.ok || epoch !== this.authEpoch) return;
             const data = await res.json();
+            if (epoch !== this.authEpoch) return;
             this.orgCol = { busy: false, error: '', warnings: [], saved: false, presets: data.presets || [], ...this.colourForm(data.style, 'default') };
           } catch (e) { /* the card keeps its last state */ }
         },
@@ -22657,6 +22659,8 @@
             if (!res.ok) { d.error = this.colourError(data); return; }
             d.warnings = data.warnings || [];
             d.saved = true;
+            // an open dashboard that follows the organisation's colours shows the new ones at once
+            if (this.currentDashboard && !this.currentDashboard.style) await this.fetchDashboard(this.currentDashboard.id);
           } finally {
             d.busy = false;
           }
@@ -28618,6 +28622,7 @@
           const palette = dc.palette;
           const accent = dc.accent;
           const accentRgb = dc.accentRgb;
+          const accentBorder = accent === '#6366f1' ? '#818cf8' : accent;   // the Default keeps its lighter indigo edge
 
           if (typeof echarts !== 'undefined') {
             try {
@@ -28841,7 +28846,7 @@
                     data: bubbleData,
                     type: 'scatter',
                     symbolSize: val => Math.min(Math.max(Math.sqrt(Math.abs(val[2])) * 3, 8), 45),
-                    itemStyle: { color: `rgba(${accentRgb}, 0.7)`, borderColor: '#818cf8', borderWidth: 1 }
+                    itemStyle: { color: `rgba(${accentRgb}, 0.7)`, borderColor: accentBorder, borderWidth: 1 }
                   }]
                 };
               } else if (widget.type === 'mixed') {
@@ -28975,7 +28980,7 @@
                     data: treeData,
                     top: '10%', left: '15%', bottom: '10%', right: '20%',
                     symbolSize: 12,
-                    itemStyle: { color: accent, borderColor: '#818cf8' },
+                    itemStyle: { color: accent, borderColor: accentBorder },
                     label: { position: 'left', verticalAlign: 'middle', align: 'right', fontSize: 9, color: textColor },
                     leaves: { label: { position: 'right', verticalAlign: 'middle', align: 'left', color: textColor, fontSize: 9 } },
                     expandAndCollapse: false,
@@ -29039,7 +29044,7 @@
                   label: widget.title,
                   data: data,
                   backgroundColor: isCircular ? palette.slice(0, labels.length) : `rgba(${accentRgb}, 0.75)`,
-                  borderColor: isCircular ? '#0b111e' : '#818cf8',
+                  borderColor: isCircular ? '#0b111e' : accentBorder,
                   borderWidth: isCircular ? 2 : 1.5,
                   borderRadius: chartType === 'bar' ? 4 : 0,
                   fill: chartType === 'line' ? { target: 'origin', above: `rgba(${accentRgb}, 0.15)` } : false,
