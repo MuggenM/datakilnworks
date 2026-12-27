@@ -194,7 +194,7 @@ def _post_raw(url: str, body: dict, headers: dict, wait: float, budget: Budget, 
 MAX_EMBED_ANSWER_BYTES = 64 * 1024 * 1024
 
 
-def embed(model: str, texts: list, timeout: float = 120.0) -> list:
+def embed(model: str, texts: list, timeout: float = 120.0, any_model: bool = False) -> list:
     """One vector per text from the local server's /embeddings, with a model of the `embedding_models` allowlist (vector search).
     Same address rules as chat(): the checked base URL, no proxy, no redirect. AiQueryError with a reason that names no text."""
     from web import llm_settings
@@ -207,7 +207,7 @@ def embed(model: str, texts: list, timeout: float = 120.0) -> list:
         base = llm_settings.check_local_base_url(base)
     except ValueError as e:
         raise AiQueryError(str(e))
-    if model not in (cfg.get("embedding_models") or []):
+    if not any_model and model not in (cfg.get("embedding_models") or []):   # any_model: only the admin's Test button
         raise AiQueryError(f"model '{model}' is not allowed for vector search")
     texts = [str(t)[:MAX_INPUT_CHARS] for t in texts]
     if not texts:

@@ -17302,7 +17302,7 @@
             <label class="block text-slate-700 dark:text-slate-300 font-bold uppercase text-[10px]">Embedding models for vector search (one per line)</label>
             <textarea x-model="llmConfig.embedding_models_text" data-testid="embedding-models" rows="2" placeholder="nomic-embed-text" class="w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-dbx-border rounded-lg px-3 py-1.5 text-slate-900 dark:text-white font-mono text-xs focus:outline-none focus:border-indigo-500"></textarea>
             <div class="flex items-center gap-2">
-              <button type="button" @click="testEmbeddingModel()" :disabled="embedTest.testing" data-testid="embedding-test" class="px-2 py-0.5 bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded text-[10px] font-semibold">Test first embedding model</button>
+              <button type="button" @click="testEmbeddingModel()" :disabled="embedTest.testing" data-testid="embedding-test" class="px-2 py-0.5 bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded text-[10px] font-semibold">Test the first model above</button>
               <span x-show="embedTest.message" data-testid="embedding-test-result" class="text-[10px]" :class="embedTest.ok ? 'text-emerald-700 dark:text-emerald-300' : 'text-rose-700 dark:text-rose-300'" x-text="embedTest.message"></span>
             </div>
             <div class="flex items-center justify-between pt-1">
@@ -25910,12 +25910,12 @@
         },
         async testEmbeddingModel() {
           const model = (this.llmConfig.embedding_models_text || '').split('\n').map(s => s.trim()).filter(Boolean)[0];
-          if (!model) { this.embedTest = { testing: false, ok: false, message: 'Add an embedding model first (and save).' }; return; }
+          if (!model) { this.embedTest = { testing: false, ok: false, message: 'Type an embedding model name first.' }; return; }
           this.embedTest = { testing: true, ok: false, message: '' };
           try {
             const res = await fetch('/api/vector-indexes/test-model', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model }) });
             const data = await res.json().catch(() => ({}));
-            this.embedTest = res.ok ? { testing: false, ok: true, message: `${model} works: ${data.dimension} numbers per text.` }
+            this.embedTest = res.ok ? { testing: false, ok: true, message: `${model} works: ${data.dimension} numbers per text. Save Settings to allow it.` }
                                     : { testing: false, ok: false, message: typeof data.detail === 'string' ? data.detail : 'The test failed.' };
           } catch (e) {
             this.embedTest = { testing: false, ok: false, message: 'The test failed.' };

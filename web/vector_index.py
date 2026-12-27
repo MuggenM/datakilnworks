@@ -647,15 +647,18 @@ async def vector_models(user: Dict[str, Any] = Depends(get_current_user)):
 
 @router.post("/api/vector-indexes/test-model")
 async def vector_test_model(payload: Dict[str, Any] = Body(...), user: Dict[str, Any] = Depends(get_current_user)):
-    """Admin: embeds one word with a model of the allowlist (as saved) and answers the vector's length."""
-    from web import ai_llm
+    """Admin: embeds one word with the model name as typed (saved or not: testing allows nothing) and answers the vector's length."""
+    from web import ai_llm, llm_settings
     if user.get("role") != "admin":
         raise HTTPException(status_code=403, detail="Only administrators can test the embedding models")
-    model = str((payload or {}).get("model") or "")
+    try:
+        model = llm_settings.clean_ai_query_models([(payload or {}).get("model") or ""])[0]
+    except (ValueError, IndexError):
+        raise HTTPException(status_code=400, detail="Give the embedding model's name (1 to 200 printable characters)")
 
     def work():
         try:
-            return {"dimension": len(ai_llm.embed(model, ["hello"], timeout=60)[0])}
+            return {"dimension": len(ai_llm.embed(model, ["hello"], timeout=60, any_model=True)[0])}
         except ai_llm.AiQueryError as exc:
             raise VectorIndexError(str(exc)) from None
     return await _http(work)
