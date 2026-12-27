@@ -35,7 +35,7 @@ Checked against the code on 2026-12-23: none of these existed yet. Items 1 to 3 
 | 7 | Your own dashboard colours (**done**) | medium | Databricks dashboard themes | Apps and the supplier portal get the organisation's colours |
 | 8 | Self-refreshing views | large | Databricks materialized views, Snowflake dynamic tables | Valuable, but touches governance, jobs and the catalog |
 | 9 | SQL write-back from dashboards | large | Databricks Apps forms | Already designed in `proposals/app-write-back.md`; read-only on purpose until then |
-| 10 | Vector search | large | Databricks Vector Search, Snowflake Cortex Search | Lets Ask Data find relevant rows and documents; new storage and extension |
+| 10 | Vector search (**done**) | large | Databricks Vector Search, Snowflake Cortex Search | Lets Ask Data find relevant rows and documents; new storage and extension |
 | 11 | Explaining predictions | large | Databricks model explanations (SHAP) | Mainly helps users of the model functions; heavy for the model runner |
 
 Recommended order: 1 to 3 as one batch (one gate run, one deployment), then 4 and 5, then the rest by need.
@@ -110,7 +110,7 @@ drawn by the Chart.js fallback export too. Test: the "chart as an image" section
 
 Designed in `proposals/app-write-back.md`. Waiting for a decision.
 
-### 3.10 Vector search (large)
+### 3.10 Vector search (large, **done**: an index file per column in `.metadata`, numpy ranking instead of `vss`, design `docs/superpowers/specs/2026-12-27-vector-search-design.md`)
 
 - **What the user gets:** `vector_search('c.s.t', 'text column', 'question', 10)` and an index per table column, refreshed after
   writes; Ask Data uses it to find relevant rows.

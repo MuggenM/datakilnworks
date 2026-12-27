@@ -30,6 +30,8 @@ DEFAULT_LLM_CONFIG = {
     "local_openai_base_url": "",
     "local_openai_api_key": "",
     "ai_query_models": [],
+    # vector search's embedding models (web/vector_index.py), on the same local server
+    "embedding_models": [],
     "default_provider": "auto",
     "default_model": "",
     "auto_load_models": True,
@@ -207,6 +209,7 @@ def get_masked_llm_config() -> Dict[str, Any]:
         "local_openai_api_key_masked": mask_key(raw.get("local_openai_api_key")),
         "local_openai_api_key_set": bool(raw.get("local_openai_api_key")),
         "ai_query_models": list(raw.get("ai_query_models") or []),
+        "embedding_models": list(raw.get("embedding_models") or []),
         "default_provider": (raw.get("default_provider") if raw.get("default_provider") not in (None, "", "heuristic") else "auto"),   # the rule-based engine is gone
         "default_model": raw.get("default_model") or "",
         "auto_load_models": raw.get("auto_load_models", True),
@@ -266,6 +269,9 @@ def save_llm_config(payload: Dict[str, Any], updated_by: str = "admin") -> Dict[
 
     if payload.get("ai_query_models") is not None:
         current["ai_query_models"] = clean_ai_query_models(payload["ai_query_models"])
+
+    if payload.get("embedding_models") is not None:
+        current["embedding_models"] = clean_ai_query_models(payload["embedding_models"])
 
     if "default_provider" in payload and payload["default_provider"]:
         current["default_provider"] = str(payload["default_provider"]).strip()

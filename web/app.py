@@ -181,6 +181,13 @@ async def startup_event():
     asyncio.create_task(alerts_scheduler_loop())
     quality_module.init_quality_db()                              # data quality checks (web/quality.py)
     asyncio.create_task(quality_module.scheduler_loop())
+    try:
+        from web import vector_index as _vx
+        _vx.init_db()
+        _vx.recover_on_start()
+        asyncio.create_task(_vx.refresh_loop())            # search indexes: refreshed when their table or owner's access changes
+    except Exception as e_vx:
+        logger.warning(f"Search indexes are not refreshed: {e_vx}")
     from web.experiments import init_experiments_db
     init_experiments_db()
     from web.playground import init_playground_db
@@ -249,6 +256,8 @@ app.include_router(apps_module.router)                    # /apps/* + /api/apps*
 from web import semantics as semantics_module  # noqa: E402
 app.include_router(semantics_module.router)               # /api/semantics/* : business definitions for Ask Data and the copilot (web/semantics.py)
 from web import quality as quality_module  # noqa: E402
+from web import vector_index as _vector_index_module  # noqa: E402
+app.include_router(_vector_index_module.router)           # /api/vector-indexes/* : search indexes of text columns (web/vector_index.py)
 app.include_router(quality_module.router)                 # /api/quality/* : scheduled data quality checks of a table (web/quality.py)
 from web import dashboard_apps as dashboard_apps_module
 app.include_router(dashboard_apps_module.router)          # /api/dashboard-apps* + dashboard spec/widget edit : dashboards with pages and typed parameters (web/dashboard_apps.py)
@@ -2192,6 +2201,7 @@ class PlatformLlmPayload(BaseModel):
     local_openai_base_url: Optional[str] = None
     local_openai_api_key: Optional[str] = None
     ai_query_models: Optional[List[str]] = None
+    embedding_models: Optional[List[str]] = None
 
 class PlatformLlmTestPayload(BaseModel):
     provider: str
@@ -2396,6 +2406,8 @@ async def delete_catalog_endpoint(cat_id: str, request: Request):
             logger.warning(f"Could not remove the business definitions of catalog '{cat_id}': {e_sem}")
         try:
             quality_module.purge(cat_id)
+            from web import vector_index as _vector_index
+            _vector_index.purge(cat_id)
         except Exception as e_qc:
             logger.warning(f"Could not remove the quality checks of catalog '{cat_id}': {e_qc}")
         try:
@@ -3221,6 +3233,11 @@ def _purge_dropped_table(catalog: str, schema: str, table: str, path: str, actor
         quality_module.purge(catalog, schema, table)
     except Exception as e_qc:
         logger.warning(f"Could not remove the quality checks of {ref}: {e_qc}")
+    try:
+        from web import vector_index as _vector_index
+        _vector_index.purge(catalog, schema, table)
+    except Exception as e_vx:
+        logger.warning(f"Could not remove the search indexes of {ref}: {e_vx}")
     try:
         from web import lineage as _lineage
         _lineage.purge_table(_lineage.make_table_id(catalog, schema, table))
