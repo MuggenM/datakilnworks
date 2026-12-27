@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+"""Vector search (web/vector_index.py, web/vector_search_sql.py): the embedding client, search indexes built and refreshed as their owner
+(only new texts embedded, owner losing the column = not searchable, the cap), the routes and who sees counts; later parts cover
+vector_search in SQL under masks and row filters and Ask Data's lookup.
+    ci/run_test.sh vector_search
+Throwaway warehouse with warehouse.dbo.tickets; a fake OpenAI-compatible server (scratch/_fake_embeddings.py) gives bag-of-words vectors."""
+import os, sys, tempfile
+
+TMP = tempfile.mkdtemp(prefix="vs_")
+WH = os.path.join(TMP, "warehouse")
+for d in (f"{WH}/dbo", f"{WH}/.metadata", f"{TMP}/nb/Shared"):
+    os.makedirs(d)
+os.environ.update(WAREHOUSE_DIR=WH, NOTEBOOKS_DIR=f"{TMP}/nb", INIT_ADMIN_USERNAME="admin", LOGIN_THROTTLE="off", CONTROLLER_URL="http://127.0.0.1:9",
+                  WH_STARTER_ENDPOINT="http://127.0.0.1:9", WH_ANALYTICS_PRO_ENDPOINT="http://127.0.0.1:9", WH_ETL_BATCH_ENDPOINT="http://127.0.0.1:9",
+                  OLLAMA_HOST="http://127.0.0.1:9", LMSTUDIO_HOST="http://127.0.0.1:9",
+                  INIT_ADMIN_PASSWORD_HASH="pbkdf2_sha256$100000$d08ef6c2826b1edc9dc90b321eea092d$e5fe10db63818165f3fef39c3d8bfb37a2ad54a29c96b4de42ca5605f964d73d")
+for v in ("GOVERNANCE_REQUIRE_AUTH", "JWT_SECRET_KEY", "DKW_SECRETS_DIR", "VECTOR_INDEX_MAX_ROWS"):
+    os.environ.pop(v, None)
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.abspath(os.path.join(HERE, "..")))
+sys.path.insert(0, HERE)
+
+FAIL = []
+def check(n, c, d=""):
+    print(f"  [{'PASS' if c else 'FAIL'}] {n}" + (f" -> {str(d)[:400]}" if d != "" and not c else ""), flush=True)
+    if not c: FAIL.append(n)
+
+
+def raises(exc, fn, *a, **k):
+    try:
+        fn(*a, **k)
+    except exc:
+        return True
+    except Exception as other:
+        print(f"      (raised {type(other).__name__}: {other})")
+        return False
+    return False
+
+
+import pyarrow as pa  # noqa: E402
+from deltalake import write_deltalake  # noqa: E402
+import _fake_embeddings as fake  # noqa: E402
+BASE = fake.start()
+
+TICKETS = pa.table({
+    "id": [1, 2, 3, 4, 5, 6],
+    "body": ["The parcel arrived a week after the promised date", "Great friendly service thanks",
+             "Refund my money back please", "Broken screen damaged box", "", "Great friendly service thanks"],
+    "region": ["EU", "EU", "US", "EU", "US", "US"]})
+write_deltalake(f"{WH}/dbo/tickets", TICKETS)
+
+from web import auth, llm_settings  # noqa: E402
+import web.app as app_module  # noqa: E402
+from web import ai_llm, vector_index  # noqa: E402
+from web.governance import policies, row_filters, tags  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+
+with auth.get_db_connection() as c:
+    c.execute("UPDATE users SET must_change_password = 0")
+ADMIN = auth.get_user_by_username("admin")
+BOB = auth.create_user("bob", "bobpassword123", "Bob", "user")
+llm_settings.save_llm_config({"local_openai_base_url": BASE, "ai_query_models": ["fake-chat"], "embedding_models": ["fake-embed"]})
+vector_index.init_db()
+tok = {u: auth.create_access_token(auth.get_user_by_username(u)) for u in ("admin", "bob")}
+client = TestClient(app_module.app)
+def call(method, user, path, **kw):
+    return client.request(method, path, headers={"Authorization": "Bearer " + tok[user]}, **kw)
+REF = "warehouse.dbo.tickets"
+T = "/api/vector-indexes/warehouse/dbo/tickets"
+
+
+print("1. the embedding client")
+check("the allowlist is saved", llm_settings.load_llm_config().get("embedding_models") == ["fake-embed"], llm_settings.load_llm_config())
+vecs = ai_llm.embed("fake-embed", ["late parcel", "refund"])
+check("one vector per text, all the same length", len(vecs) == 2 and len(vecs[0]) == len(vecs[1]) == len(fake.VOCAB) + 1, vecs)
+check("a model not on the allowlist is refused", raises(ai_llm.AiQueryError, ai_llm.embed, "fake-chat", ["x"]))
+for how in ("redirect", 500):
+    fake.STATE["fail"] = how
+    check(f"a server answering {how} raises", raises(ai_llm.AiQueryError, ai_llm.embed, "fake-embed", ["x"]))
+fake.STATE["fail"] = None
+saved = llm_settings.load_llm_config()["local_openai_base_url"]
+llm_settings.save_llm_config({"local_openai_base_url": "http://127.0.0.1:9/v1"})
+check("a server that is down raises", raises(ai_llm.AiQueryError, ai_llm.embed, "fake-embed", ["x"]))
+llm_settings.save_llm_config({"local_openai_base_url": saved})
+
+
+print("2. building an index")
+fake.STATE["embedded"] = 0
+r = call("POST", "bob", T, json={"column": "body", "model": "fake-embed"})
+check("a plain user cannot create an index", r.status_code == 403, (r.status_code, r.text[:200]))
+r = call("POST", "admin", T, json={"column": "nope", "model": "fake-embed"})
+check("an unknown column is 400", r.status_code == 400, (r.status_code, r.text[:200]))
+r = call("POST", "admin", T, json={"column": "body", "model": "fake-chat"})
+check("a model not on the allowlist is 400", r.status_code == 400, (r.status_code, r.text[:200]))
+r = call("POST", "admin", T, json={"column": "id", "model": "fake-embed"})
+check("a column that is not text is 400", r.status_code == 400, (r.status_code, r.text[:200]))
+r = call("POST", "admin", T, json={"column": "body", "model": "fake-embed"})
+check("admin creates an index", r.status_code == 200, (r.status_code, r.text[:300]))
+IID = r.json().get("id") if r.status_code == 200 else None
+vector_index.wait_idle(IID, 60)
+ix = vector_index.get(IID)
+check("the index is ready and searchable", ix and ix["state"] == "ready" and ix["searchable"], ix)
+check("only the 4 distinct, non-empty texts were embedded", ix and ix["texts"] == 4 and fake.STATE["embedded"] == 4, (ix, fake.STATE))
+r = call("POST", "admin", T, json={"column": "body", "model": "fake-embed"})
+check("a second index on the same column is 409", r.status_code == 409, (r.status_code, r.text[:200]))
+hashes, matrix = vector_index.load_vectors(IID)
+check("the vectors load as a matrix, one row per text", len(hashes) == 4 and matrix.shape == (4, len(fake.VOCAB) + 1), matrix.shape)
+check("the index file sits in the metadata folder", os.path.isfile(os.path.join(WH, ".metadata", "vector_index", f"{IID}.parquet")))
+
+print("3. who sees what")
+r = call("GET", "bob", T)
+check("a reader lists the index", r.status_code == 200 and r.json()["indexes"][0]["column"] == "body", (r.status_code, r.text[:300]))
+check("...with the counts (no mask, no filter on the table)", r.json()["indexes"][0].get("texts") == 4, r.text[:300])
+try:
+    tags.create_definition("scoped", "row scoped")
+except ValueError:
+    pass
+tags.set_tag(catalog="warehouse", schema_name="dbo", table_name="tickets", tag_key="scoped", tag_value="")
+RP = row_filters.create_row_policy({"name": "EU only", "tag_key": "scoped", "filter_column": "region", "filter_mode": "custom",
+                                    "filter_expr": "{col} = 'EU'", "except_roles": ["admin"]}, "admin")
+r = call("GET", "bob", T)
+check("a row-filtered reader gets no counts", r.status_code == 200 and "texts" not in r.json()["indexes"][0] and "error" not in r.json()["indexes"][0], r.text[:300])
+check("...admin still does", call("GET", "admin", T).json()["indexes"][0].get("texts") == 4)
+row_filters.delete_row_policy(RP["id"], "admin")
+check("a plain user cannot delete it", call("DELETE", "bob", f"/api/vector-indexes/{IID}").status_code == 403)
+r = call("GET", "bob", "/api/vector-indexes/models")
+check("the allowed models are listed", r.status_code == 200 and r.json().get("models") == ["fake-embed"], r.text[:200])
+
+print("4. refresh after changes")
+fake.STATE["embedded"] = 0
+write_deltalake(f"{WH}/dbo/tickets", pa.table({"id": [7, 8], "body": ["Courier lost my order", "Refund my money back please"],
+                                               "region": ["EU", "EU"]}), mode="append")
+vector_index.refresh_tick()
+vector_index.wait_idle(IID, 60)
+ix = vector_index.get(IID)
+check("only the one new text is embedded", fake.STATE["embedded"] == 1 and ix["texts"] == 5, (fake.STATE, ix))
+before = vector_index.load_vectors(IID)[0]
+from deltalake import DeltaTable  # noqa: E402
+DeltaTable(f"{WH}/dbo/tickets").delete("id = 4")
+vector_index.refresh_tick()
+vector_index.wait_idle(IID, 60)
+after = vector_index.load_vectors(IID)[0]
+check("a text no longer in the table is dropped", len(after) == len(before) - 1 and vector_index.get(IID)["texts"] == 4, (len(before), len(after)))
+fake.STATE["embedded"] = 0
+vector_index.refresh_tick()
+check("nothing changed = nothing embedded", fake.STATE["embedded"] == 0 and vector_index.get(IID)["state"] == "ready")
+
+fake.STATE["fail"] = 500
+write_deltalake(f"{WH}/dbo/tickets", pa.table({"id": [9], "body": ["Wrong invoice"], "region": ["US"]}), mode="append")
+vector_index.refresh_tick()
+vector_index.wait_idle(IID, 60)
+ix = vector_index.get(IID)
+check("a failing refresh keeps the previous index searchable", ix["state"] == "error" and ix["searchable"] and ix["error"], ix)
+check("...and the error names no table value", "Wrong invoice" not in (ix["error"] or ""), ix["error"])
+fake.STATE["fail"] = None
+vector_index.refresh_tick()
+vector_index.wait_idle(IID, 60)
+check("the next refresh catches up", vector_index.get(IID)["state"] == "ready" and vector_index.get(IID)["texts"] == 5, vector_index.get(IID))
+
+print("5. the owner loses the column")
+try:
+    tags.create_definition("pii", "personal")
+except ValueError:
+    pass
+tags.set_tag(catalog="warehouse", schema_name="dbo", table_name="tickets", column_name="body", tag_key="pii", tag_value="name")
+MASK = policies.create_policy({"name": "Hide bodies", "tag_key": "pii", "mask_type": "null", "except_roles": []}, "admin")
+vector_index.refresh_tick()
+vector_index.wait_idle(IID, 60)
+ix = vector_index.get(IID)
+check("a mask on the owner's column sends the index to ERROR, not searchable", ix["state"] == "error" and not ix["searchable"], ix)
+r = call("POST", "admin", "/api/vector-indexes/warehouse/dbo/tickets", json={"column": "body", "model": "fake-embed"})
+check("...and a new index on a masked column is refused", r.status_code in (400, 409), (r.status_code, r.text[:200]))
+policies.delete_policy(MASK["id"], "admin")
+r = call("POST", "admin", f"/api/vector-indexes/{IID}/rebuild")
+check("a rebuild brings it back", r.status_code == 200, (r.status_code, r.text[:200]))
+vector_index.wait_idle(IID, 60)
+check("...searchable again", vector_index.get(IID)["state"] == "ready" and vector_index.get(IID)["searchable"], vector_index.get(IID))
+
+print("6. the cap")
+write_deltalake(f"{WH}/dbo/notes", pa.table({"t": ["late parcel", "refund money", "broken screen", "great service"]}))
+os.environ["VECTOR_INDEX_MAX_ROWS"] = "3"
+r = call("POST", "admin", "/api/vector-indexes/warehouse/dbo/notes", json={"column": "t", "model": "fake-embed"})
+NID = r.json().get("id") if r.status_code == 200 else None
+vector_index.wait_idle(NID, 60)
+ix = vector_index.get(NID)
+check("more texts than the cap: ERROR, nothing searchable", ix and ix["state"] == "error" and not ix["searchable"] and "3" in (ix["error"] or ""), ix)
+os.environ.pop("VECTOR_INDEX_MAX_ROWS")
+
+print("7. dropping the table removes its indexes")
+app_module._purge_dropped_table("warehouse", "dbo", "notes", f"{WH}/dbo/notes", "admin")
+check("the definition is gone", vector_index.get(NID) is None)
+check("...and so is its file", not os.path.exists(os.path.join(WH, ".metadata", "vector_index", f"{NID}.parquet")))
+r = call("DELETE", "admin", f"/api/vector-indexes/{IID}")
+check("admin deletes the tickets index", r.status_code == 200 and vector_index.get(IID) is None, (r.status_code, r.text[:200]))
+r = call("POST", "admin", T, json={"column": "body", "model": "fake-embed"})
+IID = r.json().get("id")
+vector_index.wait_idle(IID, 60)
+
+if __name__ == "__main__" and "--part1" in sys.argv:
+    print("FAILED: " + ", ".join(FAIL) if FAIL else "ALL PASS")
+    sys.exit(1 if FAIL else 0)
+
+# PART2
+
+print("FAILED: " + ", ".join(FAIL) if FAIL else "ALL PASS")
+os._exit(1 if FAIL else 0)

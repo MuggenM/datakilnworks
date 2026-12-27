@@ -66,6 +66,19 @@ reason it does not need to. `file.py::*` covers every function in a file.
 | quality.py::states_for | sqlite | Quality-check store: reads each table's state, filtered to the tables the caller may read |
 | quality.py::run_table | sqlite | Quality-check store: records a run, its results and the table's state; the rules' queries go through `_governed` |
 | quality.py::table_columns | executor | DESCRIBE of the governed `SELECT * ... LIMIT 0` (`_governed_sql`, as the owner): column names and types only |
+| vector_index.py::_build | executor | Search index build: every query of the table is `_governed` (enforce_sql_permissions + govern_sql as the index owner), on a fresh read-only connection; the store write is the index's own row |
+| vector_index.py::table_columns | executor | DESCRIBE of the governed `SELECT * ... LIMIT 0` (as the user / owner): column names and types only |
+| vector_index.py::_remove | sqlite | Search-index store (vector.db): deletes an index's definition; no warehouse data |
+| vector_index.py::_row | sqlite | Search-index store: reads one definition; no warehouse data |
+| vector_index.py::_update | sqlite | Search-index store: updates a definition's state and counts; no warehouse data |
+| vector_index.py::create | sqlite | Search-index store: inserts a definition after the column was checked as the caller (governed DESCRIBE) |
+| vector_index.py::find | sqlite | Search-index store: looks a definition up by table and column; no warehouse data |
+| vector_index.py::gov_state | sqlite | Reads the owner's grants, catalog permissions and principal attributes to hash them; no warehouse data |
+| vector_index.py::indexes_of | sqlite | Search-index store: lists a table's definitions (the route checks the caller may read the table) |
+| vector_index.py::init_db | sqlite | Search-index store: creates its table; no warehouse data |
+| vector_index.py::purge | sqlite | Search-index store: removes the indexes of a dropped table or catalog |
+| vector_index.py::recover_on_start | sqlite | Search-index store: resets builds a restart interrupted; no warehouse data |
+| vector_index.py::refresh_tick | sqlite | Search-index store: lists the definitions to check; each refresh runs through `_build` |
 | quality.py::update_rule | sqlite | Quality-check store: updates a rule row |
 | quality.py::view | sqlite | Quality-check store: reads a table's rules and history; values only for a viewer `show_values` allows |
 | semantics.py::visible_tables | metadata | Lists table names from information_schema.tables and keeps the ones `table_reader` allows; reads no rows |

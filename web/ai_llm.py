@@ -141,7 +141,19 @@ def chat(model: str, text: Optional[str], budget: Budget, system: Optional[str] 
 
 
 def _post(url: str, body: dict, headers: dict, wait: float, budget: Budget) -> str:
-    """One POST, no redirect followed, the whole exchange within `wait` seconds, at most 32 KB read."""
+    """One chat completion: the model's text."""
+    raw = _post_raw(url, body, headers, wait, budget, MAX_ANSWER_BYTES)
+    try:
+        content = json.loads(raw)["choices"][0]["message"]["content"]
+    except (ValueError, KeyError, IndexError, TypeError):
+        raise AiQueryError("the model gave no answer")
+    if not isinstance(content, str):
+        raise AiQueryError("the model gave no answer")
+    return content
+
+
+def _post_raw(url: str, body: dict, headers: dict, wait: float, budget: Budget, max_bytes: int) -> bytes:
+    """One POST, no redirect followed, the whole exchange within `wait` seconds, at most `max_bytes` read."""
     done = threading.Event()
     box: dict = {}
 
@@ -151,7 +163,7 @@ def _post(url: str, body: dict, headers: dict, wait: float, budget: Budget) -> s
                 session.trust_env = False          # no HTTP(S)_PROXY / netrc: values go to the checked address and nowhere else
                 with session.post(url, json=body, headers=headers, timeout=(min(5.0, wait), wait), allow_redirects=False, stream=True) as r:
                     box["status"] = r.status_code
-                    box["raw"] = r.raw.read(MAX_ANSWER_BYTES + 1, decode_content=True) if r.status_code == 200 else b""
+                    box["raw"] = r.raw.read(max_bytes + 1, decode_content=True) if r.status_code == 200 else b""
         except BaseException as e:          # handed to the caller
             box["error"] = e
         finally:
@@ -174,12 +186,49 @@ def _post(url: str, body: dict, headers: dict, wait: float, budget: Budget) -> s
     if status != 200:
         raise AiQueryError(f"the LLM server answered HTTP {status}")
     raw = box["raw"]
-    if len(raw) > MAX_ANSWER_BYTES:
-        raise AiQueryError("the model's answer is larger than 32 KB")
+    if len(raw) > max_bytes:
+        raise AiQueryError(f"the model's answer is larger than {max_bytes // 1024} KB")
+    return raw
+
+
+MAX_EMBED_ANSWER_BYTES = 64 * 1024 * 1024
+
+
+def embed(model: str, texts: list, timeout: float = 120.0) -> list:
+    """One vector per text from the local server's /embeddings, with a model of the `embedding_models` allowlist (vector search).
+    Same address rules as chat(): the checked base URL, no proxy, no redirect. AiQueryError with a reason that names no text."""
+    from web import llm_settings
+
+    cfg = llm_settings.load_llm_config()
+    base = (cfg.get("local_openai_base_url") or "").strip()
+    if not base:
+        raise AiQueryError("no local model server is configured")
     try:
-        content = json.loads(raw)["choices"][0]["message"]["content"]
-    except (ValueError, KeyError, IndexError, TypeError):
-        raise AiQueryError("the model gave no answer")
-    if not isinstance(content, str):
-        raise AiQueryError("the model gave no answer")
-    return content
+        base = llm_settings.check_local_base_url(base)
+    except ValueError as e:
+        raise AiQueryError(str(e))
+    if model not in (cfg.get("embedding_models") or []):
+        raise AiQueryError(f"model '{model}' is not allowed for vector search")
+    texts = [str(t)[:MAX_INPUT_CHARS] for t in texts]
+    if not texts:
+        return []
+    api_key = (cfg.get("local_openai_api_key") or "").strip()
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    budget = Budget(max_calls=1, deadline=time.monotonic() + timeout)
+    try:
+        raw = _post_raw(f"{base}/embeddings", {"model": model, "input": texts}, headers, timeout, budget, MAX_EMBED_ANSWER_BYTES)
+    except requests.exceptions.Timeout:
+        raise AiQueryError(f"the model server did not answer within {timeout:.0f} s")
+    except requests.exceptions.RequestException:
+        raise AiQueryError("the model server is not reachable")
+    try:
+        data = json.loads(raw)["data"]
+        ordered = sorted(data, key=lambda d: d.get("index", 0))
+        vectors = [[float(x) for x in d["embedding"]] for d in ordered]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise AiQueryError("the model server gave no embeddings")
+    if len(vectors) != len(texts) or not vectors or len({len(v) for v in vectors}) != 1 or not vectors[0]:
+        raise AiQueryError("the model server gave no embeddings")
+    return vectors
