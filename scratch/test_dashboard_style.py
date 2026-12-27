@@ -41,6 +41,10 @@ def main():
     check("valid: lower-cased", ds.clean_style({"accent": "#ABCDEF", "palette": ["#112233"]})[0] == {"accent": "#abcdef", "palette": ["#112233"]},
           ds.clean_style({"accent": "#ABCDEF", "palette": ["#112233"]}))
     check("a preset", ds.clean_style({"preset": "ocean"})[0] == {"preset": "ocean"})
+    check("a colour with a trailing newline is refused", refused({"accent": "#abcdef\n", "palette": ["#112233"]})
+          and refused({"accent": "#abcdef", "palette": ["#112233\n"]}))
+    check("...and the published colours never carry one", ds.published_colours({"accent": "#abcdef\n", "palette": ["#112233\n"]}) is None,
+          ds.published_colours({"accent": "#abcdef\n", "palette": ["#112233\n"]}))
     check("None = the fallback", ds.clean_style(None)[0] is None and ds.clean_style({})[0] is None)
     bad = [{"preset": ["ocean"]}, {"preset": {}}, {"accent": "#abc", "palette": ["#112233"]}, {"accent": "red", "palette": ["#112233"]}, {"accent": "#12345g", "palette": ["#112233"]},
            {"accent": "#ffffff; background:url(x)", "palette": ["#112233"]}, {"accent": 5, "palette": ["#112233"]},
@@ -87,6 +91,12 @@ def main():
     check("rights: a viewer cannot change it", cl.put(f"/api/dashboards/{did}/style", json={"style": None}, headers=H("vi")).status_code == 403)
     check("...a plain user cannot change the organisation style", cl.put("/api/dashboard-style", json={"style": None}, headers=H("ed")).status_code == 403)
     check("...a viewer gets the colours", colors("vi") and colors("vi")["accent"] == "#ffff00", colors("vi"))
+    from unittest import mock
+    from web import brand_customization
+    with mock.patch.object(brand_customization, "save_config", lambda config: False):
+        r = cl.put("/api/dashboard-style", json={"style": {"preset": "earth"}}, headers=H("admin"))
+    check("a failed save of the organisation colours says so (no bare 500)", r.status_code == 500
+          and "could not be saved" in (r.json().get("detail") or ""), (r.status_code, r.text[:200]))
     g = cl.get("/api/dashboard-style", headers=H("vi"))
     check("any signed-in user reads the organisation style and the presets", g.status_code == 200 and "presets" in g.json(), g.text[:200])
 

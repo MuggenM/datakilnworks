@@ -16,6 +16,8 @@ api("POST", f"/api/dashboards/{did}/widgets", {"title": "Bars", "type": "bar", "
     "query": "SELECT 'k' || range AS k, range AS v FROM range(4)"})
 api("POST", f"/api/dashboards/{did}/widgets", {"title": "Slices", "type": "pie", "x_col": "k", "y_col": "v",
     "query": "SELECT 'k' || range AS k, range + 1 AS v FROM range(3)"})
+api("POST", f"/api/dashboards/{did}/widgets", {"title": "Bubbles", "type": "bubble", "x_col": "x", "y_col": "y",
+    "query": "SELECT range AS x, range * 2 AS y, range + 3 AS z FROM range(4)"})
 """
 BASE, STUDIO = _ui_studio.self_started("dcui", 8153, SETUP)
 FAIL = []
@@ -44,7 +46,7 @@ CHART = """(title) => {
   if (!inst) return null;
   const o = inst.getOption();
   const s = (o.series || [])[0] || {};
-  return { bar: (s.itemStyle || {}).color, palette: o.color };
+  return { bar: (s.itemStyle || {}).color, border: (s.itemStyle || {}).borderColor, palette: o.color };
 }"""
 
 
@@ -95,6 +97,18 @@ with sync_playwright() as p:
     check("the bars take earth's accent", c and str(c["bar"]).lower() == earth["accent"], (c, earth["accent"]))
     c = chart(page, "Slices")
     check("the pie takes earth's palette", c and [x.lower() for x in (c["palette"] or [])][:len(earth["palette"])] == earth["palette"], c)
+    c = chart(page, "Bubbles")
+    check("the bubbles' edge takes the accent too (it stayed indigo)", c and str(c["border"]).lower() == earth["accent"], (c, earth["accent"]))
+
+    print("the open dashboard follows a change of the organisation's colours")
+    ocean = page.evaluate("async () => (await (await fetch('/api/dashboard-style')).json()).presets.find(p => p.id === 'ocean')")
+    page.evaluate("async () => { const d = Alpine.$data(document.body); await d.loadOrgColours(); d.orgCol.source = 'ocean'; await d.saveOrgColours(); }")
+    page.wait_for_function("(a) => { const d = Alpine.$data(document.body); return d.currentDashboard?.colors?.accent === a; }", arg=ocean["accent"], timeout=20000)
+    page.wait_for_timeout(500)
+    c = chart(page, "Bars")
+    check("the open dashboard is redrawn in the new colours without a reload", c and str(c["bar"]).lower() == ocean["accent"], (c, ocean["accent"]))
+    page.evaluate("async () => { const d = Alpine.$data(document.body); d.orgCol.source = 'earth'; await d.saveOrgColours(); }")
+    page.wait_for_function("(a) => Alpine.$data(document.body).currentDashboard?.colors?.accent === a", arg=earth["accent"], timeout=20000)
 
     print("the dashboard's own colours")
     page.locator("[data-testid=dash-colours]").click()

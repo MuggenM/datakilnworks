@@ -6,7 +6,7 @@ style wins, else the organisation's (brand_config.json, key dashboard_style), el
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
-_HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
+_HEX = re.compile(r"#[0-9a-fA-F]{6}")     # always .fullmatch: `$` also matches before a trailing newline
 MAX_PALETTE = 8
 LIGHT_BG, DARK_BG = "#ffffff", "#0f172a"
 MIN_CONTRAST = 3.0
@@ -41,7 +41,7 @@ def contrast(a: str, b: str) -> float:
 
 
 def _colour(value: Any, what: str) -> str:
-    if not isinstance(value, str) or not _HEX.match(value):
+    if not isinstance(value, str) or not _HEX.fullmatch(value):
         raise ValueError(f"{what} must be a colour written as #rrggbb")
     return value.lower()
 
@@ -117,8 +117,8 @@ def published_colours(style: Any) -> Optional[Dict[str, Any]]:
     if not isinstance(style, dict) or not isinstance(style.get("palette"), list):
         return None
     accent = style.get("accent")
-    palette = [c.lower() for c in style["palette"] if isinstance(c, str) and _HEX.match(c)]
-    if not (isinstance(accent, str) and _HEX.match(accent)) or not palette:
+    palette = [c.lower() for c in style["palette"] if isinstance(c, str) and _HEX.fullmatch(c)]
+    if not (isinstance(accent, str) and _HEX.fullmatch(accent)) or not palette:
         return None
     return {"accent": accent.lower(), "palette": palette}
 

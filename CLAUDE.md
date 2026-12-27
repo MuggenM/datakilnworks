@@ -635,7 +635,7 @@ docker compose exec datakilnworks-studio python scratch/test_sql_native_inferenc
   published app carries the RESOLVED `style` `{accent, palette}` (`portal_publish._style`; the publisher's change signature includes
   `brand_config.json`), and `portal_apps._public_app` reads it with `published_colours` (no 8-colour limit: the Default has 15) and never the
   organisation setting (the portal's folder is read-only; `brand_customization.load_config` makes directories). The renderers (`dashColors` +
-  `renderChart` in index.html, `safeColors` in embed.html, `appAccent` in portal.js) take only `^#[0-9a-f]{6}$` values. UI: the dashboard's
+  `renderChart` in index.html, `safeColors` in embed.html, `appAccent` in portal.js) take only `^#[0-9a-f]{6}$` values (server side `_HEX.fullmatch`: `$` alone let a trailing newline through); chart edges follow the accent (`accentBorder`; the Default keeps #818cf8), saving the organisation's colours redraws an open dashboard that follows them, and a failed save of them is a 500 with a reason. UI: the dashboard's
   *Colours* button (`colDlg`, `dash-colours`) and the Branding tab's card (`orgCol`, `org-colours`; the settings dialog keeps its tab in its
   own `x-data`, so tests click `settings-tab-branding`). Tests: `scratch/test_dashboard_style.py`, `scratch/verify_dashboard_colours_ui.py`
   (`dcui` on 8153), the style check in `verify_portal_ui.py`.
