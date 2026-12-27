@@ -2,12 +2,12 @@
 (texts sharing words point the same way), POST /v1/chat/completions records the prompt and answers fixed SQL. `STATE` counts the
 texts embedded, can make the server fail (`fail`: an HTTP status, or "redirect") and records chat prompts.
     from _fake_embeddings import start, STATE; base = start()   # http://127.0.0.1:<port>/v1"""
-import json, threading
+import json, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 VOCAB = ["late", "delivery", "parcel", "week", "arrived", "promised", "date", "refund", "money", "back", "price", "broken", "screen",
          "damaged", "box", "thanks", "great", "service", "friendly", "slow", "courier", "lost", "missing", "order", "invoice", "wrong"]
-STATE = {"embedded": 0, "calls": 0, "fail": None, "prompts": [], "answer": "SELECT 1 AS x"}
+STATE = {"embedded": 0, "calls": 0, "attempts": 0, "fail": None, "nan": False, "delay": 0.0, "prompts": [], "answer": "SELECT 1 AS x"}
 
 
 def vector(text: str):
@@ -34,6 +34,10 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        if self.path.endswith("/embeddings"):
+            STATE["attempts"] += 1           # every embedding request, failed ones too
+            if STATE["delay"]:
+                time.sleep(STATE["delay"])
         fail = STATE["fail"]
         if fail == "redirect":
             self.send_response(302)
@@ -49,7 +53,9 @@ class _Handler(BaseHTTPRequestHandler):
             STATE["embedded"] += len(texts)
             STATE["calls"] += 1
             return self._answer(200, {"object": "list", "model": body.get("model"),
-                                      "data": [{"object": "embedding", "index": i, "embedding": vector(t)} for i, t in enumerate(texts)]})
+                                      "data": [{"object": "embedding", "index": i,
+                                                "embedding": [float("nan")] * len(vector(t)) if STATE["nan"] else vector(t)}
+                                               for i, t in enumerate(texts)]})
         if self.path.endswith("/chat/completions"):
             STATE["prompts"].append(body.get("messages") or [])
             return self._answer(200, {"choices": [{"message": {"role": "assistant", "content": "```sql\n" + STATE["answer"] + "\n```"},
