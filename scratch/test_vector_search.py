@@ -250,9 +250,9 @@ r = sql("admin", "SELECT * FROM vector_search('hr.dbo.notes', 't', 'late parcel'
 check("...admin reads it", r.get("success") and r["rows"] and r["rows"][0]["t"] == "late parcel", r)
 
 print("10. only in the SQL editor")
-for client in ("dashboard", "dashboard-param", "job", "alert", "app", "notebook", "genie", "pg_wire", "quality", "sql"):
-    g = gateway.govern_sql(Q, ADMIN, client=client)
-    check(f"client {client} refuses it", g.blocked and "only in the SQL editor" in g.blocked and not g.blocked_by_policy, g.blocked)
+for path_client in ("dashboard", "dashboard-param", "job", "alert", "app", "notebook", "genie", "pg_wire", "quality", "sql"):
+    g = gateway.govern_sql(Q, ADMIN, client=path_client)
+    check(f"client {path_client} refuses it", g.blocked and "only in the SQL editor" in g.blocked and not g.blocked_by_policy, g.blocked)
 r = sql("admin", Q, client="NOTEBOOK_SANDBOX")
 check("the sandbox door refuses it", not r.get("success") and "only in the SQL editor" in (r.get("error") or ""), r)
 r = sql("admin", "select ID from VECTOR_SEARCH('warehouse.dbo.tickets', 'body', 'late', 1)", client="NOTEBOOK_SANDBOX")
@@ -310,6 +310,46 @@ out = genie.ask_genie(None, "which tickets say the parcel arrived late", provide
 sp = system_prompt_of_last_ask()
 check("a failing lookup adds nothing and the question is still answered", sp and "Rows that match the question" not in sp and out, (sp[-300:], str(out)[:200]))
 _ls.save_llm_config({"embedding_models": ["fake-embed"]})
+
+print("13. final review")
+r = sql("admin", "SELECT 'vector_search' AS word -- vector_search in a comment")
+check("a query that only mentions the word runs (string, comment)", r.get("success") and r["rows"][0]["word"] == "vector_search", r)
+g = gateway.govern_sql("SELECT 1 AS n /* vector_search */", ADMIN, client="dashboard")
+check("...on every path", not g.blocked, g.blocked)
+os.makedirs(f"{WH}/dbo", exist_ok=True)
+write_deltalake(f"{WH}/dbo/vector_search_log", pa.table({"note": ["late parcel again", "great service"]}))
+r = call("POST", "admin", "/api/vector-indexes/warehouse/dbo/vector_search_log", json={"column": "note", "model": "fake-embed"})
+vector_index.wait_idle(r.json().get("id"), 60)
+ix = vector_index.find("warehouse.dbo.vector_search_log", "note")
+check("a table whose name contains the word can be indexed", ix and ix["state"] == "ready", ix)
+for text in ("CREATE TABLE warehouse.dbo.vs_copy AS SELECT * FROM vector_search('warehouse.dbo.tickets', 'body', 'late', 2)",
+             "INSERT INTO warehouse.dbo.tickets SELECT id, body, region FROM vector_search('warehouse.dbo.tickets', 'body', 'late', 1)"):
+    r = sql("admin", text)
+    check(f"a write that reads vector_search is refused: {text[:24]}", not r.get("success") and "plain query" in (r.get("error") or ""), r)
+import pyarrow.parquet as _pq  # noqa: E402
+_real_read = _pq.read_table
+
+
+class _NoListColumn:
+    def __init__(self, col): self._col = col
+    def to_pylist(self): raise AssertionError("vectors materialised as Python lists")
+    def __getattr__(self, name): return getattr(self._col, name)
+
+
+class _Table:
+    def __init__(self, t): self._t = t
+    def column(self, name): return _NoListColumn(self._t.column(name)) if name == "v" else self._t.column(name)
+    def __getattr__(self, name): return getattr(self._t, name)
+
+
+_pq.read_table = lambda *a, **k: _Table(_real_read(*a, **k))
+try:
+    hashes, matrix = vector_index.load_vectors(vector_index.find("warehouse.dbo.tickets", "body")["id"])
+    ok = len(hashes) == matrix.shape[0] and matrix.dtype.name == "float32"
+except AssertionError as exc:
+    ok = str(exc)
+_pq.read_table = _real_read
+check("vectors are loaded as one numpy block, never as Python lists", ok is True, ok)
 
 print("FAILED: " + ", ".join(FAIL) if FAIL else "ALL PASS")
 os._exit(1 if FAIL else 0)

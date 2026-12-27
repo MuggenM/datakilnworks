@@ -289,17 +289,31 @@ def load_vectors(index_id: str):
     hashes = t.column("h").to_pylist()
     if not hashes:
         return [], np.zeros((0, 0), dtype=np.float32)
-    matrix = np.asarray(t.column("v").to_pylist(), dtype=np.float32)
+    matrix = _matrix(t.column("v"), len(hashes))
     norms = np.linalg.norm(matrix, axis=1, keepdims=True)
     norms[norms == 0] = 1.0
     return hashes, matrix / norms
+
+
+def _matrix(column, rows: int):
+    """The vectors of a list<float32> column as one float32 numpy block (rows x dim), without Python lists."""
+    import numpy as np
+    import pyarrow as pa
+    arr = column.combine_chunks() if hasattr(column, "combine_chunks") else column
+    flat = arr.flatten().to_numpy(zero_copy_only=False).astype(np.float32, copy=False)
+    if rows == 0:
+        return np.zeros((0, 0), dtype=np.float32)
+    return flat.reshape(rows, flat.size // rows)
 
 
 def _write(index_id: str, hashes: List[str], vectors: List[List[float]], dim: int) -> None:
     import pyarrow as pa
     import pyarrow.parquet as pq
     os.makedirs(_dir(), exist_ok=True)
-    table = pa.table({"h": pa.array(hashes, pa.string()), "v": pa.array(vectors, pa.list_(pa.float32(), dim))})
+    import numpy as np
+    block = np.asarray(vectors, dtype=np.float32).reshape(len(hashes), dim) if hashes else np.zeros((0, dim), dtype=np.float32)
+    table = pa.table({"h": pa.array(hashes, pa.string()),
+                      "v": pa.FixedSizeListArray.from_arrays(pa.array(block.reshape(-1), pa.float32()), dim)})
     tmp = os.path.join(_dir(), f".{index_id}.{uuid.uuid4().hex}.tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "wb") as f:
@@ -307,13 +321,14 @@ def _write(index_id: str, hashes: List[str], vectors: List[List[float]], dim: in
     os.replace(tmp, file_of(index_id))
 
 
-def _existing(index_id: str) -> Dict[str, List[float]]:
+def _existing(index_id: str) -> Dict[str, Any]:
     import pyarrow.parquet as pq
     path = file_of(index_id)
     if not os.path.isfile(path):
         return {}
     t = pq.read_table(path)
-    return dict(zip(t.column("h").to_pylist(), t.column("v").to_pylist()))
+    hashes = t.column("h").to_pylist()
+    return dict(zip(hashes, _matrix(t.column("v"), len(hashes)))) if hashes else {}
 
 
 # ---------------------------------------------------------------- build and refresh

@@ -554,7 +554,7 @@ spec:
   AI) and is refreshed after writes, embedding only new texts. `SELECT * FROM vector_search('catalog.schema.table', 'column', 'what you
   look for', 10)` in the SQL editor answers the closest rows with a `score`; Ask Data adds the rows that match a question to its prompt.
   Results follow the reader's rights, masks and row filters: a hidden row never appears and never takes part in the ranking, a masked
-  column cannot be searched. The index is built with its owner's rights; it works in the SQL editor and Ask Data only.
+  column cannot be searched. The index is built with its owner's rights; it works in the SQL editor (in a plain query, not in a write) and Ask Data only.
 
 ### 27. 📂 Volumes & File Ingestion (automatic file loading)
 * **Volumes** (`/Volumes/<catalog>/<schema>/<volume>/`): create, browse (open folders such as `_quarantine`; a quarantined file can be previewed in its original format), upload (into the open folder), download, preview and delete files (download: anyone with READ on the catalog, sent as an attachment, audited `VOLUME_DOWNLOAD`, no link is followed); admins and power users can delete a volume with its files (*Delete volume*; refused while an ingestion pipeline reads it); paths are traversal-guarded and stored under `warehouse/volumes/`.

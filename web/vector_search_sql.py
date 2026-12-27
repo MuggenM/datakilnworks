@@ -54,7 +54,7 @@ def mentions(sql: str) -> bool:
             return True
         if any(str(n.this).lower() == "vector_search" for n in tree.find_all(exp.Anonymous)):
             return True
-    return "vector_search" in sql.lower()
+    return False
 
 
 _VS = getattr(exp, "VectorSearch", exp.Anonymous)        # sqlglot reads the call as BigQuery's VECTOR_SEARCH node
@@ -189,6 +189,9 @@ def expand(sql: str, principal, client: str) -> str:
     if len(trees) != 1 or trees[0] is None:
         raise VectorSearchError("vector_search works in a single statement")
     tree = trees[0]
+    if not isinstance(tree, (exp.Select, exp.Union, exp.Intersect, exp.Except)):
+        # a write would copy the rows without their column tags (tag propagation and lineage read the user's text, not the expansion)
+        raise VectorSearchError("vector_search works only in a plain query (SELECT); copy its rows with a separate statement")
     calls = _calls(tree)
     if not calls or any(True for n in tree.walk() if _is_call(n) and not isinstance(n.parent, exp.Table)):
         raise VectorSearchError("vector_search can only be used in FROM, like a table")
