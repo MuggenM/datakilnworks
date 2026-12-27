@@ -418,7 +418,8 @@ docker compose exec datakilnworks-studio python scratch/test_sql_native_inferenc
   `scratch/test_sql_ddl.py` (an uncaught exception there hangs in Ray's excepthook and looks like a lost GCS). **Schemas**: the catalog tree lists every plain top-level folder of a catalog (`scan_all_catalogs_and_tables`; not a table folder, hidden or
   reserved name), so an empty schema shows; `CREATE SCHEMA [IF NOT EXISTS] [c.]s` on a local catalog is handled in `execute_sql`
   (`_execute_create_schema`, before governance, like RESTORE) = the New schema dialog's rule and folder (`create_catalog_schema`, which
-  refuses reserved names); on DuckDB alone it lived in memory only. In sqlglot a schema name is a `Table` with `this=None`: governance's
+  refuses reserved names); on DuckDB alone it lived in memory only. `DROP SCHEMA [IF EXISTS] [c.]s` likewise (`_drop_empty_schema`): only an EMPTY folder
+  is removed (a table or file in it = refused, CASCADE too; tables go with DROP TABLE), never `dbo` or a reserved name, with the schema's grants. In sqlglot a schema name is a `Table` with `this=None`: governance's
   table walk skips those (it raised, so a masked user's CREATE / DROP SCHEMA was "could not be verified"). Test: `scratch/test_empty_schemas.py`.
 
 - **Predictions are the model's own or an error** (`serving.score_model`, `PredictionError` = 422; the SQL functions in `ai_sql.py` raise,
