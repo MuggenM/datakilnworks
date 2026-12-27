@@ -57,7 +57,14 @@ class _Handler(BaseHTTPRequestHandler):
         self._answer(404, {"error": "unknown"})
 
 
-def start() -> str:
-    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+def start(port: int = 0) -> str:
+    server = ThreadingHTTPServer(("127.0.0.1", port), _Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return f"http://127.0.0.1:{server.server_address[1]}/v1"
+
+
+if __name__ == "__main__":                 # inside a throwaway studio: python _fake_embeddings.py <port>
+    import sys, time
+    start(int(sys.argv[1]))
+    while True:
+        time.sleep(3600)

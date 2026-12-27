@@ -72,6 +72,7 @@ reason it does not need to. `file.py::*` covers every function in a file.
 | vector_index.py::_row | sqlite | Search-index store: reads one definition; no warehouse data |
 | vector_index.py::_update | sqlite | Search-index store: updates a definition's state and counts; no warehouse data |
 | vector_index.py::create | sqlite | Search-index store: inserts a definition after the column was checked as the caller (governed DESCRIBE) |
+| vector_index.py::all_searchable | sqlite | Search-index store: lists the searchable definitions; Ask Data keeps only the tables the asker may read, and each lookup is governed |
 | vector_index.py::find | sqlite | Search-index store: looks a definition up by table and column; no warehouse data |
 | vector_index.py::gov_state | sqlite | Reads the owner's grants, catalog permissions and principal attributes to hash them; no warehouse data |
 | vector_index.py::indexes_of | sqlite | Search-index store: lists a table's definitions (the route checks the caller may read the table) |

@@ -2530,6 +2530,10 @@
                   <i class="ph ph-seal-check"></i>
                   <span>Quality</span>
                 </button>
+                <button @click="activeCatalogTab = 'vector'; loadVectorIndexes()" data-testid="tab-vector" :class="activeCatalogTab === 'vector' ? 'border-b-2 border-dbx-blue text-white' : 'text-slate-400 hover:text-slate-200'" class="py-2.5 transition flex items-center space-x-1.5">
+                  <i class="ph ph-magnifying-glass-plus"></i>
+                  <span>Search index</span>
+                </button>
                 <button x-show="currentUser?.role === 'admin' || isCatalogOwner(selectedTable?.catalog)" 
                         @click="activeCatalogTab = 'permissions'; fetchCatalogPermissions(selectedTable?.catalog || 'warehouse')" 
                         :class="activeCatalogTab === 'permissions' ? 'border-b-2 border-dbx-blue text-white font-semibold' : 'text-slate-400 hover:text-slate-200'" 
@@ -2794,6 +2798,47 @@
                             <span x-show="qc.scheduleSaved" data-testid="qc-schedule-saved" class="qc-pass">Saved.</span>
                           </div>
                         </div>
+                      </div>
+                    </div>
+                  </template>
+                </div>
+                <div x-show="activeCatalogTab === 'vector'" class="max-w-5xl space-y-3 text-xs" data-testid="vector-panel">
+                  <p class="qc-text">Search a text column by meaning: <code class="font-mono">SELECT * FROM vector_search('<span x-text="semTableRef()"></span>', 'column', 'what you look for', 10)</code> in the SQL editor finds the closest rows, and Ask Data uses the index to find rows that match a question. Results follow your rights, masks and row filters. The index is built and refreshed with its owner's rights.</p>
+                  <div x-show="vx.loading && !vx.data" class="qc-text">Loading...</div>
+                  <div x-show="vx.error" class="text-rose-700 dark:text-rose-300" x-text="vx.error" data-testid="vector-error"></div>
+                  <template x-if="vx.data">
+                    <div class="space-y-3">
+                      <div x-show="!vx.data.indexes.length" class="qc-text" data-testid="vector-none">This table has no search index yet.</div>
+                      <template x-for="ix in vx.data.indexes" :key="ix.id">
+                        <div class="border border-dbx-border rounded-lg bg-dbx-panel p-3 flex flex-wrap items-center gap-3" data-testid="vector-index">
+                          <span class="qc-text font-mono font-semibold" x-text="ix.column"></span>
+                          <span class="qc-text" x-text="'model ' + ix.model"></span>
+                          <span data-testid="vector-state" class="font-mono font-bold" :class="ix.state === 'ready' ? 'qc-pass' : (ix.state === 'error' || ix.state === 'stale' ? 'qc-fail' : 'qc-error')" x-text="ix.state"></span>
+                          <span class="qc-text" x-show="ix.texts !== undefined && ix.texts !== null" x-text="ix.texts + ' texts'"></span>
+                          <span class="qc-text" x-show="(ix.state === 'building' || ix.state === 'refreshing') && ix.progress && ix.progress.total" x-text="'embedded ' + ix.progress.done + ' of ' + ix.progress.total"></span>
+                          <span class="qc-text" x-show="ix.refreshed_at" x-text="'refreshed ' + isoWhen(ix.refreshed_at)"></span>
+                          <span class="qc-text" x-text="'owner ' + ix.owner"></span>
+                          <span class="qc-text" x-show="ix.state !== 'ready' && !ix.searchable">Not searchable.</span>
+                          <span class="text-rose-700 dark:text-rose-300 w-full" x-show="ix.error" x-text="ix.error" data-testid="vector-index-error"></span>
+                          <div class="ml-auto flex gap-2" x-show="vx.data.can_manage">
+                            <button @click="rebuildVectorIndex(ix)" data-testid="vector-rebuild" class="px-2.5 py-1 border border-dbx-border rounded qc-text hover:bg-dbx-hover">Rebuild</button>
+                            <button @click="deleteVectorIndex(ix)" data-testid="vector-delete" class="px-2.5 py-1 border border-dbx-border rounded text-rose-700 dark:text-rose-300 hover:bg-dbx-hover">Delete</button>
+                          </div>
+                        </div>
+                      </template>
+                      <div x-show="vx.data.can_manage" class="border border-dbx-border rounded-lg bg-dbx-panel p-3 flex flex-wrap items-end gap-3">
+                        <label class="space-y-1"><span class="block qc-text font-semibold">Text column</span>
+                          <select x-model="vx.column" data-testid="vector-column" class="bg-slate-950 border border-dbx-border rounded px-2 py-1 text-slate-200 font-mono">
+                            <option value="">choose...</option>
+                            <template x-for="col in (selectedTable?.columns || []).filter(c => /(char|text|string|utf8)/i.test(String(c.type || c.data_type || '')))" :key="col.name"><option :value="col.name" x-text="col.name"></option></template>
+                          </select></label>
+                        <label class="space-y-1"><span class="block qc-text font-semibold">Embedding model</span>
+                          <select x-model="vx.model" data-testid="vector-model" class="bg-slate-950 border border-dbx-border rounded px-2 py-1 text-slate-200 font-mono">
+                            <option value="">choose...</option>
+                            <template x-for="m in vx.data.models" :key="m"><option :value="m" x-text="m"></option></template>
+                          </select></label>
+                        <button @click="createVectorIndex()" :disabled="vx.saving || !vx.column || !vx.model" data-testid="vector-create" class="px-3 py-1 bg-dbx-blue hover:bg-dbx-blue/90 disabled:opacity-40 text-white rounded font-semibold">Create index</button>
+                        <span x-show="!vx.data.models.length" class="qc-text">No embedding model is allowed yet: an administrator adds one in Platform Settings &gt; AI.</span>
                       </div>
                     </div>
                   </template>
@@ -17254,6 +17299,12 @@
             </div>
             <label class="block text-slate-700 dark:text-slate-300 font-bold uppercase text-[10px]">Models ai_query may use (one per line)</label>
             <textarea x-model="llmConfig.ai_query_models_text" rows="3" placeholder="model-id" class="w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-dbx-border rounded-lg px-3 py-1.5 text-slate-900 dark:text-white font-mono text-xs focus:outline-none focus:border-indigo-500"></textarea>
+            <label class="block text-slate-700 dark:text-slate-300 font-bold uppercase text-[10px]">Embedding models for vector search (one per line)</label>
+            <textarea x-model="llmConfig.embedding_models_text" data-testid="embedding-models" rows="2" placeholder="nomic-embed-text" class="w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-dbx-border rounded-lg px-3 py-1.5 text-slate-900 dark:text-white font-mono text-xs focus:outline-none focus:border-indigo-500"></textarea>
+            <div class="flex items-center gap-2">
+              <button type="button" @click="testEmbeddingModel()" :disabled="embedTest.testing" data-testid="embedding-test" class="px-2 py-0.5 bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded text-[10px] font-semibold">Test first embedding model</button>
+              <span x-show="embedTest.message" data-testid="embedding-test-result" class="text-[10px]" :class="embedTest.ok ? 'text-emerald-700 dark:text-emerald-300' : 'text-rose-700 dark:text-rose-300'" x-text="embedTest.message"></span>
+            </div>
             <div class="flex items-center justify-between pt-1">
               <button type="button" x-show="llmConfig.local_openai_api_key_set" @click="clearLlmKey('local_openai')" class="text-[10px] text-rose-500 hover:text-rose-600 font-medium">Remove Key</button>
               <span x-show="!llmConfig.local_openai_api_key_set" class="text-[10px] text-slate-400">No key</span>
@@ -19583,6 +19634,8 @@
         activeCatalogTab: 'schema',
         semKnow: { open: false, loading: false, error: '', data: null, tab: 'examples', form: { kind: 'examples', id: null }, formOpen: false, saving: false, test: { running: false, result: '', error: '' } },
         semDesc: { loading: false, error: '', data: null, edit: { description: '', synonyms: '', columns: {} }, saving: false, saved: false, ref: '' },
+        embedTest: { testing: false, ok: false, message: '' },
+        vx: { loading: false, error: '', data: null, ref: '', saving: false, column: '', model: '', timer: null },
         qc: { loading: false, error: '', data: null, ref: '', saving: false, running: false, scheduleSaved: false,
               form: { kind: 'row_count', column: '', min: '', max: '', max_pct: '', values: '', max_hours: '', condition: '', on_load: 'off' },
               sched: { kind: 'off', every: 6, time: '06:00', cron: '', enabled: true, notifications: [] } },
@@ -19822,6 +19875,7 @@
           local_openai_api_key_set: false,
           ai_query_models: [],
           ai_query_models_text: '',
+          embedding_models_text: '',
           default_provider: 'auto',
           default_model: '',
           auto_load_models: true
@@ -23291,6 +23345,7 @@
               if (data.success && data.config) {
                 this.llmConfig = Object.assign({}, this.llmConfig, data.config);
                 this.llmConfig.ai_query_models_text = (data.config.ai_query_models || []).join('\n');
+                this.llmConfig.embedding_models_text = (data.config.embedding_models || []).join('\n');
                 // Trigger non-intrusive live check for local inference and configured keys
                 this.testLlmProvider('ollama', true);
                 this.testLlmProvider('lmstudio', true);
@@ -23310,7 +23365,8 @@
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(Object.assign({}, this.llmConfig, {
-                ai_query_models: (this.llmConfig.ai_query_models_text || '').split('\n').map(s => s.trim()).filter(Boolean)
+                ai_query_models: (this.llmConfig.ai_query_models_text || '').split('\n').map(s => s.trim()).filter(Boolean),
+                embedding_models: (this.llmConfig.embedding_models_text || '').split('\n').map(s => s.trim()).filter(Boolean)
               }))
             });
             if (!res.ok) {
@@ -23323,6 +23379,7 @@
               if (data.success && data.config) {
                 this.llmConfig = Object.assign({}, this.llmConfig, data.config);
                 this.llmConfig.ai_query_models_text = (data.config.ai_query_models || []).join('\n');
+                this.llmConfig.embedding_models_text = (data.config.embedding_models || []).join('\n');
                 if (this.fetchGenieConfig) this.fetchGenieConfig();
                 if (this.playgroundFetchModels) this.playgroundFetchModels();
               }
@@ -25851,6 +25908,73 @@
             this.qcStates = await res.json();
           } catch (e) { /* the dots are a hint only */ }
         },
+        async testEmbeddingModel() {
+          const model = (this.llmConfig.embedding_models_text || '').split('\n').map(s => s.trim()).filter(Boolean)[0];
+          if (!model) { this.embedTest = { testing: false, ok: false, message: 'Add an embedding model first (and save).' }; return; }
+          this.embedTest = { testing: true, ok: false, message: '' };
+          try {
+            const res = await fetch('/api/vector-indexes/test-model', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model }) });
+            const data = await res.json().catch(() => ({}));
+            this.embedTest = res.ok ? { testing: false, ok: true, message: `${model} works: ${data.dimension} numbers per text.` }
+                                    : { testing: false, ok: false, message: typeof data.detail === 'string' ? data.detail : 'The test failed.' };
+          } catch (e) {
+            this.embedTest = { testing: false, ok: false, message: 'The test failed.' };
+          }
+        },
+
+        vxPath(ref) { return '/api/vector-indexes/' + ref.split('.').map(encodeURIComponent).join('/'); },
+
+        async loadVectorIndexes() {
+          const ref = this.semTableRef();
+          if (!ref) return;
+          const epoch = this.authEpoch;
+          if (this.vx.ref !== ref) { this.vx.data = null; this.vx.column = ''; this.vx.model = ''; }
+          this.vx.ref = ref; this.vx.loading = true; this.vx.error = '';
+          try {
+            const res = await fetch(this.vxPath(ref));
+            const data = await res.json().catch(() => ({}));
+            if (epoch !== this.authEpoch || ref !== this.semTableRef()) return;
+            if (!res.ok) { this.vx.error = data.detail || 'Could not load the search indexes.'; return; }
+            this.vx.data = data;
+            clearTimeout(this.vx.timer);
+            if ((data.indexes || []).some(ix => ix.state === 'building' || ix.state === 'refreshing')) {
+              this.vx.timer = setTimeout(() => { if (this.activeCatalogTab === 'vector') this.loadVectorIndexes(); }, 2000);
+            }
+          } catch (e) {
+            this.vx.error = 'Could not load the search indexes.';
+          } finally {
+            this.vx.loading = false;
+          }
+        },
+
+        async vxAction(method, url, body) {
+          this.vx.saving = true; this.vx.error = '';
+          try {
+            const res = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) { this.vx.error = typeof data.detail === 'string' ? data.detail : 'The search index could not be changed.'; return false; }
+            return true;
+          } finally {
+            this.vx.saving = false;
+          }
+        },
+
+        async createVectorIndex() {
+          const ref = this.semTableRef();
+          if (await this.vxAction('POST', this.vxPath(ref), { column: this.vx.column, model: this.vx.model })) {
+            this.vx.column = ''; await this.loadVectorIndexes();
+          }
+        },
+
+        async rebuildVectorIndex(ix) {
+          if (await this.vxAction('POST', `/api/vector-indexes/${encodeURIComponent(ix.id)}/rebuild`)) await this.loadVectorIndexes();
+        },
+
+        async deleteVectorIndex(ix) {
+          if (!confirm(`Delete the search index on ${ix.column}?`)) return;
+          if (await this.vxAction('DELETE', `/api/vector-indexes/${encodeURIComponent(ix.id)}`)) await this.loadVectorIndexes();
+        },
+
         async loadQuality(keepSchedule = false) {
           const ref = this.semTableRef();
           if (!ref) return;
@@ -25989,6 +26113,7 @@
               } else if (this.activeCatalogTab === 'quality') {
                 this.loadQuality();
               }
+              if (this.activeCatalogTab === 'vector') this.loadVectorIndexes();
               const catKey = catalog || 'warehouse';
               this.recordRecent('table', `${catKey}.${schemaName}.${tableName}`, tableName, `${catKey} > ${schemaName}`, {
                 catalog: catKey,

@@ -278,6 +278,38 @@ r = sql("admin", "SELECT count(*) AS n FROM vector_search('warehouse.dbo.tickets
 check("no word in common still ranks (vectors, not words)", r.get("success"), r)
 
 # PART3
+print("12. Ask Data finds matching rows")
+from web import genie  # noqa: E402
+genie.OLLAMA_CANDIDATE_HOSTS[:] = []
+genie.LMSTUDIO_CANDIDATE_HOSTS[:] = []
+PAT = auth.create_user("pat", "patpassword1234", "Pat", "power_user")
+
+
+def system_prompt_of_last_ask():
+    msgs = fake.STATE["prompts"][-1] if fake.STATE["prompts"] else []
+    return next((m.get("content") or "" for m in msgs if m.get("role") == "system"), "")
+
+
+fake.STATE["prompts"].clear()
+genie.ask_genie(None, "which tickets say the parcel arrived late", provider=genie.LOCAL_PROVIDER, model="fake-chat",
+                user="admin", is_admin=True, principal=ADMIN)
+sp = system_prompt_of_last_ask()
+check("the prompt carries the rows that match the question", "Rows that match the question" in sp and "The parcel arrived a week after" in sp, sp[-1500:])
+check("...named by table and column", "warehouse.dbo.tickets" in sp.split("Rows that match the question")[-1] and "body" in sp.split("Rows that match the question")[-1], sp[-800:])
+MASK = policies.create_policy({"name": "Hide bodies from power users", "tag_key": "pii", "mask_type": "null", "except_roles": ["admin"]}, "admin")
+fake.STATE["prompts"].clear()
+genie.ask_genie(None, "which tickets say the parcel arrived late", provider=genie.LOCAL_PROVIDER, model="fake-chat",
+                user="pat", is_admin=False, principal=auth.get_user_by_username("pat"))
+sp = system_prompt_of_last_ask()
+check("a user the column is masked for gets no matching rows", sp and "Rows that match the question" not in sp and "parcel arrived a week" not in sp.lower(), sp[-800:])
+policies.delete_policy(MASK["id"], "admin")
+_ls.save_llm_config({"embedding_models": []})
+fake.STATE["prompts"].clear()
+out = genie.ask_genie(None, "which tickets say the parcel arrived late", provider=genie.LOCAL_PROVIDER, model="fake-chat",
+                      user="admin", is_admin=True, principal=ADMIN)
+sp = system_prompt_of_last_ask()
+check("a failing lookup adds nothing and the question is still answered", sp and "Rows that match the question" not in sp and out, (sp[-300:], str(out)[:200]))
+_ls.save_llm_config({"embedding_models": ["fake-embed"]})
 
 print("FAILED: " + ", ".join(FAIL) if FAIL else "ALL PASS")
 os._exit(1 if FAIL else 0)

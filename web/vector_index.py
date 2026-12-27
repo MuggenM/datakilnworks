@@ -137,6 +137,14 @@ def find(ref: str, column: str) -> Optional[Dict[str, Any]]:
     return _plain(r) if r else None
 
 
+def all_searchable() -> List[Dict[str, Any]]:
+    if not os.path.exists(_db_path()):
+        return []
+    with _conn() as c:
+        return [_plain(r) for r in c.execute("SELECT * FROM vector_indexes WHERE searchable = 1 ORDER BY catalog, schema_name, "
+                                             "table_name, column_name").fetchall()]
+
+
 def indexes_of(ref: str) -> List[Dict[str, Any]]:
     cat, sch, tbl = parse_ref(ref)
     with _conn() as c:
@@ -620,6 +628,22 @@ async def _http(fn, *args):
 @router.get("/api/vector-indexes/models")
 async def vector_models(user: Dict[str, Any] = Depends(get_current_user)):
     return {"models": await _http(allowed_models)}
+
+
+@router.post("/api/vector-indexes/test-model")
+async def vector_test_model(payload: Dict[str, Any] = Body(...), user: Dict[str, Any] = Depends(get_current_user)):
+    """Admin: embeds one word with a model of the allowlist (as saved) and answers the vector's length."""
+    from web import ai_llm
+    if user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Only administrators can test the embedding models")
+    model = str((payload or {}).get("model") or "")
+
+    def work():
+        try:
+            return {"dimension": len(ai_llm.embed(model, ["hello"], timeout=60)[0])}
+        except ai_llm.AiQueryError as exc:
+            raise VectorIndexError(str(exc)) from None
+    return await _http(work)
 
 
 @router.get("/api/vector-indexes/{catalog}/{schema}/{table}")

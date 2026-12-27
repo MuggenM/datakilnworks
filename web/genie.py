@@ -713,8 +713,10 @@ def ask_genie(
     from web.permissions import table_reader
     schema_info = extract_schema_context(can_read=table_reader(principal))
     from web import semantics
+    from web import vector_search_sql
     sys_prompt = GENIE_SYSTEM_PROMPT.format(schema_summary=schema_info["schema_summary"]
-                                            + semantics.block_for(principal, user_prompt, schema_info))
+                                            + semantics.block_for(principal, user_prompt, schema_info)
+                                            + vector_search_sql.prompt_block(principal, user_prompt, schema_info))
 
     # Determine provider and model (the ai_query server only for administrators and power users)
     config = providers_for_user(principal)
