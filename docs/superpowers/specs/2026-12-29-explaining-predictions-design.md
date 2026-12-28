@@ -78,6 +78,14 @@ exists but explains nothing: it passes on a `recommendation` text from the model
   tolerance): the regression prediction, the class probability, or the class log-odds (logit of the probability for two classes, the
   model's raw margin where it gives one). A row that does not match fails the call ("the explanation does not add up to the model's
   output"). The worker works out the measure by this check, never by assuming a library's default.
+- **Multi-class scikit-learn `GradientBoostingClassifier`** (call after the builder check): SHAP 0.54.1 refuses it ("only supported
+  for binary classification", checked 2026-12-28; its two-class form, `HistGradientBoostingClassifier` and the forests work for any
+  number of classes). It gets the same fixed "cannot be explained yet" error; no second explanation engine for it.
+- **Input names must be the model's own** (call after the builder check): a contribution is only worth something under the right input
+  name. `predict` falls back from the model's own names (`feature_names_in_`, the booster's names) to the version's signature and then to
+  the order of the keys in the user's record; for `ai_explain` the last fallback is refused ("the model does not name its inputs and its
+  version has no signature, so the contributions could not be labelled reliably"), because the additivity check cannot see a wrong
+  order. The worker reports where its names came from; the explanation path refuses the record-order case.
 - **Demo formulas:** `ai_explain` on one is refused ("<name> is a demo formula, not a trained model: there is nothing to explain").
 - **Old behaviour:** the `recommendation` text is gone from `ai_explain`. Every place that shows or documents the old behaviour changes
   with it: the manual, README, `FEATURE_COMPARISON.md` (row "Explain a prediction" -> ✅ with what it covers), samples and notebook
