@@ -1,0 +1,234 @@
+#!/usr/bin/env python3
+"""App forms (Playwright, /usr/bin/python3): an author builds a Form, an update form and an Editable table in the form dialog; Test as
+me writes nothing; a viewer submits (a double click makes one row), the table block shows the new row, Edit changes it, a stale edit
+says reload; a viewer who may not write the table sees the form disabled with the reason; an XSS string is stored and shown as text;
+the form is readable in light and dark mode; the embedded view shows no form; the page throws no errors.
+Starts its own throwaway studio `afui` on 8156 (locally with DOCKER_NETWORK=datakilnworks_default).
+    python scratch/verify_app_forms_ui.py"""
+import json, os, sys
+from playwright.sync_api import sync_playwright
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _ui_studio
+import _ui_slow
+SETUP = """
+from web import auth, permissions
+from web.dashboard_permissions import grant_permission
+api("POST", "/api/sql/execute", {"query": "CREATE SCHEMA IF NOT EXISTS warehouse.finance"})
+r = api("POST", "/api/sql/execute", {"query": "CREATE TABLE warehouse.finance.budget AS SELECT * FROM (VALUES "
+        "(1::BIGINT, 'rent', 100::BIGINT, 'seed'), (2::BIGINT, 'travel', 50::BIGINT, 'seed')) t(line_id, reason, amount, submitted_by)"})
+assert r.get("success"), r
+api("POST", "/api/catalogs", {"name": "Ops", "id": "ops", "description": ""})
+r = api("POST", "/api/sql/execute", {"query": "CREATE TABLE ops.dbo.orders AS SELECT 1::BIGINT AS id, 'x' AS note"})
+assert r.get("success"), r
+for u in ("carol", "bob"):
+    auth.create_user(u, u + "pass1234", u.title(), role="user")
+with auth.get_db_connection() as c:
+    c.execute("UPDATE users SET must_change_password = 0")
+admin = auth.get_user_by_username("admin")
+permissions.grant_catalog_permission("ops", auth.get_user_by_username("bob")["id"], "READ", admin)
+a = api("POST", "/api/dashboard-apps", {"name": "Budget app"})
+aid = (a.get("dashboard") or a)["id"]
+w = api("POST", f"/api/dashboards/{aid}/widgets", {"title": "Ops order", "type": "form", "query": "",
+        "form": {"target": "ops.dbo.orders", "mode": "insert", "fields": [{"column": "id", "type": "integer", "required": True}]}})
+assert w.get("id"), w
+for u in ("carol", "bob"):
+    grant_permission(aid, user=u, level="viewer", granted_by="admin")
+print("APP=" + aid)
+"""
+BASE, STUDIO = _ui_studio.self_started("afui", 8156, SETUP)
+FAIL = []
+XSS = "<img src=x onerror=window.__xss=1>"
+
+
+def check(n, c, d=""):
+    print(f"  [{'PASS' if c else 'FAIL'}] {n}" + (f" -> {str(d)[:300]}" if d and not c else ""))
+    if not c: FAIL.append(n)
+
+
+CONTRAST = """(sel) => {
+  const lum = (c) => { const m = c.match(/[\\d.]+/g).map(Number); const [r, g, b] = m.slice(0, 3).map(v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; });
+                       return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+  const blend = (fg, bg) => { const f = fg.match(/[\\d.]+/g).map(Number), b = bg.match(/[\\d.]+/g).map(Number); const a = f.length > 3 ? f[3] : 1;
+                              return `rgb(${[0, 1, 2].map(i => Math.round(f[i] * a + b[i] * (1 - a))).join(',')})`; };
+  const background = (el) => { const layers = []; for (let e = el; e; e = e.parentElement) { const c = getComputedStyle(e).backgroundColor;
+                                 if (c && c !== 'rgba(0, 0, 0, 0)' && c !== 'transparent') { layers.push(c); if ((c.match(/[\\d.]+/g) || []).length < 4) break; } }
+                               let bg = 'rgb(255,255,255)'; for (const c of layers.reverse()) bg = blend(c, bg); return bg; };
+  return [...document.querySelectorAll(sel)].filter(e => e.offsetParent && e.innerText.trim()).map(e => {
+    const bg = background(e), fg = blend(getComputedStyle(e).color, bg); const [a, b] = [lum(fg), lum(bg)].sort((x, y) => y - x);
+    return Math.round(((a + 0.05) / (b + 0.05)) * 100) / 100; });
+}"""
+
+
+def sql(page, q):
+    return page.evaluate("async (q) => (await (await fetch('/api/sql/execute', {method: 'POST', headers: {'Content-Type': 'application/json'}, "
+                         "body: JSON.stringify({query: q})})).json())", q)
+
+
+def lines(page):
+    r = sql(page, "SELECT line_id, reason, amount FROM warehouse.finance.budget ORDER BY line_id")
+    return r.get("rows") or []
+
+
+def sign_in(ctx, user, pw):
+    page = ctx.new_page()
+    errs = []
+    page.on("pageerror", lambda e: errs.append(str(e)))
+    page.context.request.post(f"{BASE}/api/auth/login", data={"username": user, "password": pw})
+    _ui_slow.open_studio(page, BASE)
+    page.wait_for_function(f"() => Alpine.$data(document.body).currentUser?.username === '{user}'", timeout=30000)
+    return page, errs
+
+
+def open_app(page):
+    page.evaluate("async () => { const d = Alpine.$data(document.body); d.currentView = 'dashboards'; "
+                  "const list = await (await fetch('/api/dashboards')).json(); const b = list.dashboards.find(x => x.name === 'Budget app'); "
+                  "await d.fetchDashboard(b.id); }")
+    page.wait_for_selector("[data-testid=app-form]", timeout=30000)
+    page.wait_for_timeout(500)
+
+
+def form(page, title):
+    return page.locator("[data-testid=app-form]").filter(has=page.locator(f"[data-form-title='{title}']"))
+
+
+def build_form(page, title, mode, roles, key=()):
+    """roles: column -> 'field' | 'required' | value for a fixed column ('$user', ...)."""
+    page.click("[data-testid=add-form]")
+    dlg = page.locator("[data-testid=form-dlg]")
+    dlg.wait_for(state="visible")
+    dlg.locator("[data-testid=fdlg-title]").fill(title)
+    dlg.locator("[data-testid=fdlg-target]").fill("warehouse.finance.budget")
+    dlg.locator("[data-testid=fdlg-load]").click()
+    page.wait_for_selector("[data-testid=fdlg-col]", timeout=20000)
+    dlg.locator("[data-testid=fdlg-mode]").select_option(mode)
+    for col, role in roles.items():
+        row = dlg.locator(f"[data-testid=fdlg-col][data-col='{col}']")
+        if role in ("field", "required"):
+            row.locator("[data-testid=fdlg-role]").select_option("field")
+            if role == "required":
+                row.locator("[data-testid=fdlg-required]").check()
+        else:
+            row.locator("[data-testid=fdlg-role]").select_option("fixed")
+            row.locator("[data-testid=fdlg-fixed]").fill(role)
+    for col in key:
+        dlg.locator(f"[data-testid=fdlg-col][data-col='{col}'] [data-testid=fdlg-role]").select_option("key")
+    dlg.locator("[data-testid=fdlg-save]").click()
+    page.wait_for_selector("[data-testid=form-dlg]", state="hidden", timeout=20000)
+    err = page.evaluate("() => Alpine.$data(document.body).fDlg.error")
+    return err
+
+
+with sync_playwright() as p:
+    b = p.chromium.launch()
+    actx = b.new_context(viewport={"width": 1500, "height": 1100})
+    page, errs = sign_in(actx, "admin", "adminpassword123")
+    aid = page.evaluate("async () => (await (await fetch('/api/dashboards')).json()).dashboards.find(x => x.name === 'Budget app').id")
+
+    print("building the blocks")
+    open_app(page)
+    check("the app has an Add form button", page.locator("[data-testid=add-form]").is_visible())
+    err = build_form(page, "Add line", "insert", {"line_id": "required", "reason": "field", "amount": "field", "submitted_by": "$user"})
+    check("the insert form is saved from the dialog", not err and form(page, "Add line").count() == 1, err)
+    err = build_form(page, "Edit line", "update", {"reason": "field", "amount": "field"}, key=("line_id",))
+    check("the update form is saved from the dialog", not err, err)
+    check("...and on its own page it asks to be opened from its table",
+          "from its table" in form(page, "Edit line").inner_text(), form(page, "Edit line").inner_text()[:200])
+    page.click("[data-testid=add-editable]")
+    dlg = page.locator("[data-testid=form-dlg]")
+    dlg.locator("[data-testid=fdlg-title]").fill("Lines")
+    page.evaluate("() => { Alpine.$data(document.body).fDlg.form.query = 'SELECT line_id, reason, amount FROM warehouse.finance.budget ORDER BY line_id'; }")
+    dlg.locator("[data-testid=fdlg-edit-form]").select_option(label="Edit line")
+    dlg.locator("[data-testid=fdlg-save]").click()
+    page.wait_for_selector("[data-testid=form-dlg]", state="hidden", timeout=20000)
+    page.wait_for_selector("[data-testid=editable-table] tbody tr", timeout=20000)
+    check("the editable table shows the table's rows", page.locator("[data-testid=editable-table] tbody tr").count() == 2)
+
+    print("Test as me")
+    f = form(page, "Add line")
+    f.locator("[data-field='line_id']").fill("9")
+    f.locator("[data-testid=form-test]").click()
+    page.wait_for_function("() => [...document.querySelectorAll('[data-testid=form-msg]')].some(e => e.innerText.includes('Checked'))", timeout=20000)
+    check("Test as me writes nothing", not any(r["line_id"] == 9 for r in lines(page)), lines(page))
+
+    print("a viewer submits")
+    cctx = b.new_context(viewport={"width": 1500, "height": 1100})
+    cpage, cerrs = sign_in(cctx, "carol", "carolpass1234")
+    open_app(cpage)
+    check("a viewer sees no Test as me button", form(cpage, "Add line").locator("[data-testid=form-test]").count() == 0
+          or not form(cpage, "Add line").locator("[data-testid=form-test]").is_visible())
+    f = form(cpage, "Add line")
+    f.locator("[data-field='line_id']").fill("10")
+    f.locator("[data-field='reason']").fill(XSS)
+    f.locator("[data-field='amount']").fill("7")
+    f.locator("[data-testid=form-submit]").dblclick()
+    cpage.wait_for_function("() => [...document.querySelectorAll('[data-testid=editable-table] tbody tr')].length === 3", timeout=30000)
+    rows = [r for r in lines(page) if r["line_id"] == 10]
+    check("a double click makes one row", len(rows) == 1, rows)
+    check("the XSS string is stored as typed", rows and rows[0]["reason"] == XSS, rows)
+    cell = cpage.locator("[data-testid=editable-table] tbody tr").filter(has_text="onerror")
+    check("...and shown as text", cell.count() == 1 and cpage.evaluate("() => window.__xss === undefined"))
+    check("the fixed column holds the viewer's name",
+          (sql(page, "SELECT submitted_by FROM warehouse.finance.budget WHERE line_id = 10").get("rows") or [{}])[0].get("submitted_by") == "carol")
+    check("the form is empty again after the save", form(cpage, "Add line").locator("[data-field='line_id']").input_value() == "")
+
+    print("edit")
+    row = cpage.locator("[data-testid=editable-table] tbody tr").filter(has_text="onerror")
+    row.locator("[data-testid=row-edit]").click()
+    rd = cpage.locator("[data-testid=row-dlg]")
+    rd.wait_for(state="visible")
+    cpage.wait_for_function("() => (document.querySelector('[data-testid=row-key]')?.innerText || '').trim().length > 0", timeout=20000)
+    check("the key is shown, not editable", rd.locator("[data-testid=row-key]").inner_text().strip().startswith("line_id"),
+          rd.inner_text()[:400] + " | " + str(cpage.evaluate("() => { const d = Alpine.$data(document.body).rowDlg; return {msg: d.msg, key: d.key, info: !!d.info}; }")))
+    check("the row's values are filled in", rd.locator("[data-field='amount']").input_value() == "7")
+    rd.locator("[data-field='amount']").fill("8")
+    rd.locator("[data-testid=row-save]").click()
+    cpage.wait_for_selector("[data-testid=row-dlg]", state="hidden", timeout=20000)
+    cpage.wait_for_function("() => [...document.querySelectorAll('[data-testid=editable-table] tbody tr')].some(r => r.innerText.includes('onerror') && /\\b8\\b/.test(r.innerText))", timeout=20000)
+    check("Edit changed the row", [r["amount"] for r in lines(page) if r["line_id"] == 10] == [8], lines(page))
+
+    print("a stale edit")
+    row = cpage.locator("[data-testid=editable-table] tbody tr").filter(has_text="onerror")
+    row.locator("[data-testid=row-edit]").click()
+    rd.wait_for(state="visible")
+    cpage.wait_for_function("() => (document.querySelector('[data-testid=row-key]')?.innerText || '').trim().length > 0", timeout=20000)
+    wid = page.evaluate("() => Alpine.$data(document.body).currentDashboard.widgets.find(w => w.title === 'Edit line').id")
+    r = page.evaluate("async (a) => { const r = await fetch(`/api/dashboard-apps/${a[0]}/forms/${a[1]}/submit`, {method: 'POST', headers: {'Content-Type': 'application/json'}, "
+                      "body: JSON.stringify({request_id: crypto.randomUUID(), key: {line_id: 10}, values: {reason: a[2], amount: 9}, before: {reason: a[2], amount: 8}})}); return r.status; }",
+                      [aid, wid, XSS])
+    check("someone else changes the row meanwhile", r == 200, r)
+    rd.locator("[data-field='amount']").fill("11")
+    rd.locator("[data-testid=row-save]").click()
+    cpage.wait_for_function("() => (document.querySelector('[data-testid=row-msg]')?.innerText || '').includes('Reload')", timeout=20000)
+    check("the stale edit says reload and changes nothing", [r["amount"] for r in lines(page) if r["line_id"] == 10] == [9], lines(page))
+    rd.locator("[data-testid=row-reload]").click()
+    cpage.wait_for_selector("[data-testid=row-dlg]", state="hidden", timeout=20000)
+    cpage.wait_for_function("() => [...document.querySelectorAll('[data-testid=editable-table] tbody tr')].some(r => r.innerText.includes('onerror') && /\\b9\\b/.test(r.innerText))", timeout=20000)
+    check("Reload shows the other change", True)
+
+    print("readable in both modes")
+    for mode in ("light", "dark"):
+        cpage.evaluate("(m) => { const d = Alpine.$data(document.body); if ((m === 'dark') !== !!d.isDarkMode) d.toggleTheme(); }", mode)
+        cpage.wait_for_timeout(400)
+        ratios = cpage.evaluate(CONTRAST, "[data-testid=app-form] label > span, [data-testid=form-reason], [data-testid=editable-table] td")
+        check(f"form text is readable in {mode} mode", ratios and min(ratios) >= 4.5, ratios)
+
+    print("a viewer who may not write the table")
+    bctx = b.new_context(viewport={"width": 1500, "height": 1100})
+    bpage, berrs = sign_in(bctx, "bob", "bobpass1234")
+    open_app(bpage)
+    bpage.wait_for_function("() => (document.querySelector(\"[data-form-title='Ops order']\")?.closest('[data-testid=app-form]')?.innerText || '').includes('may not write')", timeout=20000)
+    of = form(bpage, "Ops order")
+    check("the form is disabled with the reason", of.locator("[data-testid=form-submit]").is_disabled()
+          and "may not write" in of.locator("[data-testid=form-reason]").inner_text(), of.inner_text()[:300])
+
+    print("embed")
+    page.goto(f"{BASE}/embed/dashboard/{aid}")
+    page.wait_for_function("() => document.body.innerText.includes('only available in the studio')", timeout=30000)
+    check("the embedded view shows a note, no inputs", page.locator("input").count() == 0)
+
+    for name, e in (("admin", errs), ("carol", cerrs), ("bob", berrs)):
+        check(f"no page errors ({name})", not e, e[:3])
+    b.close()
+
+print("\n" + ("ALL PASS" if not FAIL else f"{len(FAIL)} FAILED: {FAIL}"))
+sys.exit(1 if FAIL else 0)

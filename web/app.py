@@ -5707,6 +5707,8 @@ async def export_widget(dashboard_id: str, widget_id: str, request: Request, for
     target_widget = next((w for w in target_dashboard.get("widgets", []) if w["id"] == widget_id), None)
     if not target_widget:
         raise HTTPException(status_code=404, detail="Widget not found")
+    if target_widget.get("type") in da.FORM_TYPES:
+        raise HTTPException(status_code=400, detail="Forms and editable tables are not exported.")
 
     from web import portal_apps
     if portal_apps.reads_datasets(target_dashboard, target_widget.get("query") or ""):

@@ -133,6 +133,10 @@
             box.appendChild(el('div', 'text-sm whitespace-pre-wrap', widget.markdown || ''));
             return;
           }
+          if (widget.type === 'form' || widget.type === 'editable_table') {
+            box.appendChild(el('p', 'text-xs text-slate-500', 'This form is only available in the studio.'));
+            return;
+          }
           if (res.success === false) {
             box.appendChild(el('p', 'text-xs text-red-600', res.error || 'The query failed.'));
             return;

@@ -6308,6 +6308,8 @@
           <div class="flex items-center space-x-1.5" x-show="canEditDash()">
             <button x-show="!(currentDashboard?.pages || []).length" @click="makeDashboardApp()" data-testid="make-app" class="px-2.5 py-1 bg-violet-100 dark:bg-violet-950 text-violet-700 dark:text-violet-300 border border-violet-200 dark:border-violet-800 rounded-md font-semibold"><i class="ph ph-browser"></i> Turn into an app (pages)</button>
             <button @click="openTextDlg()" data-testid="add-text" class="px-2.5 py-1 bg-white dark:bg-dbx-panel border border-slate-200 dark:border-dbx-border rounded-md text-slate-700 dark:text-slate-200 font-semibold"><i class="ph ph-text-aa"></i> Add text</button>
+            <button x-show="(currentDashboard?.pages || []).length" @click="openFormDlg('form')" data-testid="add-form" title="A form that writes one row of a table, as the person who fills it in" class="px-2.5 py-1 bg-white dark:bg-dbx-panel border border-slate-200 dark:border-dbx-border rounded-md text-slate-700 dark:text-slate-200 font-semibold"><i class="ph ph-note-pencil"></i> Add form</button>
+            <button x-show="(currentDashboard?.pages || []).length" @click="openFormDlg('editable_table')" data-testid="add-editable" title="A table whose rows can be changed with one of this app's forms" class="px-2.5 py-1 bg-white dark:bg-dbx-panel border border-slate-200 dark:border-dbx-border rounded-md text-slate-700 dark:text-slate-200 font-semibold"><i class="ph ph-table"></i> Add editable table</button>
             <button @click="openColoursDlg()" data-testid="dash-colours" class="px-2.5 py-1 bg-white dark:bg-dbx-panel border border-slate-200 dark:border-dbx-border rounded-md text-slate-700 dark:text-slate-200 font-semibold"><i class="ph ph-palette"></i> Colours</button>
             <button @click="openParamsDlg()" data-testid="edit-params" class="px-2.5 py-1 bg-white dark:bg-dbx-panel border border-slate-200 dark:border-dbx-border rounded-md text-slate-700 dark:text-slate-200 font-semibold"><i class="ph ph-sliders-horizontal"></i> Parameters</button>
           </div>
@@ -6446,12 +6448,12 @@
                     <div class="flex items-center space-x-2 mt-0.5">
                       <span class="text-[10px] text-slate-400 font-mono" x-show="widget.result && widget.result.elapsed_ms" x-text="widget.result.elapsed_ms + 'ms'"></span>
                       <span class="text-[9px] text-emerald-400 font-bold uppercase tracking-wide px-1.5 py-0.5 bg-emerald-500/10 rounded" x-show="widget.result && widget.result.from_cache" title="Result from cache">⚡ CACHED</span>
-                      <span class="text-[10px] text-slate-500 uppercase font-mono" x-show="widget.type !== 'text'" x-text="widget.type"></span>
+                      <span class="text-[10px] text-slate-500 uppercase font-mono" x-show="!['text', 'form', 'editable_table'].includes(widget.type)" x-text="widget.type"></span>
                     </div>
                   </div>
                   <div class="flex items-center space-x-1 opacity-70 hover:opacity-100 group-hover:opacity-100 focus-within:opacity-100 transition">
                     <!-- Export Dropdown (always visible: a touch screen cannot hover) -->
-                    <div class="relative" x-data="{ exportOpen: false }" x-show="widget.type !== 'text' && !widget.result?.portal_preview" data-testid="widget-export">
+                    <div class="relative" x-data="{ exportOpen: false }" x-show="!['text', 'form', 'editable_table'].includes(widget.type) && !widget.result?.portal_preview" data-testid="widget-export">
                       <button @click="exportOpen = !exportOpen" class="text-slate-500 hover:text-blue-400 p-1 rounded transition" title="Export Data">
                         <i class="ph ph-download text-xs"></i>
                       </button>
@@ -6494,6 +6496,78 @@
                 <!-- Text block: escaped first, then a few safe markdown forms; never raw HTML -->
                 <div x-show="widget.type === 'text'" class="text-xs text-slate-300 leading-relaxed space-y-1.5 mt-1" x-html="renderTextBlock(widget.markdown)" data-testid="text-widget"></div>
 
+                <!-- App form (web/app_forms.py): writes one row as the viewer; every label, option and message through x-text -->
+                <template x-if="widget.type === 'form'">
+                  <div data-testid="app-form" class="mt-1 space-y-2 text-xs">
+                    <span class="hidden" :data-form-title="widget.title"></span>
+                    <p x-show="!appForms[widget.id]?.info && !appForms[widget.id]?.msg" class="text-slate-500 dark:text-slate-400">Loading the form...</p>
+                    <p x-show="!appForms[widget.id]?.info && appForms[widget.id]?.msg" class="text-red-700 dark:text-red-300" x-text="appForms[widget.id]?.msg"></p>
+                    <template x-if="appForms[widget.id]?.info && !appForms[widget.id].info.standalone">
+                      <p class="text-slate-600 dark:text-slate-300" data-testid="form-reason">This form changes an existing row: open it from its table (an editable table that uses it).</p>
+                    </template>
+                    <template x-if="appForms[widget.id]?.info?.standalone">
+                      <form @submit.prevent="submitAppForm(widget, false)" class="space-y-2" novalidate>
+                        <template x-if="appForms[widget.id].info.mode === 'upsert'">
+                          <div class="space-y-2">
+                            <template x-for="k in appForms[widget.id].info.key" :key="k">
+                              <label class="block space-y-1"><span class="font-semibold text-slate-700 dark:text-slate-300" x-text="k + ' *'"></span>
+                                <input type="text" :data-field="k" x-model="appForms[widget.id].key[k]" class="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-2 py-1.5 text-slate-900 dark:text-white"></label>
+                            </template>
+                          </div>
+                        </template>
+                        <template x-for="fld in appForms[widget.id].info.fields" :key="fld.column">
+                        <label class="block space-y-1">
+                          <span class="font-semibold text-slate-700 dark:text-slate-300" x-text="fld.label + (fld.required ? ' *' : '')"></span>
+                          <template x-if="fld.type === 'select'">
+                            <select :data-field="fld.column" x-model="appForms[widget.id].values[fld.column]" class="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-2 py-1.5 text-slate-900 dark:text-white">
+                              <option value="" x-show="!fld.required"></option>
+                              <template x-for="o in (fld.options || [])" :key="String(o)"><option :value="String(o)" x-text="String(o)"></option></template>
+                            </select>
+                          </template>
+                          <template x-if="fld.type === 'boolean'">
+                            <input type="checkbox" :data-field="fld.column" x-model="appForms[widget.id].values[fld.column]" class="rounded border-slate-300 dark:border-dbx-border">
+                          </template>
+                          <template x-if="!['select', 'boolean'].includes(fld.type)">
+                            <input :type="appFieldInput(fld)" :step="fld.type === 'integer' ? '1' : (fld.type === 'number' ? 'any' : null)" :min="fld.min ?? null" :max="fld.max ?? null" :maxlength="fld.type === 'text' ? fld.max_length : null" :required="!!fld.required" :data-field="fld.column" x-model="appForms[widget.id].values[fld.column]" class="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-2 py-1.5 text-slate-900 dark:text-white">
+                          </template>
+                        </label>
+                        </template>
+                        <p x-show="!appForms[widget.id].info.can_submit" data-testid="form-reason" class="text-amber-800 dark:text-amber-300" x-text="appForms[widget.id].info.reason"></p>
+                        <p x-show="appForms[widget.id].msg" data-testid="form-msg" :class="appForms[widget.id].ok ? 'text-emerald-800 dark:text-emerald-300' : 'text-red-700 dark:text-red-300'" x-text="appForms[widget.id].msg"></p>
+                        <div class="flex items-center gap-2">
+                          <button type="submit" data-testid="form-submit" :disabled="!appForms[widget.id].info.can_submit || appForms[widget.id].busy" class="px-3 py-1.5 rounded bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-semibold" x-text="appForms[widget.id].info.submit_label"></button>
+                          <button type="button" x-show="canEditDash()" data-testid="form-test" @click="submitAppForm(widget, true)" :disabled="appForms[widget.id].busy" title="Check this form with what is typed, as you, without writing anything" class="px-3 py-1.5 rounded border border-slate-300 dark:border-dbx-border text-slate-700 dark:text-slate-200">Test as me</button>
+                        </div>
+                      </form>
+                    </template>
+                  </div>
+                </template>
+
+                <!-- Editable table: the rows of its query, changed through one of the app's forms -->
+                <div x-show="widget.type === 'editable_table' && widget.result && widget.result.success" data-testid="editable-table" class="mt-2 overflow-x-auto overflow-y-auto max-h-72 border border-slate-200 dark:border-dbx-border/80 rounded">
+                  <table class="w-full text-left text-xs border-collapse">
+                    <thead class="bg-slate-100 dark:bg-slate-900/90 text-slate-600 dark:text-slate-400 text-[10px] uppercase font-mono sticky top-0 border-b border-slate-200 dark:border-dbx-border">
+                      <tr>
+                        <template x-for="col in (widget.result ? widget.result.columns : [])" :key="col.name"><th class="px-2.5 py-1.5 whitespace-nowrap" x-text="col.name"></th></template>
+                        <th class="px-2.5 py-1.5"></th>
+                      </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-200 dark:divide-dbx-border/40 font-mono text-[11px]">
+                      <template x-for="(row, idx) in (widget.type === 'editable_table' && widget.result ? widget.result.rows : [])" :key="idx">
+                        <tr>
+                          <template x-for="col in widget.result.columns" :key="col.name">
+                            <td class="px-2.5 py-1 text-slate-800 dark:text-slate-300 whitespace-nowrap" x-text="row[col.name] !== null && row[col.name] !== undefined ? row[col.name] : 'NULL'"></td>
+                          </template>
+                          <td class="px-2.5 py-1 whitespace-nowrap text-right">
+                            <button x-show="widget.edit_form" type="button" data-testid="row-edit" @click="openRowDlg(widget, row, 'edit')" class="px-2 py-0.5 rounded border border-slate-300 dark:border-dbx-border text-slate-700 dark:text-slate-200">Edit</button>
+                            <button x-show="widget.delete_form" type="button" data-testid="row-delete" @click="deleteAppRow(widget, row)" class="px-2 py-0.5 rounded border border-red-300 dark:border-red-800 text-red-700 dark:text-red-300">Delete</button>
+                          </td>
+                        </tr>
+                      </template>
+                    </tbody>
+                  </table>
+                </div>
+
                 <!-- Query Error Banner -->
                 <div x-show="widget.result && !widget.result.success" class="p-3 bg-red-950/40 border border-red-800/80 rounded text-[11px] text-red-300 font-mono break-all my-auto">
                   <i class="ph ph-warning-circle text-red-400 inline mr-1"></i>
@@ -6531,7 +6605,7 @@
                 </div>
 
                 <!-- Chart Widget (Area, Bar, Boxplot, Bubble, Funnel, Gantt, Gauge, Graph, Heatmap, Line, Mixed, Pie, Radar, Scatter, Sunburst, Tree, Treemap, Waterfall, World Map) -->
-                <div x-show="!['kpi', 'big_number_trendline', 'table', 'pivot_table', 'text'].includes(widget.type) && widget.result && widget.result.success" class="relative w-full h-56 mt-2">
+                <div x-show="!['kpi', 'big_number_trendline', 'table', 'pivot_table', 'text', 'form', 'editable_table'].includes(widget.type) && widget.result && widget.result.success" class="relative w-full h-56 mt-2">
                   <div :id="'chart-' + widget.id" class="w-full h-full"></div>
                 </div>
 
@@ -7003,6 +7077,130 @@
       </div>
 
       <!-- Edit a widget / add a text block to the current page -->
+      <!-- Form / Editable table dialog (apps only; web/app_forms.py checks every definition again on save) -->
+      <div x-show="fDlg.open" x-cloak class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4" @keydown.escape.window="fDlg.open = false">
+        <div class="bg-white dark:bg-dbx-panel border border-slate-200 dark:border-dbx-border rounded-xl w-full max-w-3xl max-h-[90vh] overflow-y-auto shadow-2xl p-5 space-y-3 text-xs" data-testid="form-dlg">
+          <h3 class="text-sm font-bold text-slate-900 dark:text-white" x-text="(fDlg.id ? 'Edit ' : 'Add ') + (fDlg.kind === 'form' ? 'form' : 'editable table')"></h3>
+          <div class="grid grid-cols-3 gap-2">
+            <label class="space-y-1"><span class="font-semibold text-slate-600 dark:text-slate-300">Title</span>
+              <input type="text" x-model="fDlg.form.title" data-testid="fdlg-title" class="INPUT"></label>
+            <label class="space-y-1"><span class="font-semibold text-slate-600 dark:text-slate-300">Page</span>
+              <select x-model="fDlg.form.page" class="INPUT"><template x-for="pg in (currentDashboard?.pages || [])" :key="pg.id"><option :value="pg.id" x-text="pg.title"></option></template></select></label>
+            <label class="space-y-1"><span class="font-semibold text-slate-600 dark:text-slate-300">Width</span>
+              <select x-model="fDlg.form.width" class="INPUT"><option value="col-span-1">Quarter</option><option value="col-span-2">Half</option><option value="col-span-3">Three quarters</option><option value="col-span-4">Full</option></select></label>
+          </div>
+          <template x-if="fDlg.kind === 'form'">
+            <div class="space-y-3">
+              <div class="grid grid-cols-3 gap-2 items-end">
+                <label class="col-span-2 space-y-1"><span class="font-semibold text-slate-600 dark:text-slate-300">Table (catalog.schema.table)</span>
+                  <input type="text" x-model="fDlg.form.target" data-testid="fdlg-target" placeholder="warehouse.finance.budget" class="INPUT font-mono"></label>
+                <button type="button" data-testid="fdlg-load" @click="loadFormColumns()" :disabled="fDlg.loading" class="px-3 py-2 rounded-lg border border-slate-300 dark:border-dbx-border text-slate-700 dark:text-slate-200 font-semibold" x-text="fDlg.loading ? 'Loading...' : 'Load columns'"></button>
+              </div>
+              <div class="grid grid-cols-3 gap-2">
+                <label class="space-y-1"><span class="font-semibold text-slate-600 dark:text-slate-300">What it does</span>
+                  <select x-model="fDlg.form.mode" data-testid="fdlg-mode" class="INPUT">
+                    <option value="insert">Add a row</option><option value="update">Change a row (from an editable table)</option>
+                    <option value="upsert">Add or change a row (by key)</option><option value="delete">Delete a row (from an editable table)</option>
+                  </select></label>
+                <label class="space-y-1"><span class="font-semibold text-slate-600 dark:text-slate-300">Button text</span>
+                  <input type="text" x-model="fDlg.form.submit_label" maxlength="40" placeholder="Save" class="INPUT"></label>
+                <label class="space-y-1"><span class="font-semibold text-slate-600 dark:text-slate-300">Only own rows (column with the user's name)</span>
+                  <select x-model="fDlg.form.own_rows_column" class="INPUT"><option value="">No</option><template x-for="c in fDlg.cols" :key="c.name"><option :value="c.name" x-text="c.name"></option></template></select></label>
+              </div>
+              <label x-show="fDlg.form.mode === 'delete'" class="flex items-center gap-2 text-slate-700 dark:text-slate-300"><input type="checkbox" x-model="fDlg.form.allow_delete"> Allow deleting rows</label>
+              <label x-show="currentUser?.role === 'admin'" class="flex items-center gap-2 text-slate-700 dark:text-slate-300" title="Users with masked columns or row filters on this table may write, but only rows they can see, and only rows that stay inside their filter"><input type="checkbox" x-model="fDlg.form.allow_subject_writes"> Let users with limited access (masks, row filters) write</label>
+              <p x-show="!fDlg.cols.length" class="text-slate-500 dark:text-slate-400">Load the table's columns, then choose for each one what the form does with it.</p>
+              <div x-show="fDlg.cols.length" class="border border-slate-200 dark:border-dbx-border rounded-lg divide-y divide-slate-200 dark:divide-dbx-border">
+                <template x-for="c in fDlgCols()" :key="c.name">
+                  <div data-testid="fdlg-col" :data-col="c.name" class="p-2 grid grid-cols-12 gap-2 items-center">
+                    <div class="col-span-3"><div class="font-mono font-semibold text-slate-800 dark:text-slate-200" x-text="c.name"></div><div class="text-[10px] text-slate-500 dark:text-slate-400" x-text="c.type"></div></div>
+                    <select data-testid="fdlg-role" x-model="c.r.role" class="col-span-2 SMALL">
+                      <option value="">Not used</option><option value="field">Field</option><option value="key">Key</option><option value="fixed">Filled in</option>
+                    </select>
+                    <template x-if="c.r.role === 'field'">
+                      <div class="col-span-7 grid grid-cols-6 gap-2 items-center">
+                        <input type="text" x-model="c.r.label" placeholder="Label" class="col-span-2 SMALL">
+                        <label class="flex items-center gap-1 text-slate-700 dark:text-slate-300"><input type="checkbox" data-testid="fdlg-required" x-model="c.r.required"> Required</label>
+                        <input x-show="['integer', 'number'].includes(formFieldType(c.type))" type="number" x-model="c.r.min" placeholder="Min" class="SMALL">
+                        <input x-show="['integer', 'number'].includes(formFieldType(c.type))" type="number" x-model="c.r.max" placeholder="Max" class="SMALL">
+                        <input x-show="formFieldType(c.type) === 'text'" type="number" min="1" max="10000" x-model="c.r.max_length" placeholder="Max length (500)" class="col-span-2 SMALL">
+                        <textarea x-show="['text', 'integer', 'number'].includes(formFieldType(c.type))" rows="1" x-model="c.r.options" placeholder="Choices, one per line (optional)" class="col-span-6 SMALL"></textarea>
+                      </div>
+                    </template>
+                    <template x-if="c.r.role === 'fixed'">
+                      <div class="col-span-7 flex items-center gap-2">
+                        <input type="text" data-testid="fdlg-fixed" x-model="c.r.fixed" list="fdlg-vars" placeholder="$user, $now, $app, $form or a value" class="flex-1 SMALL font-mono">
+                      </div>
+                    </template>
+                    <template x-if="c.r.role === 'key'">
+                      <p class="col-span-7 text-slate-600 dark:text-slate-400">Finds the row to change; not changed itself.</p>
+                    </template>
+                  </div>
+                </template>
+              </div>
+              <datalist id="fdlg-vars"><option value="$user"></option><option value="$now"></option><option value="$app"></option><option value="$form"></option></datalist>
+            </div>
+          </template>
+          <template x-if="fDlg.kind === 'editable_table'">
+            <div class="space-y-3">
+              <div class="space-y-1"><span class="font-semibold text-slate-600 dark:text-slate-300">Query (the rows shown; include the key columns of the edit form)</span>
+                <textarea x-show="!sqlBoxOn.fdlg" x-model="fDlg.form.query" data-testid="fdlg-query" spellcheck="false" rows="4" class="INPUT font-mono" placeholder="SELECT ... FROM ..."></textarea>
+                <div x-show="sqlBoxOn.fdlg" x-effect="syncSqlBox('fdlg', $el, fDlg.open && fDlg.kind === 'editable_table' ? fDlg.form.query : null)" class="w-full h-32 rounded overflow-hidden border border-slate-300 dark:border-dbx-border"></div>
+              </div>
+              <div class="grid grid-cols-2 gap-2">
+                <label class="space-y-1"><span class="font-semibold text-slate-600 dark:text-slate-300">Edit rows with</span>
+                  <select x-model="fDlg.form.edit_form" data-testid="fdlg-edit-form" class="INPUT"><option value="">No editing</option>
+                    <template x-for="w in appFormBlocks(['update', 'upsert'])" :key="w.id"><option :value="w.id" x-text="w.title"></option></template></select></label>
+                <label class="space-y-1"><span class="font-semibold text-slate-600 dark:text-slate-300">Delete rows with</span>
+                  <select x-model="fDlg.form.delete_form" data-testid="fdlg-delete-form" class="INPUT"><option value="">No deleting</option>
+                    <template x-for="w in appFormBlocks(['delete'])" :key="w.id"><option :value="w.id" x-text="w.title"></option></template></select></label>
+              </div>
+              <p x-show="!appFormBlocks(['update', 'upsert', 'delete']).length" class="text-slate-500 dark:text-slate-400">Add a form that changes or deletes rows first; the table opens it for the row you pick.</p>
+            </div>
+          </template>
+          <p x-show="fDlg.error" data-testid="fdlg-error" class="text-red-700 dark:text-red-300" x-text="fDlg.error"></p>
+          <div class="flex justify-end gap-2">
+            <button type="button" @click="fDlg.open = false" class="px-3 py-2 rounded-lg border border-slate-300 dark:border-dbx-border text-slate-700 dark:text-slate-200">Cancel</button>
+            <button type="button" data-testid="fdlg-save" @click="saveFormDlg()" :disabled="fDlg.busy" class="px-3 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-semibold">Save</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- An editable table's row, changed through its form -->
+      <div x-show="rowDlg.open" x-cloak class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4" @keydown.escape.window="rowDlg.open = false">
+        <div class="bg-white dark:bg-dbx-panel border border-slate-200 dark:border-dbx-border rounded-xl w-full max-w-md max-h-[90vh] overflow-y-auto shadow-2xl p-5 space-y-3 text-xs" data-testid="row-dlg">
+          <h3 class="text-sm font-bold text-slate-900 dark:text-white" x-text="rowDlg.info?.title || 'Change the row'"></h3>
+          <div data-testid="row-key" class="font-mono text-slate-700 dark:text-slate-300"><template x-for="k in Object.keys(rowDlg.key)" :key="k"><div x-text="k + ': ' + rowDlg.key[k]"></div></template></div>
+          <template x-if="rowDlg.info">
+            <div class="space-y-2">
+              <template x-for="fld in rowDlg.info.fields" :key="fld.column">
+              <label class="block space-y-1">
+                          <span class="font-semibold text-slate-700 dark:text-slate-300" x-text="fld.label + (fld.required ? ' *' : '')"></span>
+                          <template x-if="fld.type === 'select'">
+                            <select :data-field="fld.column" x-model="rowDlg.values[fld.column]" class="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-2 py-1.5 text-slate-900 dark:text-white">
+                              <option value="" x-show="!fld.required"></option>
+                              <template x-for="o in (fld.options || [])" :key="String(o)"><option :value="String(o)" x-text="String(o)"></option></template>
+                            </select>
+                          </template>
+                          <template x-if="fld.type === 'boolean'">
+                            <input type="checkbox" :data-field="fld.column" x-model="rowDlg.values[fld.column]" class="rounded border-slate-300 dark:border-dbx-border">
+                          </template>
+                          <template x-if="!['select', 'boolean'].includes(fld.type)">
+                            <input :type="appFieldInput(fld)" :step="fld.type === 'integer' ? '1' : (fld.type === 'number' ? 'any' : null)" :min="fld.min ?? null" :max="fld.max ?? null" :maxlength="fld.type === 'text' ? fld.max_length : null" :required="!!fld.required" :data-field="fld.column" x-model="rowDlg.values[fld.column]" class="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-2 py-1.5 text-slate-900 dark:text-white">
+                          </template>
+                        </label>
+              </template>
+            </div>
+          </template>
+          <p x-show="rowDlg.info && !rowDlg.info.can_submit" class="text-amber-800 dark:text-amber-300" x-text="rowDlg.info?.reason"></p>
+          <p x-show="rowDlg.msg" data-testid="row-msg" class="text-red-700 dark:text-red-300" x-text="rowDlg.msg"></p>
+          <div class="flex justify-end gap-2">
+            <button type="button" @click="rowDlg.open = false" class="px-3 py-2 rounded-lg border border-slate-300 dark:border-dbx-border text-slate-700 dark:text-slate-200">Cancel</button>
+            <button type="button" x-show="rowDlg.conflict" data-testid="row-reload" @click="rowDlg.open = false; fetchDashboard(currentDashboard.id)" class="px-3 py-2 rounded-lg border border-slate-300 dark:border-dbx-border text-slate-700 dark:text-slate-200">Reload</button>
+            <button type="button" data-testid="row-save" @click="saveRowDlg()" :disabled="!rowDlg.info || !rowDlg.info.can_submit || rowDlg.busy || rowDlg.conflict" class="px-3 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-semibold" x-text="rowDlg.info?.submit_label || 'Save'"></button>
+          </div>
+        </div>
+      </div>
       <div x-show="wDlg.open" x-cloak class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4" @keydown.escape.window="wDlg.open = false">
         <div class="bg-white dark:bg-dbx-panel border border-slate-200 dark:border-dbx-border rounded-xl w-full max-w-xl max-h-[90vh] overflow-y-auto shadow-2xl p-5 space-y-3 text-xs" @click.outside="wDlg.open = false" data-testid="widget-edit-dlg">
           <h3 class="text-sm font-bold text-slate-900 dark:text-white" x-text="wDlg.mode === 'text' ? 'Add text' : 'Edit widget'"></h3>
@@ -19810,6 +20008,9 @@
         _paramDashId: null,
         cloneDlg: { open: false, kind: 'blank', id: '', title: '', name: '', busy: false, error: '' },
         wDlg: { open: false, mode: 'edit', id: '', form: {}, busy: false, error: '' },
+        fDlg: { open: false, kind: 'form', id: '', form: { rows: {} }, cols: [], busy: false, loading: false, error: '' },   // the Form / Editable table dialog
+        appForms: {},          // form block id -> { dash, info, values, key, rid, busy, msg, ok } (web/app_forms.py)
+        rowDlg: { open: false, info: null, wid: '', formId: '', key: {}, values: {}, before: {}, rid: '', busy: false, msg: '', conflict: false },
         pDlg: { open: false, items: [], busy: false, error: '' },
         // dashboard colours (web/dashboard_style.py): the open dashboard's own, and the organisation's on the Branding tab
         colDlg: { open: false, source: 'org', accent: '', palette: '', busy: false, error: '', warnings: [] },
@@ -20720,7 +20921,7 @@
         autoRefreshCountdown: 30,
         autoRefreshCountdownTimer: null,
         showAddWidgetModal: false,
-        sqlBoxOn: { wedit: false, wadd: false },   // the widget query fields: true = a Monaco editor is shown instead of the text area
+        sqlBoxOn: { wedit: false, wadd: false, fdlg: false },   // the widget query fields: true = a Monaco editor is shown instead of the text area
         showNewDashboardModal: false,
         showScheduledExportsModal: false,
         scheduledExports: [],
@@ -22487,6 +22688,7 @@
         afterDashboardLoaded(keptParams) {
           const d = this.currentDashboard;
           if (!d) return;
+          this.loadAppForms();
           if (d.pages && d.pages.length) {
             if (!d.pages.some(p => p.id === this.currentDashPage)) this.currentDashPage = d.pages[0].id;
           } else {
@@ -22576,12 +22778,292 @@
           await this.fetchDashboard(this.currentDashboard.id);
         },
 
+        // ---- App forms (web/app_forms.py): Form and Editable table blocks of an app --------------------------------------------
+        newUuid() {
+          if (window.crypto?.randomUUID) return crypto.randomUUID();
+          const b = crypto.getRandomValues(new Uint8Array(16));       // crypto.randomUUID needs https or localhost
+          b[6] = (b[6] & 0x0f) | 0x40; b[8] = (b[8] & 0x3f) | 0x80;
+          const h = [...b].map(x => x.toString(16).padStart(2, '0')).join('');
+          return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+        },
+
+        formFieldType(deltaType) {
+          const t = String(deltaType || '').toLowerCase();
+          if (t.includes('timestamp')) return 'datetime';
+          if (t.includes('date')) return 'date';
+          if (t.includes('bool')) return 'boolean';
+          if (t.includes('decimal') || t.includes('double') || t.includes('float')) return 'number';
+          if (t.includes('long') || t.includes('int') || t.includes('short') || t.includes('byte')) return 'integer';
+          if (t.includes('string')) return 'text';
+          return '';
+        },
+
+        // Each column row with its own settings object: a row left over from the previous dialog for a moment keeps reading ITS object.
+        fDlgCols() {
+          const rows = this.fDlg.form.rows || {};
+          return this.fDlg.cols.filter(c => rows[c.name]).map(c => ({ name: c.name, type: c.type, r: rows[c.name] }));
+        },
+
+        appFieldInput(fld) {
+          return { integer: 'number', number: 'number', date: 'date', datetime: 'datetime-local' }[fld.type] || 'text';
+        },
+
+        appFormBlocks(modes) {
+          return (this.currentDashboard?.widgets || []).filter(w => w.type === 'form' && modes.includes(w.form?.mode));
+        },
+
+        openFormDlg(kind, w = null) {
+          const f = w?.form || {};
+          this.fDlg = { open: true, kind, id: w?.id || '', cols: [], busy: false, loading: false, error: '',
+            form: { title: w?.title || '', page: w?.page || this.currentDashPage || (this.currentDashboard?.pages || [])[0]?.id || '',
+                    width: w?.width || (kind === 'form' ? 'col-span-2' : 'col-span-4'), target: f.target || '', mode: f.mode || 'insert',
+                    submit_label: f.submit_label || '', own_rows_column: f.own_rows_column || '', allow_delete: !!f.allow_delete,
+                    allow_subject_writes: !!f.allow_subject_writes, query: w?.query || '', edit_form: w?.edit_form || '',
+                    delete_form: w?.delete_form || '', rows: {} } };
+          if (kind === 'form' && f.target) this.loadFormColumns(f);
+        },
+
+        async loadFormColumns(def = null) {
+          const d = this.fDlg;
+          const parts = String(d.form.target || '').trim().split('.');
+          if (parts.length !== 3 || parts.some(x => !x)) { d.error = 'Name the table as catalog.schema.table.'; return; }
+          d.loading = true; d.error = '';
+          try {
+            const res = await fetch(`/api/table/${encodeURIComponent(parts[1])}/${encodeURIComponent(parts[2])}?catalog=${encodeURIComponent(parts[0])}`);
+            const data = await res.json().catch(() => ({}));
+            if (this.fDlg !== d) return;
+            if (!res.ok) { d.error = typeof data.detail === 'string' ? data.detail : 'The table could not be read.'; return; }
+            const cols = (data.columns || []).map(c => ({ name: c.name, type: c.type }));
+            const old = d.form.rows;
+            const rows = {};
+            for (const c of cols) {
+              const lc = c.name.toLowerCase();
+              const fld = (def?.fields || []).find(x => x.column.toLowerCase() === lc);
+              const fixedKey = Object.keys(def?.fixed || {}).find(x => x.toLowerCase() === lc);
+              const isKey = (def?.key || []).some(x => x.toLowerCase() === lc);
+              rows[c.name] = old[c.name] || {
+                role: fld ? 'field' : (isKey ? 'key' : (fixedKey ? 'fixed' : '')),
+                label: fld?.label || '', required: !!fld?.required, min: fld?.min ?? '', max: fld?.max ?? '',
+                max_length: fld?.max_length && fld.max_length !== 500 ? fld.max_length : '', options: (fld?.options || []).join('\n'),
+                fixed: fixedKey ? String(def.fixed[fixedKey]) : '' };
+            }
+            d.form.rows = rows;
+            d.cols = cols;
+          } finally {
+            d.loading = false;
+          }
+        },
+
+        formDefinition() {
+          const d = this.fDlg, f = d.form;
+          const fields = [], key = [], fixed = {};
+          for (const c of d.cols) {
+            const r = f.rows[c.name];
+            if (!r?.role) continue;
+            if (r.role === 'key') { key.push(c.name); continue; }
+            if (r.role === 'fixed') { fixed[c.name] = r.fixed; continue; }
+            const opts = String(r.options || '').split('\n').map(x => x.trim()).filter(Boolean);
+            const fld = { column: c.name, label: r.label || c.name, type: opts.length ? 'select' : this.formFieldType(c.type), required: !!r.required };
+            if (opts.length) fld.options = opts;
+            if (r.min !== '' && r.min !== null && r.min !== undefined) fld.min = Number(r.min);
+            if (r.max !== '' && r.max !== null && r.max !== undefined) fld.max = Number(r.max);
+            if (fld.type === 'text' && r.max_length) fld.max_length = parseInt(r.max_length, 10);
+            fields.push(fld);
+          }
+          return { target: f.target.trim(), mode: f.mode, key: f.mode === 'insert' ? [] : key, fields: f.mode === 'delete' ? [] : fields, fixed,
+                   own_rows_column: f.own_rows_column || null, allow_delete: f.mode === 'delete' && !!f.allow_delete,
+                   allow_subject_writes: !!f.allow_subject_writes, submit_label: f.submit_label || null };
+        },
+
+        async saveFormDlg() {
+          const d = this.fDlg;
+          if (d.busy || !this.currentDashboard) return;
+          if (d.kind === 'form' && !d.cols.length) { d.error = 'Load the table\'s columns first.'; return; }
+          d.busy = true; d.error = '';
+          try {
+            const f = d.form;
+            const body = { title: f.title, page: f.page || null, width: f.width };
+            if (d.kind === 'form') body.form = this.formDefinition();
+            else Object.assign(body, { query: f.query, edit_form: f.edit_form || null, delete_form: f.delete_form || null });
+            if (!d.id) Object.assign(body, { type: d.kind, query: d.kind === 'form' ? '' : f.query });
+            const url = `/api/dashboards/${this.currentDashboard.id}/widgets` + (d.id ? `/${d.id}` : '');
+            const res = await fetch(url, { method: d.id ? 'PUT' : 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) { d.error = typeof data.detail === 'string' ? data.detail : 'Could not save.'; return; }
+            d.open = false;
+            if (d.id) delete this.appForms[d.id];
+            await this.fetchDashboard(this.currentDashboard.id);
+          } finally {
+            d.busy = false;
+          }
+        },
+
+        loadAppForms() {
+          const dash = this.currentDashboard;
+          if (!dash) return;
+          const epoch = this.authEpoch;
+          for (const w of (dash.widgets || []).filter(x => x.type === 'form')) {
+            const sig = JSON.stringify(w.form || {});
+            const cur = this.appForms[w.id];
+            if (cur && cur.dash === dash.id && cur.sig === sig && cur.info) {
+              this.refreshAppFormInfo(w.id, dash.id, epoch);
+              continue;
+            }
+            this.appForms[w.id] = { dash: dash.id, sig, info: null, values: {}, key: {}, rid: this.newUuid(), busy: false, msg: '', ok: false };
+            this.refreshAppFormInfo(w.id, dash.id, epoch);
+          }
+        },
+
+        async refreshAppFormInfo(wid, dashId, epoch) {
+          const st = this.appForms[wid];
+          try {
+            const res = await fetch(`/api/dashboard-apps/${dashId}/forms/${wid}`);
+            const data = await res.json().catch(() => ({}));
+            if (this.appForms[wid] !== st || this.authEpoch !== epoch) return;
+            if (!res.ok) { st.msg = typeof data.detail === 'string' ? data.detail : 'The form could not be loaded.'; return; }
+            if (!st.info) st.values = this.emptyFormValues(data);
+            st.info = data;
+          } catch (e) {
+            if (this.appForms[wid] === st) st.msg = 'The form could not be loaded.';
+          }
+        },
+
+        emptyFormValues(info) {
+          const v = {};
+          for (const f of (info?.fields || [])) v[f.column] = f.type === 'boolean' ? false : '';
+          return v;
+        },
+
+        formValuesOut(info, values) {
+          const out = {};
+          for (const f of (info?.fields || [])) {
+            const v = values[f.column];
+            out[f.column] = (v === '' || v === undefined) ? null : v;
+          }
+          return out;
+        },
+
+        async submitAppForm(widget, dry) {
+          const st = this.appForms[widget.id];
+          if (!st?.info || st.busy || !this.currentDashboard) return;
+          st.busy = true; st.msg = '';
+          try {
+            const body = { request_id: dry ? this.newUuid() : st.rid, values: this.formValuesOut(st.info, st.values) };
+            if (st.info.mode === 'upsert') body.key = { ...st.key };
+            const res = await fetch(`/api/dashboard-apps/${this.currentDashboard.id}/forms/${widget.id}/submit` + (dry ? '?dry_run=1' : ''),
+              { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+            const data = await res.json().catch(() => ({}));
+            if (this.appForms[widget.id] !== st) return;
+            if (!res.ok) {
+              st.ok = false; st.msg = typeof data.detail === 'string' ? data.detail : 'The form could not be saved.';
+              if (!dry && res.status !== 429) st.rid = this.newUuid();      // the server answered: the next try is a new request
+              return;
+            }
+            st.ok = true; st.msg = data.message || '';
+            if (!dry) {
+              st.rid = this.newUuid();
+              st.values = this.emptyFormValues(st.info); st.key = {};
+              this.showToast(data.message || 'Saved.', 'success');
+              await this.fetchDashboard(this.currentDashboard.id);
+            }
+          } catch (e) {
+            st.ok = false; st.msg = 'The form could not be sent. Try again.';
+          } finally {
+            st.busy = false;
+          }
+        },
+
+        rowValue(row, col) {
+          const k = Object.keys(row || {}).find(x => x.toLowerCase() === String(col).toLowerCase());
+          return k === undefined ? undefined : row[k];
+        },
+
+        async appRowForm(widget, formId, row) {
+          const res = await fetch(`/api/dashboard-apps/${this.currentDashboard.id}/forms/${formId}`);
+          const info = await res.json().catch(() => ({}));
+          if (!res.ok) return { error: typeof info.detail === 'string' ? info.detail : 'The form could not be loaded.' };
+          const key = {}, before = {};
+          for (const k of info.key || []) {
+            const v = this.rowValue(row, k);
+            if (v === undefined) return { error: `The table's query must show the key column '${k}'.` };
+            key[k] = v;
+          }
+          for (const f of info.fields || []) {
+            const v = this.rowValue(row, f.column);
+            if (v === undefined) return { error: `The table's query must show the column '${f.column}'.` };
+            before[f.column] = v;
+          }
+          return { info, key, before };
+        },
+
+        inputValue(fld, v) {
+          if (v === null || v === undefined) return fld.type === 'boolean' ? false : '';
+          if (fld.type === 'boolean') return !!v;
+          if (fld.type === 'date') return String(v).slice(0, 10);
+          if (fld.type === 'datetime') return String(v).replace(' ', 'T').slice(0, 16);
+          return String(v);
+        },
+
+        async openRowDlg(widget, row, kind) {
+          const formId = kind === 'edit' ? widget.edit_form : widget.delete_form;
+          this.rowDlg = { open: true, info: null, wid: widget.id, formId, key: {}, values: {}, before: {}, rid: this.newUuid(), busy: false, msg: '', conflict: false };
+          const d = this.rowDlg;          // Alpine's reactive copy: the identity test after the await must compare like with like
+          const r = await this.appRowForm(widget, formId, row);
+          if (this.rowDlg !== d) return;
+          if (r.error) { d.msg = r.error; return; }
+          d.key = r.key; d.before = r.before;
+          d.values = Object.fromEntries((r.info.fields || []).map(f => [f.column, this.inputValue(f, r.before[f.column])]));
+          d.info = { ...r.info, title: widget.title };
+        },
+
+        async sendRowChange(formId, body) {
+          const res = await fetch(`/api/dashboard-apps/${this.currentDashboard.id}/forms/${formId}/submit`,
+            { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+          return { res, data: await res.json().catch(() => ({})) };
+        },
+
+        async saveRowDlg() {
+          const d = this.rowDlg;
+          if (!d.info || d.busy) return;
+          d.busy = true; d.msg = '';
+          try {
+            const { res, data } = await this.sendRowChange(d.formId, { request_id: d.rid, key: d.key, before: d.before, values: this.formValuesOut(d.info, d.values) });
+            if (this.rowDlg !== d) return;
+            if (!res.ok) {
+              d.msg = typeof data.detail === 'string' ? data.detail : 'The row could not be saved.';
+              d.conflict = res.status === 409;
+              if (res.status !== 429) d.rid = this.newUuid();
+              return;
+            }
+            d.open = false;
+            this.showToast(data.message || 'Saved.', 'success');
+            await this.fetchDashboard(this.currentDashboard.id);
+          } catch (e) {
+            d.msg = 'The row could not be sent. Try again.';
+          } finally {
+            d.busy = false;
+          }
+        },
+
+        async deleteAppRow(widget, row) {
+          const r = await this.appRowForm(widget, widget.delete_form, row);
+          if (r.error) { this.showToast(r.error, 'error'); return; }
+          if (!r.info.can_submit) { this.showToast(r.info.reason || 'You may not delete this row.', 'error'); return; }
+          const label = Object.entries(r.key).map(([k, v]) => `${k} ${v}`).join(', ');
+          if (!confirm(`Delete the row ${label}? This cannot be undone from here.`)) return;
+          const { res, data } = await this.sendRowChange(widget.delete_form, { request_id: this.newUuid(), key: r.key, before: r.before, values: {} });
+          if (!res.ok) { this.showToast(typeof data.detail === 'string' ? data.detail : 'The row could not be deleted.', 'error'); return; }
+          this.showToast(data.message || 'Deleted.', 'success');
+          await this.fetchDashboard(this.currentDashboard.id);
+        },
+
         openTextDlg() {
           this.wDlg = { open: true, mode: 'text', id: '', busy: false, error: '',
                         form: { type: 'text', title: '', markdown: '', width: 'col-span-4', page: this.currentDashPage || '' } };
         },
 
         openEditWidget(w) {
+          if (['form', 'editable_table'].includes(w.type)) { this.openFormDlg(w.type, w); return; }
           this.wDlg = { open: true, mode: 'edit', id: w.id, busy: false, error: '',
                         form: { type: w.type, title: w.title || '', markdown: w.markdown || '', width: w.width || 'col-span-2', page: w.page || this.currentDashPage || '',
                                 query: w.query || '', x_col: w.x_col || '', y_col: w.y_col || '', z_col: w.z_col || '', unit: w.unit || '', filter_dimension: w.filter_dimension || '' } };
@@ -24839,6 +25321,7 @@
         // host's x-effect passes the form's query (null while the dialog is closed): a change made elsewhere (a template, a saved query)
         // is copied into the editor, typing in the editor is copied back. A box that x-if replaced gets a new editor.
         sqlBoxField(key) {
+          if (key === 'fdlg') return [() => this.fDlg.form.query || '', (v) => { this.fDlg.form.query = v; }];
           return key === 'wedit'
             ? [() => this.wDlg.form.query || '', (v) => { this.wDlg.form.query = v; }]
             : [() => this.widgetForm.query || '', (v) => { this.widgetForm.query = v; }];
@@ -28595,7 +29078,7 @@
         renderAllCharts() {
           if (!this.currentDashboard || !this.currentDashboard.widgets) return;
           this.currentDashboard.widgets.forEach(w => {
-            if (!['kpi', 'table', 'pivot_table', 'text'].includes(w.type)) {
+            if (!['kpi', 'table', 'pivot_table', 'text', 'form', 'editable_table'].includes(w.type)) {
               this.renderChart(w);
             }
           });
