@@ -18457,7 +18457,21 @@
             </div>
             <div x-show="newPermission.kind !== 'group'">
               <label class="block text-[10px] font-medium text-slate-700 dark:text-slate-300 mb-1">Username</label>
-              <input type="text" x-model="newPermission.user" placeholder="alice" class="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-dbx-border rounded px-2 py-1.5 text-xs">
+              <div class="relative" @click.outside="grantPick.open = false">
+                <input type="text" x-model="newPermission.user" data-testid="dash-grant-user" placeholder="Search a user by name" autocomplete="off" role="combobox" :aria-expanded="grantPick.open && grantPick.field === 'dash'"
+                       @focus="grantPickSearch('dash')" @input="grantPickSearch('dash')" @keydown.arrow-down.prevent="grantPickMove(1, 'dash')" @keydown.arrow-up.prevent="grantPickMove(-1, 'dash')"
+                       @keydown.enter.prevent="grantPickEnter()" @keydown.escape.stop="grantPick.open = false"
+                       class="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-dbx-border rounded px-2 py-1.5 text-xs text-slate-900 dark:text-white">
+                <div x-show="grantPick.open && grantPick.field === 'dash'" x-cloak data-testid="dash-grant-user-list" role="listbox" class="absolute z-50 left-0 right-0 mt-1 max-h-56 overflow-y-auto bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded shadow-lg text-xs">
+                  <template x-for="(u, i) in (grantPick.field === 'dash' ? grantPick.items : [])" :key="u.principal">
+                    <button type="button" role="option" data-testid="dash-grant-user-option" @mousedown.prevent="grantPickChoose(u)" @mouseenter="grantPick.idx = i"
+                            :class="i === grantPick.idx ? 'bg-indigo-50 dark:bg-indigo-900/30' : ''" class="w-full text-left px-3 py-1.5 flex items-center justify-between gap-3 text-slate-800 dark:text-slate-200">
+                      <span class="font-mono" x-text="u.name"></span><span class="text-slate-500 truncate" x-text="u.display_name && u.display_name !== u.name ? u.display_name : ''"></span>
+                    </button>
+                  </template>
+                  <div x-show="!grantPick.items.length" class="px-3 py-2 text-slate-500" x-text="grantPick.loading ? 'Searching…' : (grantPick.hint || 'No matching account')"></div>
+                </div>
+              </div>
             </div>
             <div x-show="newPermission.kind === 'group'">
               <label class="block text-[10px] font-medium text-slate-700 dark:text-slate-300 mb-1">Group</label>
@@ -18472,7 +18486,7 @@
               </select>
             </div>
             <div class="flex space-x-2">
-              <button @click="grantPermission()" class="flex-1 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded text-xs transition">
+              <button @click="grantPermission()" data-testid="dash-grant-submit" class="flex-1 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded text-xs transition">
                 Grant Access
               </button>
               <button @click="showGrantPermissionForm = false; newPermission = {kind: 'user', user: '', group: '', level: 'viewer'}" class="px-3 py-1.5 bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-300 rounded text-xs transition">
@@ -20047,7 +20061,7 @@
         catalogPermsList: [],
         isLoadingCatalogPerms: false,
         newGrantUser: '',
-        grantPick: { open: false, items: [], idx: -1, seq: 0, loading: false, hint: '' },   // the user dropdown of the grant forms
+        grantPick: { open: false, items: [], idx: -1, seq: 0, loading: false, hint: '', field: 'cat' },   // the user dropdown of the grant forms ('cat' = catalog / table grant field, 'dash' = dashboard permissions)
         newGrantKind: 'user',
         newGrantGroup: '',
         newGrantPermission: 'READ',
@@ -23691,14 +23705,17 @@
           }
         },
 
-        // The user dropdown of the grant forms (catalog dialog, a table's Access tab): accounts from /api/principals while typing.
-        grantPickSearch() {
+        // The user dropdown of the grant forms (catalog dialog, a table's Access tab, dashboard permissions): accounts from
+        // /api/principals while typing. `field` says which form's field it fills.
+        grantPickSearch(field = 'cat') {
           clearTimeout(this._grantPickTimer);
           const seq = ++this.grantPick.seq;
+          if (this.grantPick.field !== field) { this.grantPick.items = []; this.grantPick.idx = -1; }
+          this.grantPick.field = field;
           this.grantPick.open = true;
           this.grantPick.loading = true;
           this._grantPickTimer = setTimeout(async () => {
-            const q = (this.newGrantUser || '').trim();
+            const q = ((field === 'dash' ? this.newPermission.user : this.newGrantUser) || '').trim();
             try {
               const res = await fetch('/api/principals?q=' + encodeURIComponent(q));
               if (!res.ok) throw new Error('HTTP ' + res.status);
@@ -23716,8 +23733,8 @@
           }, 150);
         },
 
-        grantPickMove(step) {
-          if (!this.grantPick.open) { this.grantPickSearch(); return; }
+        grantPickMove(step, field = 'cat') {
+          if (!this.grantPick.open) { this.grantPickSearch(field); return; }
           const n = this.grantPick.items.length;
           if (n) this.grantPick.idx = (this.grantPick.idx + step + n) % n;
         },
@@ -23729,7 +23746,8 @@
         },
 
         grantPickChoose(u) {
-          this.newGrantUser = u.name;
+          if (this.grantPick.field === 'dash') this.newPermission.user = u.name;
+          else this.newGrantUser = u.name;
           this.grantPick.open = false;
           this.grantPick.seq++;                                               // drop an answer still on its way
         },

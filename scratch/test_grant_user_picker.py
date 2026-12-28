@@ -62,5 +62,17 @@ check("a grant to an existing account works", r.status_code == 200, (r.status_co
 r = ADMIN.post("/api/catalogs/lake/permissions", json={"username": "supplier1", "permission": "READ"})
 check("a grant to a supplier account is refused", r.status_code in (400, 404), (r.status_code, r.text))
 
+print("a dashboard grant names an existing account")
+did = (lambda d: (d.get("dashboard") or d)["id"])(ADMIN.post("/api/dashboards", json={"name": "Shared board", "description": ""}).json())
+r = ADMIN.post(f"/api/dashboards/{did}/permissions/grant", json={"user": "handtes1", "level": "viewer"})
+check("a dashboard grant to a username that does not exist is refused", r.status_code == 404 and "handtes1" in r.text, (r.status_code, r.text))
+perms = ADMIN.get(f"/api/dashboards/{did}/permissions").json()
+check("...and nothing is stored", "handtes1" not in str(perms), perms)
+r = ADMIN.post(f"/api/dashboards/{did}/permissions/grant", json={"user": "supplier1", "level": "viewer"})
+check("a dashboard grant to a supplier account is refused", r.status_code == 400, (r.status_code, r.text))
+r = ADMIN.post(f"/api/dashboards/{did}/permissions/grant", json={"user": "handtest1", "level": "viewer"})
+check("a dashboard grant to an existing account works", r.status_code == 200 and "handtest1" in str(ADMIN.get(f"/api/dashboards/{did}/permissions").json()),
+      (r.status_code, r.text))
+
 print(f"\n{'ALL PASSED' if not FAIL else f'{len(FAIL)} FAILED: ' + ', '.join(FAIL)}")
 sys.exit(1 if FAIL else 0)
