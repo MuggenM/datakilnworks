@@ -3179,7 +3179,8 @@ async def _execute_clone_statement(payload, query: str, stmt: Dict[str, Any], us
             "warehouse_id": wh_id, "executed_by": "Studio (shallow clone)"}
 
 
-async def _execute_mview_statement(payload, query: str, stmt: Dict[str, Any], user: Dict[str, Any]) -> Dict[str, Any]:
+async def _execute_mview_statement(payload, query: str, stmt: Dict[str, Any], user: Dict[str, Any],
+                                   client: str = "SQL_EDITOR") -> Dict[str, Any]:
     """A self-refreshing view statement from the SQL editor (web/mviews.py), in a worker thread (the first refresh runs a query)."""
     from web import mviews
     start = time.perf_counter()
@@ -3192,7 +3193,7 @@ async def _execute_mview_statement(payload, query: str, stmt: Dict[str, Any], us
     elapsed = round((time.perf_counter() - start) * 1000, 2)
     wh_id = payload.warehouse_id or "wh_starter"
     qid = log_query(query_text=query, duration_ms=elapsed, rows_produced=0, status="SUCCESS" if ok else "FAILED",
-                    error_message=None if ok else message, client="SQL_EDITOR", is_mutation=True, warehouse_id=wh_id,
+                    error_message=None if ok else message, client=client, is_mutation=True, warehouse_id=wh_id,
                     catalog=default_cat, user=user.get("username", "admin"), executed_by="Studio (materialized view)")
     if not ok:
         return {"success": False, "query_id": qid, "error": message, "elapsed_ms": elapsed, "warehouse_id": wh_id}
@@ -3914,7 +3915,7 @@ async def run_sql_as(payload: QueryRequest, current_user: Dict[str, Any], client
     except mviews.MviewError as exc:
         return {"success": False, "error": str(exc), "warehouse_id": payload.warehouse_id or "wh_starter"}
     if mview_stmt:                       # CREATE / REFRESH / DROP / ALTER MATERIALIZED VIEW (web/mviews.py)
-        return await _execute_mview_statement(payload, query, mview_stmt, current_user)
+        return await _execute_mview_statement(payload, query, mview_stmt, current_user, client)
 
     from web import sql_grants
     try:

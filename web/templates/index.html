@@ -2821,7 +2821,7 @@
                         <span data-testid="mview-state" :class="{'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300': mv.view.state === 'ok', 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300': mv.view.state === 'failed', 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300': !['ok', 'failed'].includes(mv.view.state)}" class="px-2 py-0.5 rounded font-semibold uppercase text-[10px]" x-text="mv.view.state"></span>
                         <span class="qc-text" data-testid="mview-rows" x-text="(mv.view.rows ?? 0) + ' rows'"></span>
                         <span class="qc-text" x-show="mv.view.last_refresh_at" data-testid="mview-time" x-text="'refreshed ' + isoWhen(mv.view.last_refresh_at)"></span>
-                        <span class="qc-text" x-text="'owner ' + mv.view.owner"></span>
+                        <span class="qc-text" x-show="mv.view.owner" x-text="'owner ' + mv.view.owner"></span>
                         <span class="flex-1"></span>
                         <template x-if="mv.view.can_manage">
                           <span class="flex gap-2">

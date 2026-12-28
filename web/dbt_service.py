@@ -331,6 +331,21 @@ def run_dbt_cli(action: str = "run", select: Optional[str] = None, full_refresh:
 
     writes_data = action in ("run", "build", "seed", "snapshot")
     governance = {}
+    if writes_data:                      # a model must never overwrite a self-refreshing view's table (only its refresh writes it)
+        from web import mviews
+        try:
+            clashes = mviews.dbt_clashes()
+            problem = (f"dbt was not run: these models would overwrite self-refreshing views: {', '.join(clashes)}. Rename the "
+                       "models (alias) or drop the views first." if clashes else None)
+        except Exception as exc:
+            problem = f"dbt was not run: could not check the models against the self-refreshing views ({type(exc).__name__})."
+        if problem:
+            record = {"run_id": run_id, "command": " ".join(cmd), "action": action, "select": select, "status": "FAILED", "exit_code": 1,
+                      "output": problem, "duration_seconds": 0.0, "user": user or "admin",
+                      "created_at": start_time.strftime("%Y-%m-%d %H:%M:%S"), "summary": {"pass": 0, "warn": 0, "error": 1},
+                      "governance": governance, "git_sha": _project_sha()}
+            _save_run_record(record)
+            return record
     if writes_data:
         # Close the schemas dbt is about to write to *before* the first table exists (see web/dbt_governance.py).
         from web import dbt_governance

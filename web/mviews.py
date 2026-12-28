@@ -129,6 +129,8 @@ def _check_shape(tree) -> None:
     for t in tree.find_all(exp.Table):
         if not isinstance(t.this, exp.Identifier):
             raise MviewError(BY_NAME)
+        if (t.db or "").lower() in ("information_schema", "pg_catalog"):
+            raise MviewError(f"A view reads lakehouse tables only: '{t.sql(dialect='duckdb')}' is a system table.")
         if not (t.catalog and t.db) and not (not t.db and t.name.lower() in ctes):
             raise MviewError(f"Name every table of the view's query in full: catalog.schema.table ('{t.sql(dialect='duckdb')}' is not).")
 
@@ -270,13 +272,38 @@ def list_all() -> List[Dict[str, Any]]:
         c.close()
 
 
+_REFS: Dict[str, Any] = {"sig": None, "refs": frozenset()}
+_GEN = [0]                                       # bumped by save and delete (same process); the file's stat covers the rest
+
+
+def _file_sig():
+    out = []
+    for p in (_db_path(), _db_path() + "-wal"):
+        try:
+            st = os.stat(p)
+            out.append((st.st_mtime_ns, st.st_size))
+        except OSError:
+            out.append(None)
+    return tuple(out)
+
+
+def _view_refs() -> frozenset:
+    """The views' names, read again only when the store changed: every changing statement asks (guard_write)."""
+    sig = (_GEN[0], _file_sig())
+    if _REFS["sig"] != sig:
+        refs = frozenset(ref_of(v).lower() for v in list_all()) if os.path.exists(_db_path()) else frozenset()
+        _REFS.update(sig=sig, refs=refs)
+    return _REFS["refs"]
+
+
 def is_view(catalog: str, schema: str, name: str) -> bool:
     if not os.path.exists(_db_path()):
         return False
-    return get(catalog, schema, name) is not None
+    return f"{catalog}.{schema}.{name}".lower() in _view_refs()
 
 
 def save(view: Dict[str, Any]) -> None:
+    _GEN[0] += 1
     with _DB_LOCK:
         c = _conn()
         try:
@@ -315,6 +342,7 @@ def set_state(vid: str, **fields) -> None:
 
 
 def delete(vid: str) -> None:
+    _GEN[0] += 1
     with _DB_LOCK:
         c = _conn()
         try:
@@ -496,23 +524,34 @@ def _write(view: Dict[str, Any], table) -> None:
 
 
 def empty(view: Dict[str, Any]) -> None:
-    """0 rows (same columns) in one commit, then every older file removed: time travel cannot bring the rows back."""
+    """0 rows, same columns, in a NEW log: neither time travel nor the table's history shows what it held (counts included)."""
     from deltalake import DeltaTable
     path = table_path(view["catalog"], view["schema"], view["name"])
     if not os.path.isdir(os.path.join(path, "_delta_log")):
         return
-    dt = DeltaTable(path)
-    dt.delete()
-    dt = DeltaTable(path)
-    dt.vacuum(retention_hours=0, enforce_retention_duration=False, dry_run=False)
+    _rebuild(path, DeltaTable(path).to_pyarrow_dataset().schema.empty_table())
 
 
 def remove_history(view: Dict[str, Any]) -> None:
-    """Every file the current version does not use (after another owner replaced the view)."""
+    """Only the current result, in a new log (after another owner replaced the view): nothing of the earlier owner's commits stays."""
     from deltalake import DeltaTable
     path = table_path(view["catalog"], view["schema"], view["name"])
     if os.path.isdir(os.path.join(path, "_delta_log")):
-        DeltaTable(path).vacuum(retention_hours=0, enforce_retention_duration=False, dry_run=False)
+        _rebuild(path, DeltaTable(path).to_pyarrow_table())
+
+
+def _rebuild(path: str, table) -> None:
+    """The table at `path` as a new Delta table holding `table`: written next to it under a hidden name, then swapped in."""
+    import shutil
+    import uuid
+    from deltalake import write_deltalake
+    parent, name = os.path.split(path.rstrip("/"))
+    tag = uuid.uuid4().hex[:8]
+    fresh, old = os.path.join(parent, f".{name}.rebuild-{tag}"), os.path.join(parent, f".{name}.old-{tag}")
+    write_deltalake(fresh, table, mode="overwrite", configuration=_NO_STATS)
+    os.rename(path, old)
+    os.rename(fresh, path)
+    shutil.rmtree(old, ignore_errors=True)
 
 
 def carry_tags(view: Dict[str, Any], raw_con, columns: List[str]) -> None:
@@ -979,3 +1018,24 @@ async def watch_loop() -> None:
         except Exception as exc:
             logger.warning("self-refreshing view watch failed: %s", type(exc).__name__)
         await asyncio.sleep(WATCH_SECONDS)
+
+
+def dbt_clashes() -> List[str]:
+    """The views a dbt run would overwrite: a table / incremental model whose (schema, alias) in dbt's catalog is a view's."""
+    if not os.path.exists(_db_path()):
+        return []
+    from web import dbt_governance
+    views = list_all()
+    if not views:
+        return []
+    cat = dbt_governance._dest_catalog()
+    if not cat:
+        return []
+    mine = {(v["schema"].lower(), v["name"].lower()): ref_of(v) for v in views if v["catalog"] == cat}
+    out = set()
+    for m in dbt_governance.list_models():
+        if m.get("materialized") in dbt_governance.OUTPUT_MATERIALIZATIONS:
+            key = ((m.get("schema") or "").lower(), (m.get("alias") or m.get("name") or "").lower())
+            if key in mine:
+                out.add(mine[key])
+    return sorted(out)
