@@ -81,6 +81,11 @@ reason it does not need to. `file.py::*` covers every function in a file.
 | vector_index.py::recover_on_start | sqlite | Search-index store: resets builds a restart interrupted; no warehouse data |
 | vector_index.py::refresh_tick | sqlite | Search-index store: lists the definitions to check; each refresh runs through `_build` |
 | vector_search_sql.py::_visible_hashes | executor | The caller's `SELECT DISTINCT sha256(column)` after enforce_sql_permissions + `enforce.rewrite_for_principal` as the caller (their masks and row filters); hashes only, used to rank, never returned |
+| app_forms.py::_conn | sqlite | App-form request ids (app_forms.db): creates the table; no warehouse data |
+| app_forms.py::_stored_answer | sqlite | App-form request ids: reads the stored answer of a repeated request (counts and a version, no values) |
+| app_forms.py::_store_answer | sqlite | App-form request ids: records a submit's answer (counts and a version, no values) |
+| app_forms.py::prune | sqlite | App-form request ids: deletes ids older than 7 days |
+| app_forms.py::_inside_filters | executor | A private in-memory DuckDB over ONE constructed row (the row a form would write), checked against the writer's row-filter predicates from governance; attaches no catalog, returns a count only. The governed visibility count (`_visible_count`) goes through enforce_sql_permissions + gateway.govern_sql; the write itself is delta-rs (no DuckDB) from a validated form definition |
 | vector_search_sql.py::expand | executor | Runs only the governed DESCRIBE (`vector_index.table_columns`) and `_visible_hashes`; the statement it writes is governed by `enforce.govern` right after |
 | quality.py::update_rule | sqlite | Quality-check store: updates a rule row |
 | quality.py::view | sqlite | Quality-check store: reads a table's rules and history; values only for a viewer `show_values` allows |

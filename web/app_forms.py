@@ -577,15 +577,88 @@ def _count(dt, conditions: List[Tuple[str, str, Any]]) -> int:
     return dt.to_pyarrow_dataset().count_rows(filter=expr) if expr is not None else dt.to_pyarrow_dataset().count_rows()
 
 
+def _current_row(dt, conditions: List[Tuple[str, str, Any]]) -> Dict[str, Any]:
+    expr = None
+    for col, dtype, value in conditions:
+        e = _expr(dtype, col, value)
+        expr = e if expr is None else (expr & e)
+    rows = dt.to_pyarrow_dataset().to_table(filter=expr).to_pylist()
+    return rows[0] if rows else {}
+
+
 def _is_conflict(exc: Exception) -> bool:
     text = f"{type(exc).__name__} {exc}".lower()
     return "commitfailed" in text or "conflict" in text or "concurrent" in text
 
 
-def _governance(user: Dict[str, Any], form: Dict[str, Any], cols, mode: str, key_vals: Dict[str, Any],
-                new_row: Dict[str, Any]) -> None:
-    """Rights and governance for this write (filled in by the governance step)."""
-    return None
+def access(user: Dict[str, Any], form: Dict[str, Any], cols) -> Tuple[List[Any], bool]:
+    """Raises FormRefused when `user` may not submit this form; else (the row filters applying to the user, subject?).
+    Rights = the SQL editor's table rights (READ and WRITE). A masked field / key / own-rows column is never written; a user
+    under masks or row filters on the table writes only when the form allows it (`allow_subject_writes`, set by an admin)."""
+    from web.governance import policies, row_filters
+    from web.table_access import can_access_table
+    cat, sch, tbl = parse_ref(form["target"])
+    if not (can_access_table(user, cat, sch, tbl, "READ") and can_access_table(user, cat, sch, tbl, "WRITE")):
+        raise FormRefused(f"You may not write to {form['target']}.")
+    principal = policies.Principal.from_user(user)
+    columns = [{"column": n, "type": d or "unknown"} for n, d, _x in cols.values()]
+    masked = {m.column.lower() for m in policies.masks_for_table(cat, sch, tbl, columns, principal)}
+    written = [f["column"] for f in form["fields"]] + list(form["key"]) + ([form["own_rows_column"]] if form.get("own_rows_column") else [])
+    hit = [c for c in written if c.lower() in masked]
+    if hit:
+        raise FormRefused(f"The column '{hit[0]}' is masked for you, and a masked column cannot be written.")
+    filters = row_filters.filters_for_table(cat, sch, tbl, columns, principal)
+    subject = bool(masked or filters)
+    if subject and not form.get("allow_subject_writes"):
+        raise FormRefused("Your access to this table is limited (masked columns or row filters), and this form does not accept "
+                          "writes from limited access. An administrator can allow it on the form.")
+    return filters, subject
+
+
+def _visible_count(user: Dict[str, Any], form: Dict[str, Any], by_name, key_vals: Dict[str, Any]) -> int:
+    """How many rows with this key `user` SEES (governed read on its own read-only connection)."""
+    from fastapi import HTTPException
+    from web.governance import gateway
+    from web.permissions import enforce_sql_permissions
+    from web.quality import _open_connection
+    cat, sch, tbl = parse_ref(form["target"])
+    where = " AND ".join(f"({ident(k)} = {literal(by_name[k][1], v)})" for k, v in key_vals.items())
+    sql = f"SELECT count(*) FROM {ident(cat)}.{ident(sch)}.{ident(tbl)} WHERE {where}"
+    duck = _open_connection()
+    try:
+        cur = duck.con.cursor()
+        try:
+            enforce_sql_permissions(sql, user, action="READ")
+        except HTTPException:
+            return 0
+        governed = gateway.govern_sql(sql, user, client="app_form", con=cur)
+        if governed.blocked:
+            return 0
+        return int(cur.execute(governed.sql).fetchall()[0][0])
+    finally:
+        try:
+            duck.close()
+        except Exception:
+            pass
+
+
+def _inside_filters(filters: List[Any], schema, row: Dict[str, Any]) -> bool:
+    """Whether one row passes every row-filter predicate (private in-memory DuckDB over that row only)."""
+    import duckdb
+    import pyarrow as pa
+    con = duckdb.connect()
+    try:
+        con.register("form_row", pa.Table.from_pylist([row], schema=schema))
+        for spec in filters:
+            n = con.execute(f"SELECT count(*) FROM form_row WHERE ({spec.predicate})").fetchall()[0][0]
+            if n != 1:
+                return False
+        return True
+    except Exception as exc:
+        logger.warning("row filter check of a form row failed: %s", type(exc).__name__)
+        return False
+    finally:
+        con.close()
 
 
 def submit(dashboard: Dict[str, Any], widget: Dict[str, Any], user: Dict[str, Any], body: Any, dry_run: bool = False) -> Dict[str, Any]:
@@ -670,7 +743,7 @@ def _submit(dash_id: str, wid: str, widget: Dict[str, Any], user: Dict[str, Any]
             raw = bl[f["column"].lower()]
             before_vals[f["column"]] = None if raw is None else parse_value(_natural(f["column"], dtype, False), dtype, raw)
 
-    _governance(user, form, cols, mode, key_vals, new)
+    filters, _subject = access(user, form, cols)
 
     dt = DeltaTable(location, storage_options=opts) if opts else DeltaTable(location)
     key_cond = [(k, by_name[k][1], v) for k, v in key_vals.items()]
@@ -684,6 +757,23 @@ def _submit(dash_id: str, wid: str, widget: Dict[str, Any], user: Dict[str, Any]
         own = form.get("own_rows_column")
         if own and existing == 1 and _count(dt, key_cond + [(own, by_name[own][1], user.get("username") or "")]) != 1:
             raise FormRefused("You may only change your own rows.")
+    if filters:
+        schema = dt.to_pyarrow_dataset().schema
+        if existing == 1:
+            if _visible_count(user, form, by_name, key_vals) != 1:
+                raise FormRefused("You cannot see this row, so you cannot change it.")
+            current = _current_row(dt, key_cond)
+            if mode != "delete":
+                changed = dict(current)
+                changed.update(new)
+                if not _inside_filters(filters, schema, changed):
+                    raise FormRefused("This change would move the row outside the rows you may see, so it is refused.")
+        else:
+            row = {f.name: None for f in schema}
+            row.update(key_vals)
+            row.update(new)
+            if not _inside_filters(filters, schema, row):
+                raise FormRefused("This row would be outside the rows you may see, so it is refused.")
     if dry_run:
         n = 1
         verb = {"insert": "add", "update": "change", "delete": "delete", "upsert": "change" if existing else "add"}[mode]

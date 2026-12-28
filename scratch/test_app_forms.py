@@ -268,6 +268,92 @@ def writer():
     check("refusals are audited too, without values", audit("APP_WRITE_REFUSED") and not any("CC99" in json_dump(x) for x in audit("APP_WRITE_REFUSED")))
     check("dry runs are audited", audit("APP_WRITE_DRY_RUN"))
 
+    rights()
+
+
+def rights():
+    import uuid
+    from web import app_forms as af, auth, groups, warehouses
+    from web.governance import policies, row_filters, tags
+    print("4. rights and governance")
+    os.makedirs(f"{WH}/catalogs/sales/dbo", exist_ok=True)
+    write_deltalake(f"{WH}/catalogs/sales/dbo/orders", pa.table({
+        "id": pa.array([1, 2], pa.int64()), "region": pa.array(["EU", "US"]), "note": pa.array(["n1", "n2"]),
+        "secret": pa.array(["s1", "s2"])}))
+    warehouses.create_catalog("Sales", "sales")
+    users = {}
+    for u in ("carol", "dave", "erin", "frank"):
+        auth.create_user(u, "userpass1234", u.title(), role="user")
+        users[u] = auth.get_user_by_username(u)
+    dash = {"id": "dash_sales", "pages": [{"id": "p1", "title": "P1"}]}
+
+    def w(**over):
+        f = {"target": "sales.dbo.orders", "mode": "insert", "fields": [{"column": "id", "type": "integer", "required": True},
+             {"column": "region", "type": "text"}, {"column": "note", "type": "text"}], "fixed": {}}
+        f.update(over)
+        x = {"id": "w_s", "type": "form", "form": f}
+        x["form"] = af.clean_form(x, None)
+        return x
+
+    def go(widget, user, body):
+        b = {"request_id": str(uuid.uuid4())}
+        b.update(body)
+        try:
+            return af.submit(dash, widget, user, b)
+        except af.FormError as exc:
+            return {"error": str(exc), "status": exc.status}
+
+    ins = w()
+    nid = iter(range(100, 1000))
+    r = go(ins, users["carol"], {"values": {"id": next(nid), "region": "EU"}})
+    check("a viewer without rights on the table is refused (403)", r.get("status") == 403, r)
+    groups.grant("table", "sales.dbo.orders", f"user:{users['carol']['id']}", "MODIFY", "admin")
+    check("a table MODIFY grant lets the viewer write", go(ins, users["carol"], {"values": {"id": next(nid), "region": "EU"}}).get("success"))
+    groups.grant("table", "sales.dbo.orders", f"user:{users['dave']['id']}", "SELECT", "admin")
+    check("a SELECT-only grant is refused", go(ins, users["dave"], {"values": {"id": next(nid), "region": "EU"}}).get("status") == 403)
+    groups.grant("schema", "sales.dbo", f"user:{users['erin']['id']}", "MODIFY", "admin")
+    check("a schema MODIFY grant lets the viewer write", go(ins, users["erin"], {"values": {"id": next(nid), "region": "EU"}}).get("success"))
+    g = groups.create_group("writers", "", "admin")
+    groups.add_members(g["id"], [users["frank"]["id"]], "admin")
+    groups.grant("table", "sales.dbo.orders", f"group:{g['id']}", "MODIFY", "admin")
+    check("a group MODIFY grant lets a member write", go(ins, users["frank"], {"values": {"id": next(nid), "region": "EU"}}).get("success"))
+
+    tags.set_tag(catalog="sales", schema_name="dbo", table_name="orders", column_name="secret", tag_key="pii", tag_value="name")
+    mask = policies.create_policy({"name": "Hide secrets", "tag_key": "pii", "mask_type": "null", "except_roles": ["admin"]}, "admin")
+    sec = w(fields=[{"column": "id", "type": "integer", "required": True}, {"column": "secret", "type": "text"}])
+    r = go(sec, users["carol"], {"values": {"id": next(nid), "secret": "x"}})
+    check("a field on a masked column is refused", r.get("status") == 403 and "masked" in (r.get("error") or ""), r)
+    r = go(ins, users["carol"], {"values": {"id": next(nid), "region": "EU"}})
+    check("a viewer with masked columns is refused by default", r.get("status") == 403 and "limited" in (r.get("error") or ""), r)
+    check("...an exempt viewer (admin) still writes", go(ins, auth.get_user_by_username("admin"), {"values": {"id": next(nid), "region": "US"}}).get("success"))
+    policies.delete_policy(mask["id"], "admin")
+
+    try:
+        tags.create_definition("scoped", "row scoped")
+    except ValueError:
+        pass
+    tags.set_tag(catalog="sales", schema_name="dbo", table_name="orders", tag_key="scoped", tag_value="")
+    rp = row_filters.create_row_policy({"name": "EU only", "tag_key": "scoped", "filter_column": "region", "filter_mode": "custom",
+                                        "filter_expr": "{col} = 'EU'", "except_roles": ["admin"]}, "admin")
+    r = go(ins, users["carol"], {"values": {"id": next(nid), "region": "EU"}})
+    check("a row-filtered viewer is refused by default", r.get("status") == 403, r)
+    open_ins = w(allow_subject_writes=True)
+    check("with allow_subject_writes: an insert inside the filter works", go(open_ins, users["carol"], {"values": {"id": next(nid), "region": "EU"}}).get("success"))
+    r = go(open_ins, users["carol"], {"values": {"id": next(nid), "region": "US"}})
+    check("...an insert outside it is refused", r.get("status") == 403 and "outside" in (r.get("error") or ""), r)
+    up = w(mode="update", key=["id"], fields=[{"column": "region", "type": "text"}, {"column": "note", "type": "text"}], allow_subject_writes=True)
+    r = go(up, users["carol"], {"key": {"id": 2}, "values": {"region": "US", "note": "x"}, "before": {"region": "US", "note": "n2"}})
+    check("...an update of a row the viewer cannot see is refused", r.get("status") == 403
+          and [x["note"] for x in DeltaTable(f"{WH}/catalogs/sales/dbo/orders").to_pyarrow_table().to_pylist() if x["id"] == 2] == ["n2"], r)
+    r = go(up, users["carol"], {"key": {"id": 1}, "values": {"region": "EU", "note": "seen"}, "before": {"region": "EU", "note": "n1"}})
+    check("...an update of a visible row inside the filter works", r.get("success"), r)
+    r = go(up, users["carol"], {"key": {"id": 1}, "values": {"region": "US", "note": "moved"}, "before": {"region": "EU", "note": "seen"}})
+    check("...a change that moves the row outside the filter is refused", r.get("status") == 403 and "outside" in (r.get("error") or "")
+          and [x["region"] for x in DeltaTable(f"{WH}/catalogs/sales/dbo/orders").to_pyarrow_table().to_pylist() if x["id"] == 1] == ["EU"], r)
+    dl = w(mode="delete", key=["id"], fields=[], allow_delete=True, allow_subject_writes=True)
+    check("...deleting a row the viewer cannot see is refused", go(dl, users["carol"], {"key": {"id": 2}, "before": {}}).get("status") == 403)
+    row_filters.delete_row_policy(rp["id"], "admin")
+
 
 def json_dump(x):
     import json
