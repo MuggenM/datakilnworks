@@ -546,6 +546,12 @@ def section_explain_worker():
     _, ans = ask_explain(rf2, "x_rf2.pkl", Xc.head(3))
     check("explain_measure_by_model: a forest explains probability", bool(ans and ans.get("ok")) and {e["measure"] for e in ans["explanations"]} == {"probability"}, ans)
 
+    plain = {"records": Xc.head(20).to_dict(orient="records"), "columns": None}
+    for label, m in (("xgboost", xgb), ("lightgbm", LGBMClassifier(n_estimators=10, verbose=-1).fit(Xc, yc)), ("forest", rf2)):
+        _, answers = run_model(dump(m, f"x_alt_{label}.pkl"), 30003, [plain, {**plain, "explain": True}, plain, {**plain, "explain": True}, plain])
+        check(f"explain_alternating_{label}: predict answers the same before and after explanations on one worker",
+              len(answers) == 5 and all(a and a.get("ok") for a in answers) and answers[0] == answers[2] == answers[4]
+              and answers[1]["explanations"] == answers[3]["explanations"], [str(a)[:120] for a in answers])
     _, answers = run_model(dump(xgb, "x_xgb.pkl"), 30003, [{"records": Xc.head(3).to_dict(orient="records"), "columns": None}])
     check("explain_off: a plain request answers no explanations", answers and answers[0].get("ok") and "explanations" not in answers[0], answers)
 

@@ -68,7 +68,9 @@ MAX_REQUEST = 32 << 20          # a /predict body: records only (the model file 
 MAX_STAGED = 4                  # uploaded model files waiting for their worker
 STAGED_SECONDS = 120
 # Not secrets: they keep numeric libraries to one thread, so a worker stays within its process limit.
-WORKER_ENV = {"OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1", "MKL_NUM_THREADS": "1", "LANG": "C.UTF-8"}
+# MALLOC_ARENA_MAX: glibc reserves a 64 MB heap per thread that allocates; one lightgbm prediction took a loaded worker from 1.56 to
+# 2.08 GB of address space, so the next library it loaded (shap, for ai_explain) failed to map under RLIMIT_AS (2 GB). With 2: +58 MB.
+WORKER_ENV = {"OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1", "MKL_NUM_THREADS": "1", "MALLOC_ARENA_MAX": "2", "LANG": "C.UTF-8"}
 _SHA = re.compile(r"^[0-9a-f]{64}$")
 _EXC = re.compile(r"^([A-Za-z_][A-Za-z0-9_.]{0,60}):")
 
