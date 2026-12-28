@@ -32,6 +32,7 @@ _NAME_RE = re.compile(r"[A-Za-z0-9_]+")
 _INT_RANGE = {"byte": 2 ** 7, "short": 2 ** 15, "integer": 2 ** 31, "long": 2 ** 63}
 _DECIMAL_RE = re.compile(r"decimal\((\d+),\s*(\d+)\)")
 _DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+_MIDNIGHT_RE = re.compile(r"\d{4}-\d{2}-\d{2}[T ]00:00(:00(\.0+)?)?")
 
 
 class FormError(ValueError):
@@ -81,6 +82,14 @@ def table_schema(ref: str) -> Tuple[str, Optional[Dict[str, str]], Dict[str, Tup
     except autoloader.TargetError as exc:
         raise FormError(str(exc)) from None
     from deltalake import DeltaTable
+    if not opts and "://" not in location:
+        from web import scan_pins
+        if not os.path.isdir(location) and not os.path.islink(location):
+            raise FormError(f"The table {cat}.{sch}.{tbl} does not exist.")
+        try:
+            scan_pins.check_table(location)      # a link in the table's folder (planted by a kernel or a dbt run) is never followed
+        except scan_pins.PinError:
+            raise FormError(f"The table {cat}.{sch}.{tbl} cannot be written by a form: its folder contains a link.") from None
     try:
         dt = DeltaTable(location, storage_options=opts) if opts else DeltaTable(location)
     except Exception:
@@ -211,6 +220,8 @@ def parse_value(field: Dict[str, Any], delta_type: str, raw: Any) -> Any:
                 raise FormError(f"{label}: at {'least' if bound == 'min' else 'most'} {b}.")
         return _column_number(d, delta_type, label)
     if ftype == "date":
+        if isinstance(raw, str) and _MIDNIGHT_RE.fullmatch(raw.strip()):
+            raw = raw.strip()[:10]      # a DATE read back from a query row comes as a datetime at midnight
         if not isinstance(raw, str) or not _DATE_RE.fullmatch(raw.strip()):
             raise FormError(f"{label}: give a date (YYYY-MM-DD).")
         try:
@@ -234,6 +245,14 @@ def parse_value(field: Dict[str, Any], delta_type: str, raw: Any) -> Any:
 
 def ident(name: str) -> str:
     return '"' + str(name).replace('"', '""') + '"'
+
+
+def _same(col_sql: str, delta_type: str, value: Any) -> str:
+    """Null-safe equality as delta-rs accepts it for every column type: `IS NOT DISTINCT FROM` with a text literal fails on a
+    timestamp without zone ("Invalid comparison operation: Timestamp <= Utf8"), `=` does not; for a value both mean the same."""
+    if value is None:
+        return f"({col_sql} IS NULL)"
+    return f"({col_sql} = {literal(delta_type, value)})"
 
 
 def literal(delta_type: str, value: Any) -> str:
@@ -501,23 +520,34 @@ def prune() -> int:
     """Drops request ids older than REQUEST_DAYS (called from the cron loop)."""
     if not os.path.exists(_db_path()):
         return 0
-    with _conn() as c:
-        return c.execute("DELETE FROM form_requests WHERE created_at < ?", (time.time() - REQUEST_DAYS * 86400,)).rowcount
+    c = _conn()
+    try:
+        with c:
+            return c.execute("DELETE FROM form_requests WHERE created_at < ?", (time.time() - REQUEST_DAYS * 86400,)).rowcount
+    finally:
+        c.close()
 
 
 def _stored_answer(dash_id: str, wid: str, username: str, rid: str) -> Optional[Dict[str, Any]]:
     if not os.path.exists(_db_path()):
         return None
-    with _conn() as c:
+    c = _conn()
+    try:
         row = c.execute("SELECT answer FROM form_requests WHERE dashboard_id = ? AND widget_id = ? AND username = ? AND request_id = ?",
                         (dash_id, wid, username, rid)).fetchone()
+    finally:
+        c.close()
     return json.loads(row[0]) if row else None
 
 
 def _store_answer(dash_id: str, wid: str, username: str, rid: str, answer: Dict[str, Any]) -> None:
-    with _conn() as c:
-        c.execute("INSERT OR REPLACE INTO form_requests VALUES (?, ?, ?, ?, ?, ?)",
-                  (dash_id, wid, username, rid, json.dumps(answer), time.time()))
+    c = _conn()
+    try:
+        with c:
+            c.execute("INSERT OR REPLACE INTO form_requests VALUES (?, ?, ?, ?, ?, ?)",
+                      (dash_id, wid, username, rid, json.dumps(answer), time.time()))
+    finally:
+        c.close()
 
 
 def _lock_for(dash_id: str, wid: str) -> threading.Lock:
@@ -781,12 +811,12 @@ def _submit(dash_id: str, wid: str, widget: Dict[str, Any], user: Dict[str, Any]
 
     cp = CommitProperties(custom_metadata={"dkw.app": dash_id, "dkw.form": wid, "dkw.user": user.get("username") or "",
                                            "dkw.request": rid})
-    # every condition in parentheses: delta-rs's parser binds IS NOT DISTINCT FROM looser than AND
+    # every condition in parentheses (delta-rs's parser binds IS ... looser than AND)
     pred = [f"({ident(k)} = {literal(by_name[k][1], v)})" for k, v in key_vals.items()]
     own = form.get("own_rows_column")
     if own:
         pred.append(f"({ident(own)} = {literal('string', user.get('username') or '')})")
-    stale = [f"({ident(c)} IS NOT DISTINCT FROM {literal(by_name[c][1], v)})" for c, v in (before_vals or {}).items()]
+    stale = [_same(ident(c), by_name[c][1], v) for c, v in (before_vals or {}).items()]
     try:
         if mode == "insert":
             import pyarrow as pa
@@ -816,7 +846,7 @@ def _submit(dash_id: str, wid: str, widget: Dict[str, Any], user: Dict[str, Any]
             src = pa.Table.from_pylist([row], schema=schema)
             on = " AND ".join(f"(t.{ident(k)} = s.{ident(k)})" for k in key_vals)
             matched_parts = [f"(t.{ident(own)} = {literal('string', user.get('username') or '')})"] if own else []
-            matched_parts += [f"(t.{ident(c)} IS NOT DISTINCT FROM {literal(by_name[c][1], v)})" for c, v in (before_vals or {}).items()]
+            matched_parts += [_same("t." + ident(c), by_name[c][1], v) for c, v in (before_vals or {}).items()]
             matched = " AND ".join(matched_parts)
             merger = dt.merge(source=src, predicate=on, source_alias="s", target_alias="t", commit_properties=cp)
             merger = merger.when_matched_update(updates={c: f"s.{ident(c)}" for c in new}, predicate=matched or None)
@@ -871,6 +901,7 @@ def check_forms(before: List[Dict[str, Any]], after: List[Dict[str, Any]], user:
         p_form = (p or {}).get("form") if (p or {}).get("type") == "form" else None
         if p_form != w.get("form"):
             clean_form(w, user)
+        same_table = str((p_form or {}).get("target") or "").lower() == str((w.get("form") or {}).get("target") or "").lower()
         if (w.get("form") or {}).get("allow_subject_writes") and user.get("role") != "admin" \
-                and not (p_form or {}).get("allow_subject_writes"):
+                and not ((p_form or {}).get("allow_subject_writes") and same_table):
             raise FormRefused("Only an administrator can let users with limited access (masked columns, row filters) write through a form.")

@@ -5657,6 +5657,7 @@ async def add_widget(dashboard_id: str, payload: WidgetPayload, request: Request
         if len(target.get("widgets", [])) >= da.MAX_WIDGETS:
             raise HTTPException(status_code=400, detail=f"An app can have at most {da.MAX_WIDGETS} widgets.")
         da.form_rules(target.get("widgets", []), target.get("widgets", []) + [new_widget], target.get("pages"), current_user)
+    da._portal_rule(dict(target, widgets=target.get("widgets", []) + [new_widget]))
 
     if "widgets" not in target:
         target["widgets"] = []

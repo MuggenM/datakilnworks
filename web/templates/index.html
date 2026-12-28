@@ -6517,7 +6517,7 @@
                         </template>
                         <template x-for="fld in appForms[widget.id].info.fields" :key="fld.column">
                         <label class="block space-y-1">
-                          <span class="font-semibold text-slate-700 dark:text-slate-300" x-text="fld.label + (fld.required ? ' *' : '')"></span>
+                          <span class="font-semibold text-slate-700 dark:text-slate-300" x-text="fld.label + (fld.type === 'datetime' ? ' (UTC)' : '') + (fld.required ? ' *' : '')"></span>
                           <template x-if="fld.type === 'select'">
                             <select :data-field="fld.column" x-model="appForms[widget.id].values[fld.column]" class="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-2 py-1.5 text-slate-900 dark:text-white">
                               <option value="" x-show="!fld.required"></option>
@@ -6528,7 +6528,7 @@
                             <input type="checkbox" :data-field="fld.column" x-model="appForms[widget.id].values[fld.column]" class="rounded border-slate-300 dark:border-dbx-border">
                           </template>
                           <template x-if="!['select', 'boolean'].includes(fld.type)">
-                            <input :type="appFieldInput(fld)" :step="fld.type === 'integer' ? '1' : (fld.type === 'number' ? 'any' : null)" :min="fld.min ?? null" :max="fld.max ?? null" :maxlength="fld.type === 'text' ? fld.max_length : null" :required="!!fld.required" :data-field="fld.column" x-model="appForms[widget.id].values[fld.column]" class="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-2 py-1.5 text-slate-900 dark:text-white">
+                            <input :type="appFieldInput(fld)" :step="['integer', 'datetime'].includes(fld.type) ? '1' : (fld.type === 'number' ? 'any' : null)" :min="fld.min ?? null" :max="fld.max ?? null" :maxlength="fld.type === 'text' ? fld.max_length : null" :required="!!fld.required" :data-field="fld.column" x-model="appForms[widget.id].values[fld.column]" class="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-2 py-1.5 text-slate-900 dark:text-white">
                           </template>
                         </label>
                         </template>
@@ -7175,7 +7175,7 @@
             <div class="space-y-2">
               <template x-for="fld in rowDlg.info.fields" :key="fld.column">
               <label class="block space-y-1">
-                          <span class="font-semibold text-slate-700 dark:text-slate-300" x-text="fld.label + (fld.required ? ' *' : '')"></span>
+                          <span class="font-semibold text-slate-700 dark:text-slate-300" x-text="fld.label + (fld.type === 'datetime' ? ' (UTC)' : '') + (fld.required ? ' *' : '')"></span>
                           <template x-if="fld.type === 'select'">
                             <select :data-field="fld.column" x-model="rowDlg.values[fld.column]" class="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-2 py-1.5 text-slate-900 dark:text-white">
                               <option value="" x-show="!fld.required"></option>
@@ -7186,7 +7186,7 @@
                             <input type="checkbox" :data-field="fld.column" x-model="rowDlg.values[fld.column]" class="rounded border-slate-300 dark:border-dbx-border">
                           </template>
                           <template x-if="!['select', 'boolean'].includes(fld.type)">
-                            <input :type="appFieldInput(fld)" :step="fld.type === 'integer' ? '1' : (fld.type === 'number' ? 'any' : null)" :min="fld.min ?? null" :max="fld.max ?? null" :maxlength="fld.type === 'text' ? fld.max_length : null" :required="!!fld.required" :data-field="fld.column" x-model="rowDlg.values[fld.column]" class="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-2 py-1.5 text-slate-900 dark:text-white">
+                            <input :type="appFieldInput(fld)" :step="['integer', 'datetime'].includes(fld.type) ? '1' : (fld.type === 'number' ? 'any' : null)" :min="fld.min ?? null" :max="fld.max ?? null" :maxlength="fld.type === 'text' ? fld.max_length : null" :required="!!fld.required" :data-field="fld.column" x-model="rowDlg.values[fld.column]" class="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-2 py-1.5 text-slate-900 dark:text-white">
                           </template>
                         </label>
               </template>
@@ -23000,7 +23000,7 @@
           if (v === null || v === undefined) return fld.type === 'boolean' ? false : '';
           if (fld.type === 'boolean') return !!v;
           if (fld.type === 'date') return String(v).slice(0, 10);
-          if (fld.type === 'datetime') return String(v).replace(' ', 'T').slice(0, 16);
+          if (fld.type === 'datetime') return String(v).replace(' ', 'T').slice(0, 19);
           return String(v);
         },
 
@@ -23027,7 +23027,12 @@
           if (!d.info || d.busy) return;
           d.busy = true; d.msg = '';
           try {
-            const { res, data } = await this.sendRowChange(d.formId, { request_id: d.rid, key: d.key, before: d.before, values: this.formValuesOut(d.info, d.values) });
+            // a field left as it was goes back exactly as the row had it (an input shows a time only to the second, in UTC)
+            const values = this.formValuesOut(d.info, d.values);
+            for (const f of d.info.fields || []) {
+              if (d.values[f.column] === this.inputValue(f, d.before[f.column])) values[f.column] = d.before[f.column];
+            }
+            const { res, data } = await this.sendRowChange(d.formId, { request_id: d.rid, key: d.key, before: d.before, values });
             if (this.rowDlg !== d) return;
             if (!res.ok) {
               d.msg = typeof data.detail === 'string' ? data.detail : 'The row could not be saved.';

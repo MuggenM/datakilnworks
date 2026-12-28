@@ -277,6 +277,8 @@ def json_serializable_row(row: Dict[str, Any]) -> Dict[str, Any]:
             new_row[k] = None
         elif isinstance(v, float) and (v != v):  # NaN
             new_row[k] = None
+        elif hasattr(v, "isoformat") and v != v:  # pandas NaT (an empty date / timestamp): its isoformat() is the text "NaT"
+            new_row[k] = None
         elif hasattr(v, "isoformat"):
             new_row[k] = v.isoformat()
         else:

@@ -15,7 +15,8 @@ from web import auth, permissions
 from web.dashboard_permissions import grant_permission
 api("POST", "/api/sql/execute", {"query": "CREATE SCHEMA IF NOT EXISTS warehouse.finance"})
 r = api("POST", "/api/sql/execute", {"query": "CREATE TABLE warehouse.finance.budget AS SELECT * FROM (VALUES "
-        "(1::BIGINT, 'rent', 100::BIGINT, 'seed'), (2::BIGINT, 'travel', 50::BIGINT, 'seed')) t(line_id, reason, amount, submitted_by)"})
+        "(1::BIGINT, 'rent', 100::BIGINT, 'seed', TIMESTAMP '2026-12-28 10:00:07.123456'), (2::BIGINT, 'travel', 50::BIGINT, 'seed', NULL::TIMESTAMP)) "
+        "t(line_id, reason, amount, submitted_by, noted_at)"})
 assert r.get("success"), r
 api("POST", "/api/catalogs", {"name": "Ops", "id": "ops", "description": ""})
 r = api("POST", "/api/sql/execute", {"query": "CREATE TABLE ops.dbo.orders AS SELECT 1::BIGINT AS id, 'x' AS note"})
@@ -73,6 +74,7 @@ def sign_in(ctx, user, pw):
     page = ctx.new_page()
     errs = []
     page.on("pageerror", lambda e: errs.append(str(e)))
+    page.on("framenavigated", lambda f: f == page.main_frame and print(f"  [nav] {user}: {f.url}"))
     page.context.request.post(f"{BASE}/api/auth/login", data={"username": user, "password": pw})
     _ui_slow.open_studio(page, BASE)
     page.wait_for_function(f"() => Alpine.$data(document.body).currentUser?.username === '{user}'", timeout=30000)
@@ -80,6 +82,18 @@ def sign_in(ctx, user, pw):
 
 
 def open_app(page):
+    for attempt in range(3):      # a rare reload right after sign-in destroys the context; the [nav] lines show it
+        try:
+            _open_app(page)
+            return
+        except Exception as exc:
+            if attempt == 2 or "context was destroyed" not in str(exc):
+                raise
+            page.wait_for_load_state("load")
+            page.wait_for_function("() => !!(window.Alpine && Alpine.$data(document.body)?.currentUser)", timeout=30000)
+
+
+def _open_app(page):
     page.evaluate("async () => { const d = Alpine.$data(document.body); d.currentView = 'dashboards'; "
                   "const list = await (await fetch('/api/dashboards')).json(); const b = list.dashboards.find(x => x.name === 'Budget app'); "
                   "await d.fetchDashboard(b.id); }")
@@ -118,25 +132,43 @@ def build_form(page, title, mode, roles, key=()):
     return err
 
 
+def save_row(pg, rd):
+    """Save in the row editor and wait for it to close; on a timeout say what the editor shows."""
+    rd.locator("[data-testid=row-save]").click()
+    try:
+        pg.wait_for_selector("[data-testid=row-dlg]", state="hidden", timeout=20000)
+    except Exception:
+        print("  [FAIL] | the row editor stayed open: " + str(pg.evaluate("() => Alpine.$data(document.body).rowDlg.msg")))
+        raise
+
+
 with sync_playwright() as p:
     b = p.chromium.launch()
     actx = b.new_context(viewport={"width": 1500, "height": 1100})
     page, errs = sign_in(actx, "admin", "adminpassword123")
-    aid = page.evaluate("async () => (await (await fetch('/api/dashboards')).json()).dashboards.find(x => x.name === 'Budget app').id")
+    for attempt in range(3):      # the page may still reload once right after sign-in ("execution context was destroyed")
+        try:
+            aid = page.evaluate("async () => (await (await fetch('/api/dashboards')).json()).dashboards.find(x => x.name === 'Budget app').id")
+            break
+        except Exception:
+            if attempt == 2:
+                raise
+            page.wait_for_load_state("load")
+            page.wait_for_function("() => Alpine.$data(document.body).currentUser?.username === 'admin'", timeout=30000)
 
     print("building the blocks")
     open_app(page)
     check("the app has an Add form button", page.locator("[data-testid=add-form]").is_visible())
     err = build_form(page, "Add line", "insert", {"line_id": "required", "reason": "field", "amount": "field", "submitted_by": "$user"})
     check("the insert form is saved from the dialog", not err and form(page, "Add line").count() == 1, err)
-    err = build_form(page, "Edit line", "update", {"reason": "field", "amount": "field"}, key=("line_id",))
+    err = build_form(page, "Edit line", "update", {"reason": "field", "amount": "field", "noted_at": "field"}, key=("line_id",))
     check("the update form is saved from the dialog", not err, err)
     check("...and on its own page it asks to be opened from its table",
           "from its table" in form(page, "Edit line").inner_text(), form(page, "Edit line").inner_text()[:200])
     page.click("[data-testid=add-editable]")
     dlg = page.locator("[data-testid=form-dlg]")
     dlg.locator("[data-testid=fdlg-title]").fill("Lines")
-    page.evaluate("() => { Alpine.$data(document.body).fDlg.form.query = 'SELECT line_id, reason, amount FROM warehouse.finance.budget ORDER BY line_id'; }")
+    page.evaluate("() => { Alpine.$data(document.body).fDlg.form.query = 'SELECT line_id, reason, amount, noted_at FROM warehouse.finance.budget ORDER BY line_id'; }")
     dlg.locator("[data-testid=fdlg-edit-form]").select_option(label="Edit line")
     dlg.locator("[data-testid=fdlg-save]").click()
     page.wait_for_selector("[data-testid=form-dlg]", state="hidden", timeout=20000)
@@ -181,10 +213,20 @@ with sync_playwright() as p:
           rd.inner_text()[:400] + " | " + str(cpage.evaluate("() => { const d = Alpine.$data(document.body).rowDlg; return {msg: d.msg, key: d.key, info: !!d.info}; }")))
     check("the row's values are filled in", rd.locator("[data-field='amount']").input_value() == "7")
     rd.locator("[data-field='amount']").fill("8")
-    rd.locator("[data-testid=row-save]").click()
-    cpage.wait_for_selector("[data-testid=row-dlg]", state="hidden", timeout=20000)
+    save_row(cpage, rd)
     cpage.wait_for_function("() => [...document.querySelectorAll('[data-testid=editable-table] tbody tr')].some(r => r.innerText.includes('onerror') && /\\b8\\b/.test(r.innerText))", timeout=20000)
     check("Edit changed the row", [r["amount"] for r in lines(page) if r["line_id"] == 10] == [8], lines(page))
+
+    print("an edit keeps what was not changed")
+    row = cpage.locator("[data-testid=editable-table] tbody tr").filter(has_text="rent")
+    row.locator("[data-testid=row-edit]").click()
+    rd.wait_for(state="visible")
+    cpage.wait_for_function("() => (document.querySelector('[data-testid=row-key]')?.innerText || '').trim().length > 0", timeout=20000)
+    check("a date-time field says it is UTC", "(UTC)" in rd.inner_text(), rd.inner_text()[:300])
+    rd.locator("[data-field='amount']").fill("101")
+    save_row(cpage, rd)
+    got = (sql(page, "SELECT amount, CAST(noted_at AS VARCHAR) AS t FROM warehouse.finance.budget WHERE line_id = 1").get("rows") or [{}])[0]
+    check("an unchanged timestamp keeps its seconds", got.get("amount") == 101 and str(got.get("t")).startswith("2026-12-28 10:00:07.123456"), got)
 
     print("a stale edit")
     row = cpage.locator("[data-testid=editable-table] tbody tr").filter(has_text="onerror")
@@ -193,7 +235,7 @@ with sync_playwright() as p:
     cpage.wait_for_function("() => (document.querySelector('[data-testid=row-key]')?.innerText || '').trim().length > 0", timeout=20000)
     wid = page.evaluate("() => Alpine.$data(document.body).currentDashboard.widgets.find(w => w.title === 'Edit line').id")
     r = page.evaluate("async (a) => { const r = await fetch(`/api/dashboard-apps/${a[0]}/forms/${a[1]}/submit`, {method: 'POST', headers: {'Content-Type': 'application/json'}, "
-                      "body: JSON.stringify({request_id: crypto.randomUUID(), key: {line_id: 10}, values: {reason: a[2], amount: 9}, before: {reason: a[2], amount: 8}})}); return r.status; }",
+                      "body: JSON.stringify({request_id: crypto.randomUUID(), key: {line_id: 10}, values: {reason: a[2], amount: 9, noted_at: null}, before: {reason: a[2], amount: 8, noted_at: null}})}); return r.status; }",
                       [aid, wid, XSS])
     check("someone else changes the row meanwhile", r == 200, r)
     rd.locator("[data-field='amount']").fill("11")

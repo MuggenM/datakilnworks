@@ -481,6 +481,71 @@ def routes(users):
     except ValueError:
         check("an app with a form cannot be released on the portal", True)
 
+    print("6. review findings")
+    from web import app_forms as af
+    import inspect
+    upd_date = {"target": "warehouse.finance.budget", "mode": "update", "key": ["line_id"], "fields": [{"column": "booked_on", "type": "date"}]}
+    wd = C.post(f"/api/dashboards/{aid}/widgets", json={"title": "Edit date", "type": "form", "query": "", "form": upd_date}).json()
+    r = sub("carol", {"request_id": str(uuid.uuid4()), "key": {"line_id": 1}, "before": {"booked_on": "2026-01-05T00:00:00"},
+                      "values": {"booked_on": "2026-01-06"}}, wid=wd["id"])
+    check("a date from a table row (midnight datetime text) is accepted in before", r.status_code == 200, (r.status_code, r.text[:200]))
+    key_date = {"target": "warehouse.finance.budget", "mode": "update", "key": ["booked_on"], "fields": [{"column": "status", "type": "text"}]}
+    wk = C.post(f"/api/dashboards/{aid}/widgets", json={"title": "By date", "type": "form", "query": "", "form": key_date}).json()
+    cur = next(x for x in rows() if x["line_id"] == 2)
+    r = sub("carol", {"request_id": str(uuid.uuid4()), "key": {"booked_on": "2026-02-01T00:00:00"}, "before": {"status": cur["status"]},
+                      "values": {"status": "checked"}}, wid=wk["id"])
+    check("...and as a key", r.status_code == 200 and next(x for x in rows() if x["line_id"] == 2)["status"] == "checked", (r.status_code, r.text[:200]))
+    check("a date with a time of day is still refused",
+          refused(af.parse_value, {"column": "booked_on", "type": "date"}, "date", "2026-02-01T10:00:00"))
+
+    store = dmod.load_dashboards_store()
+    for d in store:
+        if d["id"] == aid:
+            d["portal"] = {"audiences": ["g_nobody"]}
+    dmod.save_dashboards_store(store)
+    r = C.post(f"/api/dashboards/{aid}/widgets", json={"title": "Late form", "type": "form", "query": "", "form": fdef})
+    check("adding a form to an app released on the portal is refused", r.status_code == 400 and "supplier portal" in r.text, (r.status_code, r.text[:200]))
+    store = dmod.load_dashboards_store()
+    for d in store:
+        d.pop("portal", None) if d["id"] == aid else None
+    dmod.save_dashboards_store(store)
+
+    C.put(f"/api/dashboards/{aid}/widgets/{fid}", json={"form": dict(fdef, allow_subject_writes=True)})
+    moved = {"target": "warehouse.finance.strict", "mode": "insert", "fields": [{"column": "id", "type": "integer", "required": True}],
+             "fixed": {}, "allow_subject_writes": True}
+    r = U.put(f"/api/dashboards/{aid}/widgets/{fid}", headers=tok("dave"), json={"form": moved})
+    check("a non-admin cannot move an admin's limited-access setting to another table", r.status_code == 403, (r.status_code, r.text[:200]))
+    C.put(f"/api/dashboards/{aid}/widgets/{fid}", json={"form": fdef})
+
+    from web import init as winit, workflow
+    check("the request store is set up by the init container", "web.app_forms:init_db" in str(winit._database_steps()))
+    check("...and pruned by the scheduler", "app_forms" in inspect.getsource(workflow.cron_scheduler_loop))
+    import sqlite3
+    with sqlite3.connect(af._db_path()) as c:
+        c.execute("INSERT INTO form_requests VALUES ('d', 'w', 'u', 'r', '{}', 1)")
+    check("...which drops old request ids", af.prune() >= 1)
+
+    NOTES = f"{WH}/finance/notes"
+    write_deltalake(NOTES, pa.table({"id": pa.array([1, 2], pa.int64()), "seen": pa.array([datetime.datetime(2026, 12, 28, 10, 0, 7, 123456), None], pa.timestamp("us")),
+                                     "memo": pa.array(["a", None])}))
+    nf = {"target": "warehouse.finance.notes", "mode": "update", "key": ["id"], "fields": [{"column": "seen", "type": "datetime"}, {"column": "memo", "type": "text"}]}
+    wn = C.post(f"/api/dashboards/{aid}/widgets", json={"title": "Notes", "type": "form", "query": "", "form": nf}).json()
+    r = sub("carol", {"request_id": str(uuid.uuid4()), "key": {"id": 1}, "before": {"seen": "2026-12-28T10:00:07.123456", "memo": "a"},
+                      "values": {"seen": "2026-12-28T10:00:07.123456", "memo": "b"}}, wid=wn["id"])
+    got = {x["id"]: x for x in DeltaTable(NOTES).to_pyarrow_table().to_pylist()}
+    check("a row of a table with a timestamp without zone can be edited", r.status_code == 200 and got[1]["memo"] == "b"
+          and got[1]["seen"] == datetime.datetime(2026, 12, 28, 10, 0, 7, 123456), (r.status_code, r.text[:200], got.get(1)))
+    r = sub("carol", {"request_id": str(uuid.uuid4()), "key": {"id": 2}, "before": {"seen": None, "memo": None},
+                      "values": {"seen": None, "memo": "c"}}, wid=wn["id"])
+    check("...and one whose values are empty", r.status_code == 200 and DeltaTable(NOTES).to_pyarrow_table().to_pylist()[1]["memo"] in ("c", "b"),
+          (r.status_code, r.text[:200]))
+    r = sub("carol", {"request_id": str(uuid.uuid4()), "key": {"id": 2}, "before": {"seen": "2026-01-01T00:00:00", "memo": "c"},
+                      "values": {"seen": None, "memo": "d"}}, wid=wn["id"])
+    check("...a wrong 'before' for an empty timestamp is still a conflict", r.status_code == 409, (r.status_code, r.text[:200]))
+
+    os.symlink(BUDGET, f"{WH}/finance/linked")
+    check("a target whose folder is a link is refused", refused(af.clean_form, form(target="warehouse.finance.linked", fixed={}), None))
+
 
 def json_dump(x):
     import json
