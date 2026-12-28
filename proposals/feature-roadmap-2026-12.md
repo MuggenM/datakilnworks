@@ -111,7 +111,8 @@ drawn by the Chart.js fallback export too. Test: the "chart as an image" section
 - **Decision (user, 2026-12-27):** dashboards stay read-only. Writing records (inserts, write-backs) is done from an app form only, as designed in `proposals/app-write-back.md`; no dashboard gets a write path.
 
 
-Designed in `proposals/app-write-back.md`. Waiting for a decision.
+Designed in `proposals/app-write-back.md`. **Done as app forms** (2026-12-28, design `docs/superpowers/specs/2026-12-28-app-forms-design.md`): Form and
+Editable table blocks on app pages only.
 
 ### 3.10 Vector search (large, **done**: an index file per column in `.metadata`, numpy ranking instead of `vss`, design `docs/superpowers/specs/2026-12-27-vector-search-design.md`)
 

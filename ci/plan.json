@@ -685,6 +685,9 @@
    "name": "schema_delete_ui"
   },
   {
+   "name": "app_forms_ui"
+  },
+  {
    "name": "vector_search_ui"
   },
   {
