@@ -140,7 +140,7 @@ def main():
     check("a list for a text field is refused", refused(af.parse_value, text, "string", ["a"]))
     check("a string literal doubles its quotes", af.literal("string", "it's") == "'it''s'")
     check("a date literal is cast", af.literal("date", datetime.date(2026, 3, 1)) == "CAST('2026-03-01' AS DATE)")
-    check("a decimal literal", af.literal("decimal(12,2)", decimal.Decimal("2.50")) == "CAST('2.50' AS DECIMAL(12,2))", af.literal("decimal(12,2)", decimal.Decimal("2.50")))
+    check("a decimal literal", af.literal("decimal(12,2)", decimal.Decimal("2.50")) == "arrow_cast('2.50', 'Decimal128(12, 2)')", af.literal("decimal(12,2)", decimal.Decimal("2.50")))
     check("a boolean literal", af.literal("boolean", True) == "true")
     check("NULL", af.literal("string", None) == "NULL")
     check("an identifier is double-quoted", af.ident('we"ird') == '"we""ird"')
@@ -545,6 +545,146 @@ def routes(users):
 
     os.symlink(BUDGET, f"{WH}/finance/linked")
     check("a target whose folder is a link is refused", refused(af.clean_form, form(target="warehouse.finance.linked", fixed={}), None))
+
+    print("7. follow-ups")
+    import asyncio, threading, time as _time
+    from fastapi import HTTPException
+    from web import dashboard_apps as dapps
+
+    class _Req:                       # a request whose body comes in pieces, without a Content-Length
+        def __init__(self, n):
+            self.pulled, self.n, self.headers = 0, n, {}
+        async def stream(self):
+            for _ in range(self.n):
+                self.pulled += 1
+                yield b"x" * 65536
+    req = _Req(200)
+    try:
+        asyncio.run(dapps.read_form_body(req))
+        check("a body without a length over the limit is refused", False)
+    except HTTPException as e:
+        check("a body without a length over the limit is refused", e.status_code == 413, e.status_code)
+    except Exception as e:
+        check("a body without a length over the limit is refused", False, repr(e))
+    check("...after reading only a little more than the limit", 1 <= req.pulled <= 6, req.pulled)
+    r = U.post(f"/api/dashboard-apps/{aid}/forms/{fid}/submit", headers=dict(tok("carol"), **{"Content-Type": "application/json"}),
+               content=(b"x" * 65536 for _ in range(10)))
+    check("...also through the route", r.status_code == 413, (r.status_code, r.text[:200]))
+
+    def refusals(status):
+        return [x for x in audit("APP_WRITE_REFUSED") if x.get("status") == status and x.get("form") == fid]
+    n415, n413 = len(refusals(415)), len(refusals(413))
+    U.post(f"/api/dashboard-apps/{aid}/forms/{fid}/submit", headers=dict(tok("carol"), **{"Content-Type": "text/plain"}), content="{}")
+    U.post(f"/api/dashboard-apps/{aid}/forms/{fid}/submit", headers=dict(tok("carol"), **{"Content-Type": "application/json"}),
+           content=json.dumps({"request_id": str(uuid.uuid4()), "values": {"line_id": 1, "reason": "x" * 300000}}))
+    check("a 415 and a 413 are audited", len(refusals(415)) == n415 + 1 and len(refusals(413)) == n413 + 1,
+          (len(refusals(415)), len(refusals(413))))
+    check("...and the earlier 429 too", len(refusals(429)) >= 1, [x.get("status") for x in audit("APP_WRITE_REFUSED")][-5:])
+
+    U5 = TestClient(app_module.app, client=("203.0.113.11", 50000), raise_server_exceptions=False)   # a server error is an answer here
+    def sub5(u, body, wid=None):
+        return U5.post(f"/api/dashboard-apps/{aid}/forms/{wid or fid}/submit", headers=tok(u), json=body)
+    orig_submit = af._submit
+    af._submit = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom with a secret value"))
+    try:
+        r = sub5("carol", {"request_id": str(uuid.uuid4()), "values": {"line_id": 801}})
+    finally:
+        af._submit = orig_submit
+    failed = [x for x in audit("APP_WRITE_FAILED") if x.get("form") == fid]
+    check("an unexpected failure answers plainly", r.status_code == 500 and "could not be written" in r.text and "secret" not in r.text,
+          (r.status_code, r.text[:200]))
+    check("...and is audited with its class only", failed and failed[-1].get("error") == "RuntimeError" and "secret" not in json.dumps(failed),
+          failed[-1:])
+
+    orig_store = af._store_answer
+    calls = {"n": 0}
+    def broken_store(*a, **k):
+        calls["n"] += 1
+        raise OSError("disk full")
+    af._store_answer = broken_store
+    rid = str(uuid.uuid4())
+    try:
+        r1 = sub5("carol", {"request_id": rid, "values": {"line_id": 802, "reason": "once"}})
+        r2 = sub5("carol", {"request_id": rid, "values": {"line_id": 802, "reason": "once"}})
+    finally:
+        af._store_answer = orig_store
+    check("a write whose answer could not be stored still answers success", r1.status_code == 200 and calls["n"] >= 1, (r1.status_code, r1.text[:200]))
+    check("...and a retry with the same request writes nothing more", r2.status_code == 200 and sum(1 for x in rows() if x["line_id"] == 802) == 1,
+          (r2.status_code, r2.text[:200], sum(1 for x in rows() if x["line_id"] == 802)))
+
+    S2 = f"{WH}/finance/strict2"
+    write_deltalake(S2, pa.table({"id": pa.array([1], pa.int64()), "name": pa.array(["n"]), "note": pa.array(["x"])},
+                                 schema=pa.schema([pa.field("id", pa.int64(), nullable=False), pa.field("name", pa.string(), nullable=False),
+                                                   pa.field("note", pa.string())])))
+    us = {"target": "warehouse.finance.strict2", "mode": "update", "key": ["id"],
+          "fields": [{"column": "name", "label": "Name", "type": "text"}, {"column": "note", "type": "text"}]}
+    ws = C.post(f"/api/dashboards/{aid}/widgets", json={"title": "Strict", "type": "form", "query": "", "form": us}).json()
+    info = U.get(f"/api/dashboard-apps/{aid}/forms/{ws['id']}", headers=tok("carol")).json()
+    check("a field on a column that cannot be empty is shown as required", next((f for f in info.get("fields", []) if f["column"] == "name"), {}).get("required") is True,
+          info.get("fields"))
+    r = sub("carol", {"request_id": str(uuid.uuid4()), "key": {"id": 1}, "before": {"name": "n", "note": "x"}, "values": {"name": "", "note": "y"}},
+            wid=ws["id"])
+    check("...emptying it says which field", r.status_code == 400 and "Name is required" in r.text, (r.status_code, r.text[:200]))
+
+    EX = f"{WH}/finance/exact"
+    big = 2 ** 53 + 1
+    write_deltalake(EX, pa.table({"id": pa.array([big], pa.int64()), "amt": pa.array([decimal.Decimal("12345678901234.5678")], pa.decimal128(20, 4)),
+                                  "x": pa.array([float("nan")], pa.float64()), "y": pa.array([float("inf")], pa.float64()), "label": pa.array(["old"])}))
+    from web import table_changes
+    table_changes.mark()          # a table written outside SQL: the shared connection registers it at its next hand-out
+    ue = {"target": "warehouse.finance.exact", "mode": "update", "key": ["id"],
+          "fields": [{"column": "amt", "type": "number"}, {"column": "x", "type": "number"}, {"column": "y", "type": "number"},
+                     {"column": "label", "type": "text"}]}
+    we = C.post(f"/api/dashboards/{aid}/widgets", json={"title": "Exact edit", "type": "form", "query": "", "form": ue}).json()
+    te = C.post(f"/api/dashboards/{aid}/widgets", json={"title": "Exact", "type": "editable_table",
+                "query": "SELECT id, amt, x, y, label FROM warehouse.finance.exact", "edit_form": we["id"]}).json()
+    raw = C.get(f"/api/dashboards/{aid}").text
+    tab = next(w for w in json.loads(raw)["widgets"] if w["id"] == te["id"])
+    row = ((tab.get("result") or {}).get("rows") or [{}])[0]
+    if not row:
+        print("  [FAIL] | the exact table's result: " + json.dumps(tab.get("result"))[:600])
+    check("a number a browser cannot hold exactly comes as text", row.get("id") == str(big), row)
+    check("...a decimal keeps every digit", row.get("amt") == "12345678901234.5678", row)
+    check("...NaN and infinity come as text, not as empty", row.get("x") == "NaN" and row.get("y") == "Infinity", row)
+    before = {k: row.get(k) for k in ("amt", "x", "y", "label")}
+    r = sub("carol", {"request_id": str(uuid.uuid4()), "key": {"id": row.get("id")}, "before": before, "values": dict(before, label="new")},
+            wid=we["id"])
+    got = DeltaTable(EX).to_pyarrow_table().to_pylist()[0]
+    check("...and an edit sent back with those values is no false conflict", r.status_code == 200 and got["label"] == "new"
+          and got["amt"] == decimal.Decimal("12345678901234.5678") and got["x"] != got["x"] and got["y"] == float("inf"), (r.status_code, r.text[:200], got))
+
+    ok = True
+    for i in range(31):
+        r = U.post(f"/api/dashboard-apps/{aid}/forms/{fid}/submit?dry_run=1", headers=tok("erin"),
+                   json={"request_id": str(uuid.uuid4()), "values": {"line_id": 900 + i}})
+        if i < 30 and r.status_code != 200:
+            ok = False
+    check("the 31st Test as me in a minute is 429", ok and r.status_code == 429, (r.status_code, r.text[:200]))
+
+    up = {"target": "warehouse.finance.budget", "mode": "upsert", "key": ["line_id"], "fields": [{"column": "reason", "type": "text"}]}
+    wa = {"id": "w_up_a", "type": "form", "form": up}
+    wb = {"id": "w_up_b", "type": "form", "form": up}
+    admin_user = auth.get_user_by_username("admin")
+    orig_count = af._count
+    def slow_count(*a, **k):
+        n = orig_count(*a, **k)
+        _time.sleep(0.6)
+        return n
+    af._count = slow_count
+    answers = []
+    def run(w, text):
+        try:
+            answers.append(af.submit({"id": aid}, w, admin_user, {"request_id": str(uuid.uuid4()), "key": {"line_id": 950}, "values": {"reason": text}}))
+        except Exception as e:
+            answers.append(e)
+    try:
+        ts = [threading.Thread(target=run, args=(wa, "a")), threading.Thread(target=run, args=(wb, "b"))]
+        for t in ts: t.start()
+        for t in ts: t.join()
+    finally:
+        af._count = orig_count
+    n950 = sum(1 for x in rows() if x["line_id"] == 950)
+    check("two forms writing the same new key at once make one row", n950 == 1 and all(isinstance(x, dict) for x in answers), (n950, answers))
 
 
 def json_dump(x):

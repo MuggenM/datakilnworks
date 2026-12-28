@@ -50,6 +50,11 @@ class FormConflict(FormError):
     status = 409
 
 
+class FormFailed(FormError):
+    """Something unexpected went wrong on the server (audited with its class only); nothing is known to be written."""
+    status = 500
+
+
 # --------------------------------------------------------------------------------------------------------------------
 # The target table
 # --------------------------------------------------------------------------------------------------------------------
@@ -252,7 +257,28 @@ def _same(col_sql: str, delta_type: str, value: Any) -> str:
     timestamp without zone ("Invalid comparison operation: Timestamp <= Utf8"), `=` does not; for a value both mean the same."""
     if value is None:
         return f"({col_sql} IS NULL)"
+    if isinstance(value, float) and value != value:     # NaN equals nothing, itself included
+        return f"(isnan({col_sql}))"
+    m = _DECIMAL_RE.fullmatch(delta_type or "")
+    if m:
+        # as text at the column's scale: next to another condition delta-rs prunes files by their decimal statistics, which it
+        # reads as floats, and a decimal with many digits then matched no file at all
+        q = decimal.Decimal(value).quantize(decimal.Decimal(1).scaleb(-int(m.group(2))))
+        return f"(CAST({col_sql} AS VARCHAR) = '{format(q, 'f')}')"
     return f"({col_sql} = {literal(delta_type, value)})"
+
+
+_NON_FINITE = {"NaN": float("nan"), "Infinity": float("inf"), "-Infinity": float("-inf")}
+
+
+def _row_value(field: Dict[str, Any], delta_type: str, raw: Any) -> Any:
+    """A value as an editable table's row carries it (`before`, an unchanged field): like parse_value, plus the texts a row uses
+    for what JSON cannot carry exactly (dashboards.exact_value: NaN / Infinity of a float column)."""
+    if raw is None:
+        return None
+    if _kind(delta_type) == "float" and isinstance(raw, str) and raw in _NON_FINITE:
+        return _NON_FINITE[raw]
+    return parse_value(dict(field, required=False, min=None, max=None, max_length=MAX_TEXT), delta_type, raw)
 
 
 def literal(delta_type: str, value: Any) -> str:
@@ -268,9 +294,14 @@ def literal(delta_type: str, value: Any) -> str:
         return str(int(value))
     m = _DECIMAL_RE.fullmatch(delta_type or "")
     if m:
-        return f"CAST('{decimal.Decimal(value)}' AS DECIMAL({m.group(1)},{m.group(2)}))"
+        # arrow_cast, not CAST: delta-rs compares a CAST('...' AS DECIMAL) through a float, so a decimal with many digits
+        # never matched its own row (a false "changed meanwhile")
+        return f"arrow_cast('{format(decimal.Decimal(value), 'f')}', 'Decimal128({m.group(1)}, {m.group(2)})')"
     if kind == "float":
-        return repr(float(value))
+        f = float(value)
+        if not math.isfinite(f):          # only from a table row (NaN, Infinity): delta-rs reads these casts
+            return "CAST('NaN' AS DOUBLE)" if f != f else ("CAST('Infinity' AS DOUBLE)" if f > 0 else "CAST('-Infinity' AS DOUBLE)")
+        return repr(f)
     if kind == "date":
         return f"CAST('{value.isoformat()}' AS DATE)"
     if kind == "timestamp":
@@ -374,7 +405,7 @@ def clean_form(w: Dict[str, Any], user: Optional[Dict[str, Any]]) -> Dict[str, A
             raise FormError(f"Field '{name}': a {ftype} field cannot write a column of type {dtype or 'list / map / struct'}.")
         take(name, "field")
         c: Dict[str, Any] = {"column": name, "label": _text(rf.get("label"), f"Field '{name}' label", 80) or name,
-                             "type": ftype, "required": bool(rf.get("required"))}
+                             "type": ftype, "required": bool(rf.get("required")) or not nullable}   # a column that cannot be empty
         if ftype in ("number", "integer"):
             c["min"], c["max"] = _bound(rf.get("min"), f"Field '{name}' minimum"), _bound(rf.get("max"), f"Field '{name}' maximum")
             if c["min"] is not None and c["max"] is not None and c["min"] > c["max"]:
@@ -550,9 +581,33 @@ def _store_answer(dash_id: str, wid: str, username: str, rid: str, answer: Dict[
         c.close()
 
 
-def _lock_for(dash_id: str, wid: str) -> threading.Lock:
+def _lock_for(target: str) -> threading.Lock:
+    """One lock per TABLE: two forms (or apps) writing the same table check and write one after the other, so an upsert of a
+    key another form is adding at the same moment sees that row."""
     with _FORM_LOCKS_GUARD:
-        return _FORM_LOCKS.setdefault((dash_id, wid), threading.Lock())
+        return _FORM_LOCKS.setdefault(target.strip().lower(), threading.Lock())
+
+
+HISTORY_LOOKBACK = 50
+
+
+def _written_before(target: str, dash_id: str, wid: str, username: str, rid: str, mode: str) -> Optional[Dict[str, Any]]:
+    """The answer of a request that was already committed (its id is in the commit's metadata) although its answer was never
+    stored: a retry then writes nothing again."""
+    from deltalake import DeltaTable
+    try:
+        location, opts, _cols = table_schema(target)
+        dt = DeltaTable(location, storage_options=opts) if opts else DeltaTable(location)
+        for h in dt.history(limit=HISTORY_LOOKBACK):
+            if (h.get("dkw.request"), h.get("dkw.form"), h.get("dkw.app"), h.get("dkw.user")) == (rid, wid, dash_id, username):
+                v = int(h.get("version"))
+                return {"success": True, "mode": mode, "rows": 1, "version": v,
+                        "message": f"Saved: this was already written. The table is at version {v}."}
+    except FormError:
+        raise
+    except Exception as exc:
+        logger.warning("app form history lookup failed: %s", type(exc).__name__)
+    return None
 
 
 def _audit(user: Dict[str, Any], action: str, detail: Dict[str, Any]) -> None:
@@ -706,14 +761,20 @@ def submit(dashboard: Dict[str, Any], widget: Dict[str, Any], user: Dict[str, An
             stored = _stored_answer(dash_id, wid, username, rid)
             if stored is not None:
                 return stored
-        with _lock_for(dash_id, wid):
+        with _lock_for(target):
             if not dry_run:
                 stored = _stored_answer(dash_id, wid, username, rid)
                 if stored is not None:
                     return stored
+                earlier = _written_before(target, dash_id, wid, username, rid, str((widget.get("form") or {}).get("mode") or ""))
+                if earlier is not None:
+                    return earlier
             answer = _submit(dash_id, wid, widget, user, body, rid, dry_run)
             if not dry_run:
-                _store_answer(dash_id, wid, username, rid, answer)
+                try:
+                    _store_answer(dash_id, wid, username, rid, answer)
+                except Exception as exc:       # written: say so; a retry finds the commit by its request id
+                    logger.warning("app form answer could not be stored: %s", type(exc).__name__)
         _audit(user, "APP_WRITE_DRY_RUN" if dry_run else "APP_WRITE",
                {"app": dash_id, "form": wid, "mode": answer.get("mode"), "table": target, "rows": answer.get("rows"),
                 "version": answer.get("version"), "request_id": rid})
@@ -722,6 +783,15 @@ def submit(dashboard: Dict[str, Any], widget: Dict[str, Any], user: Dict[str, An
         _audit(user, "APP_WRITE_REFUSED", {"app": dash_id, "form": wid, "table": target, "reason": type(exc).__name__,
                                            "status": exc.status})
         raise
+    except Exception as exc:          # never the text: an engine error can quote a value
+        logger.warning("app form submit failed: %s", type(exc).__name__)
+        _audit(user, "APP_WRITE_FAILED", {"app": dash_id, "form": wid, "table": target, "error": type(exc).__name__})
+        raise FormFailed("The row could not be written.") from None
+
+
+def audit_refusal(user: Dict[str, Any], dash_id: str, wid: str, status: int, reason: str, target: str = "") -> None:
+    """A refusal the route makes before a submit starts (wrong format, too large, too many)."""
+    _audit(user, "APP_WRITE_REFUSED", {"app": dash_id, "form": wid, "table": target, "reason": reason, "status": status})
 
 
 def _submit(dash_id: str, wid: str, widget: Dict[str, Any], user: Dict[str, Any], body: Dict[str, Any], rid: str,
@@ -745,9 +815,26 @@ def _submit(dash_id: str, wid: str, widget: Dict[str, Any], user: Dict[str, Any]
         if str(k).lower() not in field_by:
             raise FormError(f"The form has no field '{str(k)[:64]}'.")
     given = {str(k).lower(): v for k, v in values.items()}
+    before = body.get("before")
+    if mode in ("update", "delete") and not isinstance(before, dict):
+        raise FormError("This form changes an existing row: open it from its table.")
+    before_vals: Optional[Dict[str, Any]] = None
+    bl: Dict[str, Any] = {}
+    if isinstance(before, dict) and mode != "insert":
+        bl = {str(k).lower(): v for k, v in before.items()}
+        before_vals = {}
+        for f in form["fields"]:
+            if f["column"].lower() not in bl:
+                raise FormError("This form changes an existing row: open it from its table.")
+            before_vals[f["column"]] = _row_value(_natural(f["column"], by_name[f["column"]][1], False), by_name[f["column"]][1],
+                                                  bl[f["column"].lower()])
     new: Dict[str, Any] = {}
     for f in form["fields"]:
-        new[f["column"]] = parse_value(f, by_name[f["column"]][1], given.get(f["column"].lower()))
+        raw = given.get(f["column"].lower())
+        if before_vals is not None and raw is not None and raw == bl.get(f["column"].lower()):
+            new[f["column"]] = before_vals[f["column"]]      # unchanged: the row's own value, also what JSON cannot carry
+        else:
+            new[f["column"]] = parse_value(f, by_name[f["column"]][1], raw)
     for col, var in form["fixed"].items():
         new[col] = _fixed_value(var, by_name[col][1], dash_id, wid, user, col)
 
@@ -759,19 +846,6 @@ def _submit(dash_id: str, wid: str, widget: Dict[str, Any], user: Dict[str, Any]
         rk = {str(k).lower(): v for k, v in raw_key.items()}
         for k in form["key"]:
             key_vals[k] = parse_value(_natural(k, by_name[k][1], True), by_name[k][1], rk[k.lower()])
-    before = body.get("before")
-    if mode in ("update", "delete") and not isinstance(before, dict):
-        raise FormError("This form changes an existing row: open it from its table.")
-    before_vals: Optional[Dict[str, Any]] = None
-    if isinstance(before, dict) and mode != "insert":
-        bl = {str(k).lower(): v for k, v in before.items()}
-        before_vals = {}
-        for f in form["fields"]:
-            if f["column"].lower() not in bl:
-                raise FormError("This form changes an existing row: open it from its table.")
-            dtype = by_name[f["column"]][1]
-            raw = bl[f["column"].lower()]
-            before_vals[f["column"]] = None if raw is None else parse_value(_natural(f["column"], dtype, False), dtype, raw)
 
     filters, _subject = access(user, form, cols)
 
@@ -812,7 +886,7 @@ def _submit(dash_id: str, wid: str, widget: Dict[str, Any], user: Dict[str, Any]
     cp = CommitProperties(custom_metadata={"dkw.app": dash_id, "dkw.form": wid, "dkw.user": user.get("username") or "",
                                            "dkw.request": rid})
     # every condition in parentheses (delta-rs's parser binds IS ... looser than AND)
-    pred = [f"({ident(k)} = {literal(by_name[k][1], v)})" for k, v in key_vals.items()]
+    pred = [_same(ident(k), by_name[k][1], v) for k, v in key_vals.items()]
     own = form.get("own_rows_column")
     if own:
         pred.append(f"({ident(own)} = {literal('string', user.get('username') or '')})")
