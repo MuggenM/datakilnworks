@@ -7083,29 +7083,29 @@
           <h3 class="text-sm font-bold text-slate-900 dark:text-white" x-text="(fDlg.id ? 'Edit ' : 'Add ') + (fDlg.kind === 'form' ? 'form' : 'editable table')"></h3>
           <div class="grid grid-cols-3 gap-2">
             <label class="space-y-1"><span class="font-semibold text-slate-600 dark:text-slate-300">Title</span>
-              <input type="text" x-model="fDlg.form.title" data-testid="fdlg-title" class="INPUT"></label>
+              <input type="text" x-model="fDlg.form.title" data-testid="fdlg-title" class="w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded-lg px-3 py-2 text-slate-900 dark:text-white"></label>
             <label class="space-y-1"><span class="font-semibold text-slate-600 dark:text-slate-300">Page</span>
-              <select x-model="fDlg.form.page" class="INPUT"><template x-for="pg in (currentDashboard?.pages || [])" :key="pg.id"><option :value="pg.id" x-text="pg.title"></option></template></select></label>
+              <select x-model="fDlg.form.page" class="w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded-lg px-3 py-2 text-slate-900 dark:text-white"><template x-for="pg in (currentDashboard?.pages || [])" :key="pg.id"><option :value="pg.id" x-text="pg.title"></option></template></select></label>
             <label class="space-y-1"><span class="font-semibold text-slate-600 dark:text-slate-300">Width</span>
-              <select x-model="fDlg.form.width" class="INPUT"><option value="col-span-1">Quarter</option><option value="col-span-2">Half</option><option value="col-span-3">Three quarters</option><option value="col-span-4">Full</option></select></label>
+              <select x-model="fDlg.form.width" class="w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded-lg px-3 py-2 text-slate-900 dark:text-white"><option value="col-span-1">Quarter</option><option value="col-span-2">Half</option><option value="col-span-3">Three quarters</option><option value="col-span-4">Full</option></select></label>
           </div>
           <template x-if="fDlg.kind === 'form'">
             <div class="space-y-3">
               <div class="grid grid-cols-3 gap-2 items-end">
                 <label class="col-span-2 space-y-1"><span class="font-semibold text-slate-600 dark:text-slate-300">Table (catalog.schema.table)</span>
-                  <input type="text" x-model="fDlg.form.target" data-testid="fdlg-target" placeholder="warehouse.finance.budget" class="INPUT font-mono"></label>
+                  <input type="text" x-model="fDlg.form.target" data-testid="fdlg-target" placeholder="warehouse.finance.budget" class="w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded-lg px-3 py-2 text-slate-900 dark:text-white font-mono"></label>
                 <button type="button" data-testid="fdlg-load" @click="loadFormColumns()" :disabled="fDlg.loading" class="px-3 py-2 rounded-lg border border-slate-300 dark:border-dbx-border text-slate-700 dark:text-slate-200 font-semibold" x-text="fDlg.loading ? 'Loading...' : 'Load columns'"></button>
               </div>
               <div class="grid grid-cols-3 gap-2">
                 <label class="space-y-1"><span class="font-semibold text-slate-600 dark:text-slate-300">What it does</span>
-                  <select x-model="fDlg.form.mode" data-testid="fdlg-mode" class="INPUT">
+                  <select x-model="fDlg.form.mode" data-testid="fdlg-mode" class="w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded-lg px-3 py-2 text-slate-900 dark:text-white">
                     <option value="insert">Add a row</option><option value="update">Change a row (from an editable table)</option>
                     <option value="upsert">Add or change a row (by key)</option><option value="delete">Delete a row (from an editable table)</option>
                   </select></label>
                 <label class="space-y-1"><span class="font-semibold text-slate-600 dark:text-slate-300">Button text</span>
-                  <input type="text" x-model="fDlg.form.submit_label" maxlength="40" placeholder="Save" class="INPUT"></label>
+                  <input type="text" x-model="fDlg.form.submit_label" maxlength="40" placeholder="Save" class="w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded-lg px-3 py-2 text-slate-900 dark:text-white"></label>
                 <label class="space-y-1"><span class="font-semibold text-slate-600 dark:text-slate-300">Only own rows (column with the user's name)</span>
-                  <select x-model="fDlg.form.own_rows_column" class="INPUT"><option value="">No</option><template x-for="c in fDlg.cols" :key="c.name"><option :value="c.name" x-text="c.name"></option></template></select></label>
+                  <select x-model="fDlg.form.own_rows_column" class="w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded-lg px-3 py-2 text-slate-900 dark:text-white"><option value="">No</option><template x-for="c in fDlg.cols" :key="c.name"><option :value="c.name" x-text="c.name"></option></template></select></label>
               </div>
               <label x-show="fDlg.form.mode === 'delete'" class="flex items-center gap-2 text-slate-700 dark:text-slate-300"><input type="checkbox" x-model="fDlg.form.allow_delete"> Allow deleting rows</label>
               <label x-show="currentUser?.role === 'admin'" class="flex items-center gap-2 text-slate-700 dark:text-slate-300" title="Users with masked columns or row filters on this table may write, but only rows they can see, and only rows that stay inside their filter"><input type="checkbox" x-model="fDlg.form.allow_subject_writes"> Let users with limited access (masks, row filters) write</label>
@@ -7114,22 +7114,22 @@
                 <template x-for="c in fDlgCols()" :key="c.name">
                   <div data-testid="fdlg-col" :data-col="c.name" class="p-2 grid grid-cols-12 gap-2 items-center">
                     <div class="col-span-3"><div class="font-mono font-semibold text-slate-800 dark:text-slate-200" x-text="c.name"></div><div class="text-[10px] text-slate-500 dark:text-slate-400" x-text="c.type"></div></div>
-                    <select data-testid="fdlg-role" x-model="c.r.role" class="col-span-2 SMALL">
+                    <select data-testid="fdlg-role" x-model="c.r.role" class="col-span-2 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-2 py-1 text-slate-900 dark:text-white">
                       <option value="">Not used</option><option value="field">Field</option><option value="key">Key</option><option value="fixed">Filled in</option>
                     </select>
                     <template x-if="c.r.role === 'field'">
                       <div class="col-span-7 grid grid-cols-6 gap-2 items-center">
-                        <input type="text" x-model="c.r.label" placeholder="Label" class="col-span-2 SMALL">
+                        <input type="text" x-model="c.r.label" placeholder="Label" class="col-span-2 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-2 py-1 text-slate-900 dark:text-white">
                         <label class="flex items-center gap-1 text-slate-700 dark:text-slate-300"><input type="checkbox" data-testid="fdlg-required" x-model="c.r.required"> Required</label>
-                        <input x-show="['integer', 'number'].includes(formFieldType(c.type))" type="number" x-model="c.r.min" placeholder="Min" class="SMALL">
-                        <input x-show="['integer', 'number'].includes(formFieldType(c.type))" type="number" x-model="c.r.max" placeholder="Max" class="SMALL">
-                        <input x-show="formFieldType(c.type) === 'text'" type="number" min="1" max="10000" x-model="c.r.max_length" placeholder="Max length (500)" class="col-span-2 SMALL">
-                        <textarea x-show="['text', 'integer', 'number'].includes(formFieldType(c.type))" rows="1" x-model="c.r.options" placeholder="Choices, one per line (optional)" class="col-span-6 SMALL"></textarea>
+                        <input x-show="['integer', 'number'].includes(formFieldType(c.type))" type="number" x-model="c.r.min" placeholder="Min" class="bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-2 py-1 text-slate-900 dark:text-white">
+                        <input x-show="['integer', 'number'].includes(formFieldType(c.type))" type="number" x-model="c.r.max" placeholder="Max" class="bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-2 py-1 text-slate-900 dark:text-white">
+                        <input x-show="formFieldType(c.type) === 'text'" type="number" min="1" max="10000" x-model="c.r.max_length" placeholder="Max length (500)" class="col-span-2 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-2 py-1 text-slate-900 dark:text-white">
+                        <textarea x-show="['text', 'integer', 'number'].includes(formFieldType(c.type))" rows="1" x-model="c.r.options" placeholder="Choices, one per line (optional)" class="col-span-6 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-2 py-1 text-slate-900 dark:text-white"></textarea>
                       </div>
                     </template>
                     <template x-if="c.r.role === 'fixed'">
                       <div class="col-span-7 flex items-center gap-2">
-                        <input type="text" data-testid="fdlg-fixed" x-model="c.r.fixed" list="fdlg-vars" placeholder="$user, $now, $app, $form or a value" class="flex-1 SMALL font-mono">
+                        <input type="text" data-testid="fdlg-fixed" x-model="c.r.fixed" list="fdlg-vars" placeholder="$user, $now, $app, $form or a value" class="flex-1 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-2 py-1 text-slate-900 dark:text-white font-mono">
                       </div>
                     </template>
                     <template x-if="c.r.role === 'key'">
@@ -7144,15 +7144,15 @@
           <template x-if="fDlg.kind === 'editable_table'">
             <div class="space-y-3">
               <div class="space-y-1"><span class="font-semibold text-slate-600 dark:text-slate-300">Query (the rows shown; include the key columns of the edit form)</span>
-                <textarea x-show="!sqlBoxOn.fdlg" x-model="fDlg.form.query" data-testid="fdlg-query" spellcheck="false" rows="4" class="INPUT font-mono" placeholder="SELECT ... FROM ..."></textarea>
+                <textarea x-show="!sqlBoxOn.fdlg" x-model="fDlg.form.query" data-testid="fdlg-query" spellcheck="false" rows="4" class="w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded-lg px-3 py-2 text-slate-900 dark:text-white font-mono" placeholder="SELECT ... FROM ..."></textarea>
                 <div x-show="sqlBoxOn.fdlg" x-effect="syncSqlBox('fdlg', $el, fDlg.open && fDlg.kind === 'editable_table' ? fDlg.form.query : null)" class="w-full h-32 rounded overflow-hidden border border-slate-300 dark:border-dbx-border"></div>
               </div>
               <div class="grid grid-cols-2 gap-2">
                 <label class="space-y-1"><span class="font-semibold text-slate-600 dark:text-slate-300">Edit rows with</span>
-                  <select x-model="fDlg.form.edit_form" data-testid="fdlg-edit-form" class="INPUT"><option value="">No editing</option>
+                  <select x-model="fDlg.form.edit_form" data-testid="fdlg-edit-form" class="w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded-lg px-3 py-2 text-slate-900 dark:text-white"><option value="">No editing</option>
                     <template x-for="w in appFormBlocks(['update', 'upsert'])" :key="w.id"><option :value="w.id" x-text="w.title"></option></template></select></label>
                 <label class="space-y-1"><span class="font-semibold text-slate-600 dark:text-slate-300">Delete rows with</span>
-                  <select x-model="fDlg.form.delete_form" data-testid="fdlg-delete-form" class="INPUT"><option value="">No deleting</option>
+                  <select x-model="fDlg.form.delete_form" data-testid="fdlg-delete-form" class="w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded-lg px-3 py-2 text-slate-900 dark:text-white"><option value="">No deleting</option>
                     <template x-for="w in appFormBlocks(['delete'])" :key="w.id"><option :value="w.id" x-text="w.title"></option></template></select></label>
               </div>
               <p x-show="!appFormBlocks(['update', 'upsert', 'delete']).length" class="text-slate-500 dark:text-slate-400">Add a form that changes or deletes rows first; the table opens it for the row you pick.</p>

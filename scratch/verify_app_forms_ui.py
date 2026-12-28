@@ -159,6 +159,19 @@ with sync_playwright() as p:
     print("building the blocks")
     open_app(page)
     check("the app has an Add form button", page.locator("[data-testid=add-form]").is_visible())
+    for mode in ("light", "dark"):
+        page.evaluate("(m) => { const d = Alpine.$data(document.body); if ((m === 'dark') !== !!d.isDarkMode) d.toggleTheme(); }", mode)
+        page.click("[data-testid=add-form]")
+        page.wait_for_selector("[data-testid=form-dlg]", state="visible")
+        look = page.evaluate("""() => [...document.querySelectorAll('[data-testid=form-dlg] input[type=text], [data-testid=form-dlg] select')]
+            .filter(e => e.offsetParent).map(e => { const c = getComputedStyle(e);
+              return { border: parseFloat(c.borderTopWidth), bg: c.backgroundColor, w: e.getBoundingClientRect().width }; })""")
+        dark_bg = all(x["bg"] not in ("rgb(255, 255, 255)",) for x in look)
+        check(f"the form dialog's inputs have a border ({mode} mode)", look and all(x["border"] >= 1 for x in look), look[:3])
+        if mode == "dark":
+            check("...and a dark background in dark mode", look and dark_bg, look[:3])
+        page.evaluate("() => { Alpine.$data(document.body).fDlg.open = false; }")
+    page.evaluate("() => { const d = Alpine.$data(document.body); if (d.isDarkMode) d.toggleTheme(); }")
     err = build_form(page, "Add line", "insert", {"line_id": "required", "reason": "field", "amount": "field", "submitted_by": "$user"})
     check("the insert form is saved from the dialog", not err and form(page, "Add line").count() == 1, err)
     err = build_form(page, "Edit line", "update", {"reason": "field", "amount": "field", "noted_at": "field"}, key=("line_id",))
