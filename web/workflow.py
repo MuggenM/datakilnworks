@@ -397,7 +397,14 @@ def execute_task(task: Dict[str, Any], conn, principal=None) -> Dict[str, Any]:
         elif task_type == "refresh_view":
             # A self-refreshing view, always as the view's owner (web/mviews.py); a failed refresh fails the task.
             from web import mviews
-            out = mviews.refresh(str(params.get("view_id") or ""))
+            try:
+                out = mviews.refresh(str(params.get("view_id") or ""))
+            except mviews.MviewConflict:          # a refresh (by hand, or a CREATE / REPLACE / DROP) is already busy with it
+                return {"task_id": task["id"], "task_name": task_name, "name": task_name, "task_type": task_type, "type": task_type,
+                        "status": "SKIPPED", "started_at": started_at, "finished_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                        "duration_sec": round(time.perf_counter() - t0, 3),
+                        "output_log": "Skipped: the view was being refreshed or changed already.",
+                        "output": "Skipped: the view was being refreshed or changed already."}
             if not out.get("ok"):
                 raise RuntimeError(f"The view's refresh failed: {out.get('message')}")
             duration_sec = round(time.perf_counter() - t0, 3)

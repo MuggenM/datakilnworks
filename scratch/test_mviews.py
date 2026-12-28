@@ -170,8 +170,9 @@ def section2():
     check("an inactive owner: the refresh fails with the reason", not r["ok"] and st["state"] == "failed"
           and "the owner's account is not active" in st["message"], st)
     check("...and the view is emptied", DeltaTable(f"{WH}/sales/v3").to_pyarrow_table().num_rows == 0)
-    ok, _ = raises(Exception, lambda: DeltaTable(f"{WH}/sales/v3", version=0).to_pyarrow_table())
-    check("...and its old versions cannot be read any more", ok)
+    d3 = DeltaTable(f"{WH}/sales/v3")
+    check("...and its old versions cannot be read any more (a new log: only the empty version)", len(d3.history()) == 1
+          and DeltaTable(f"{WH}/sales/v3", version=0).to_pyarrow_table().num_rows == 0, d3.history())
 
     write_deltalake(f"{WH}/sales/temp", pa.table({"a": pa.array([1, 2], pa.int64())}))
     v4 = make_view("v4", "SELECT a FROM warehouse.sales.temp", "admin")
@@ -261,8 +262,9 @@ def section3():
     r = sql(P, "CREATE OR REPLACE MATERIALIZED VIEW warehouse.sales.mv1 REFRESH EVERY '1 hour' AS SELECT region FROM warehouse.sales.orders")
     v1 = mv.get("warehouse", "sales", "mv1")
     check("OR REPLACE by another user makes them the owner", r.get("success") and v1["owner"] == "pete" and v1["id"] == v["id"], (r, v1))
-    ok, _ = raises(Exception, lambda: DeltaTable(f"{WH}/sales/mv1", version=0).to_pyarrow_table())
-    check("...and the previous owner's versions are gone", ok)
+    d1 = DeltaTable(f"{WH}/sales/mv1")
+    check("...and the previous owner's versions are gone (a new log: only the new owner's result)", len(d1.history()) == 1
+          and DeltaTable(f"{WH}/sales/mv1", version=0).to_pyarrow_table().equals(d1.to_pyarrow_table()), d1.history())
     job = workflow.get_job(f"mview_{v['id']}")
     check("...the job now runs on the schedule", job and job.get("schedule_cron") == "0 * * * *" and not job.get("triggers"), job)
 
@@ -508,12 +510,107 @@ def section5():
     check("a refresh cut off by a restart is marked failed at the next start", st["state"] == "failed" and "restart" in st["message"], st)
 
 
+def section6():
+    import asyncio, sqlite3
+    from deltalake import DeltaTable
+    from fastapi.testclient import TestClient
+    from web import auth, mviews as mv, workflow, dbt_governance, dbt_service, dbt_launch
+    import web.app as app_module
+    print("6. the follow-ups")
+    admin = auth.get_user_by_username("admin")
+
+    print(" 1: the history label follows the door")
+    r = asyncio.run(app_module.run_sql_as(app_module.QueryRequest(query="REFRESH MATERIALIZED VIEW warehouse.sales.mva"), admin,
+                                          client="NOTEBOOK_SANDBOX"))
+    h = sqlite3.connect(f"{WH}/.metadata/history.db")
+    row = h.execute("SELECT client FROM query_history WHERE query_text = 'REFRESH MATERIALIZED VIEW warehouse.sales.mva' "
+                    "ORDER BY executed_at DESC LIMIT 1").fetchone()
+    h.close()
+    check("a view statement from a sandboxed notebook is labelled NOTEBOOK_SANDBOX", r.get("success") and row == ("NOTEBOOK_SANDBOX",), (r, row))
+
+    print(" 2: an emptied view keeps no history")
+    auth.create_user("ema", "userpass1234", "Ema", role="user")
+    e1 = make_view("e1", "SELECT id, amount FROM warehouse.sales.orders", "ema")
+    mv.refresh(e1)
+    mv.refresh(e1)
+    auth.update_user(auth.get_user_by_username("ema")["id"], is_active=False)
+    mv.refresh(e1)
+    dt = DeltaTable(f"{WH}/sales/e1")
+    hist = dt.history()
+    check("an emptied view's log starts again: one commit, no rows, no counts of the old rows", len(hist) == 1 and dt.to_pyarrow_table().num_rows == 0
+          and all(str((c.get("operationMetrics") or {}).get("num_output_rows", "0")) == "0" for c in hist), hist)
+    check("...and keeps its columns", [f.name for f in dt.schema().fields] == ["id", "amount"])
+    auth.create_user("oto", "userpass1234", "Oto", role="admin")
+    rr = asyncio.run(app_module.run_sql_as(app_module.QueryRequest(query="CREATE OR REPLACE MATERIALIZED VIEW warehouse.sales.e2 AS SELECT id FROM warehouse.sales.orders"), admin))
+    asyncio.run(app_module.run_sql_as(app_module.QueryRequest(query="REFRESH MATERIALIZED VIEW warehouse.sales.e2"), admin))
+    asyncio.run(app_module.run_sql_as(app_module.QueryRequest(query="CREATE OR REPLACE MATERIALIZED VIEW warehouse.sales.e2 AS SELECT id FROM warehouse.sales.orders"),
+                                      auth.get_user_by_username("oto")))
+    check("a view taken over by another owner keeps none of the earlier owner's commits", rr.get("success")
+          and len(DeltaTable(f"{WH}/sales/e2").history()) == 1, DeltaTable(f"{WH}/sales/e2").history())
+
+    print(" 3: system tables")
+    r = asyncio.run(app_module.run_sql_as(app_module.QueryRequest(query="CREATE MATERIALIZED VIEW warehouse.sales.sys AS SELECT * FROM warehouse.information_schema.tables"), admin))
+    check("a view over information_schema is refused at once, with a clear reason", not r.get("success") and "lakehouse tables" in str(r.get("error")), r)
+
+    print(" 4/5: a job run meeting a refresh")
+    va = mv.get("warehouse", "sales", "mva")
+    mv._RUNNING.add(va["id"])
+    try:
+        run = workflow.run_pipeline(mv.job_id_for(va["id"]), trigger="SCHEDULE")
+    finally:
+        mv._RUNNING.discard(va["id"])
+    tasks = run.get("task_runs") or []
+    check("a scheduled run while the view is refreshing is skipped, not failed", run.get("status") == "SUCCESS"
+          and any(t.get("status") == "SKIPPED" for t in tasks), run)
+
+    print(" 6: no store lookups on the hot path")
+    mv.is_view("warehouse", "sales", "orders")
+    calls, real = [], mv._conn
+
+    def counting():
+        calls.append(1)
+        return real()
+    mv._conn = counting
+    try:
+        for _ in range(50):
+            mv.guard_write("warehouse", "sales", "orders")
+        quiet = len(calls)
+        nv = make_view("late", "SELECT id FROM warehouse.sales.orders", "admin")
+        seen = mv.is_view("warehouse", "sales", "late")
+    finally:
+        mv._conn = real
+    check("checking 50 writes opens the view store no more than once", quiet <= 1, quiet)
+    check("...and a view saved meanwhile is seen at once", seen)
+    mv.delete(nv)
+    check("...and one deleted is gone at once", not mv.is_view("warehouse", "sales", "late"))
+
+    print(" 7: the owner's name")
+    C = TestClient(app_module.app, client=("203.0.113.7", 50000), raise_server_exceptions=False)
+    C.cookies.set(auth.COOKIE_NAME, auth.create_access_token(auth.get_user_by_username("uwe")))
+    body = C.get("/api/mviews/warehouse/sales/mva").json()
+    check("a reader does not get the owner's account name", "owner" not in body and body.get("state"), body)
+
+    print(" 8: dbt")
+    keep = (dbt_governance.list_models, dbt_governance._dest_catalog, dbt_launch.run)
+    ran = []
+    dbt_governance.list_models = lambda: [{"name": "mva", "alias": "mva", "schema": "sales", "materialized": "table", "depends_on": []}]
+    dbt_governance._dest_catalog = lambda: "warehouse"
+    dbt_launch.run = lambda *a, **k: ran.append(a)
+    try:
+        rec = dbt_service.run_dbt_cli("run", user="admin")
+    finally:
+        dbt_governance.list_models, dbt_governance._dest_catalog, dbt_launch.run = keep
+    check("a dbt run whose model would write a view's table is refused before dbt runs", rec["status"] == "FAILED"
+          and "warehouse.sales.mva" in rec["output"] and not ran, rec.get("output"))
+
+
 def main():
     section1()
     section2()
     section3()
     section4()
     section5()
+    section6()
 
 
 if __name__ == "__main__":

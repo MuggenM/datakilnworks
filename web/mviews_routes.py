@@ -24,9 +24,9 @@ def describe(user: Dict[str, Any], catalog: str, schema: str, name: str) -> Dict
     view = _visible(user, catalog, schema, name)
     manage = mviews.may_manage(user, view)
     out = {"name": mviews.ref_of(view), "refresh": view["refresh"], "state": view["state"], "paused": view["paused"],
-           "last_refresh_at": view["last_refresh_at"], "rows": view["rows"], "owner": view["owner"], "can_manage": manage}
+           "last_refresh_at": view["last_refresh_at"], "rows": view["rows"], "can_manage": manage}
     if manage:
-        out.update(query=view["query"], sources=view["sources"], message=view["message"], refreshes=mviews.refreshes(view["id"]))
+        out.update(owner=view["owner"], query=view["query"], sources=view["sources"], message=view["message"], refreshes=mviews.refreshes(view["id"]))
     elif view["state"] == "failed":
         out["note"] = "The last refresh failed; the view holds the result of the last good one."
     return out

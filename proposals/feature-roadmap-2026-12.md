@@ -33,7 +33,7 @@ Checked against the code on 2026-12-23: none of these existed yet. Items 1 to 3 
 | 5 | Quality checks while loading (**done**) | medium | Databricks pipeline expectations | Builds directly on `web/quality.py`; catches bad data before it lands |
 | 6 | Column lineage in the lineage view (**done**) | medium | Unity Catalog column lineage | sqlglot column lineage already runs for the dbt tag carry-over |
 | 7 | Your own dashboard colours (**done**) | medium | Databricks dashboard themes | Apps and the supplier portal get the organisation's colours |
-| 8 | Self-refreshing views | large | Databricks materialized views, Snowflake dynamic tables | Valuable, but touches governance, jobs and the catalog |
+| 8 | Self-refreshing views (**done**) | large | Databricks materialized views, Snowflake dynamic tables | Valuable, but touches governance, jobs and the catalog |
 | 9 | SQL write-back from dashboards (**dropped**, user decision 2026-12-27) | large | Databricks Apps forms | Dashboards stay read-only; inserting or changing records belongs in an app form (`proposals/app-write-back.md`), not in a dashboard |
 | 10 | Vector search (**done**) | large | Databricks Vector Search, Snowflake Cortex Search | Lets Ask Data find relevant rows and documents; new storage and extension |
 | 11 | Explaining predictions | large | Databricks model explanations (SHAP) | Mainly helps users of the model functions; heavy for the model runner |
