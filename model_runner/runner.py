@@ -7,8 +7,9 @@ Every model file (keyed by its SHA-256) gets ONE worker process (worker.py) unde
 0700 folder, started with `python -I`, an environment without secrets and resource limits. A worker answers its requests one at a time.
 A load or prediction that takes too long kills the worker, and so does stopping an idle one: every process of its uid is killed.
 
-  POST /predict {"sha256", "records": [dict], "columns": [str] | null}
-       200 {"predictions", "probabilities", "features"} | 409 {"error": "need_model"} | 422 {"error": ...} | 401 | 413
+  POST /predict {"sha256", "records": [dict], "columns": [str] | null, "explain": bool (optional)}
+       200 {"predictions", "probabilities", "features"} (+ "explanations", "explain_inputs" when explain)
+       | 409 {"error": "need_model"} | 422 {"error": ...} (+ "explain_error": true for an explanation refused) | 401 | 413
   POST /model/<sha256>  the model file as the raw body, streamed to a staging file and checked against the SHA-256 (after a 409)
        200 {"ok": true} | 413 | 422 | 401
   GET  /health  {"ok": true, "workers": n}
@@ -289,10 +290,13 @@ class Worker:
         except ValueError:
             raise Failed("the model failed: it returned no usable value")
 
-    def predict(self, records, columns):
+    def predict(self, records, columns, explain=False):
         """With self.lock held. Failed = the worker must be stopped, except for an input or scoring error (it stays)."""
+        request = {"records": records, "columns": columns}
+        if explain:
+            request["explain"] = True
         try:
-            self._send({"records": records, "columns": columns}, time.monotonic() + PREDICT_TIMEOUT, "predict")
+            self._send(request, time.monotonic() + PREDICT_TIMEOUT, "predict")
         except TimeoutError:
             raise Failed(f"the model failed: it took longer than {PREDICT_TIMEOUT:g} s")
         except EOFError:
@@ -302,9 +306,14 @@ class Worker:
         if answer.get("ok") is not True:
             if isinstance(answer.get("input_error"), str):
                 raise InputError(answer["input_error"][:300])
+            if "explain_error" in answer:                 # only the worker's own fixed texts reach the caller
+                if answer["explain_error"] in EXPLAIN_REASONS:
+                    raise ExplainError(answer["explain_error"])
+                log.warning("model %s: an explanation refusal that is none of ours: %s", self.sha[:12], str(answer["explain_error"])[:400])
+                raise ScoreError(NO_EXPLANATION)
             log.warning("model %s failed to score: %s", self.sha[:12], str(answer.get("error"))[:400])
             raise ScoreError(_reason(str(answer.get("error") or ""), "predict"))
-        return _validated(answer, len(records))
+        return _validated(answer, len(records), explain)
 
 
 class InputError(Exception):
@@ -319,7 +328,40 @@ def _plain_ok(v):
     return isinstance(v, (str, bool, int)) or (isinstance(v, float) and math.isfinite(v))
 
 
-def _validated(answer, n):
+EXPLAIN_REASONS = (                              # the same texts as model_runner/worker.py's EXPLAIN_REASONS
+    "this kind of model cannot be explained yet: only tree models (xgboost, lightgbm, scikit-learn trees and forests)",
+    "the model does not name its inputs and its version has no signature, so the contributions could not be labelled reliably",
+    "the explanation does not add up to the model's output",
+)
+NO_EXPLANATION = "the model failed: it returned no usable explanation"
+MEASURES = ("prediction", "probability", "log-odds", "raw score")
+MAX_EXPLAIN_INPUTS = 10000
+
+
+class ExplainError(Exception):
+    pass
+
+
+def _number(x):
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+
+
+def _validated_explanations(answer, n):
+    names, ex = answer.get("explain_inputs"), answer.get("explanations")
+    if not (isinstance(names, list) and 0 < len(names) <= MAX_EXPLAIN_INPUTS and all(isinstance(x, str) and len(x) <= 500 for x in names)):
+        raise ScoreError(NO_EXPLANATION)
+    if not (isinstance(ex, list) and len(ex) == n):
+        raise ScoreError(NO_EXPLANATION)
+    for e in ex:
+        if not (isinstance(e, dict) and _number(e.get("base")) and e.get("measure") in MEASURES
+                and (e.get("class") is None or (isinstance(e.get("class"), str) and len(e["class"]) <= 200))
+                and isinstance(e.get("values"), list) and len(e["values"]) == len(names) and all(_number(v) for v in e["values"])):
+            raise ScoreError(NO_EXPLANATION)
+    return {"explanations": [{"base": e["base"], "values": e["values"], "measure": e["measure"], "class": e["class"]} for e in ex],
+            "explain_inputs": names}
+
+
+def _validated(answer, n, explain=False):
     preds, probs = answer.get("predictions"), answer.get("probabilities")
     if not isinstance(preds, list) or len(preds) != n or not all(_plain_ok(v) for v in preds):
         raise ScoreError("the model failed: it returned no usable value")
@@ -328,7 +370,10 @@ def _validated(answer, n):
                 or not all(isinstance(row, list) and 0 < len(row) <= 10000 and all(isinstance(x, (int, float)) and not isinstance(x, bool)
                                                                                    and math.isfinite(x) for x in row) for row in probs)):
             raise ScoreError("the model failed: it returned no usable probabilities")
-    return {"predictions": preds, "probabilities": probs}
+    out = {"predictions": preds, "probabilities": probs}
+    if explain:
+        out.update(_validated_explanations(answer, n))
+    return out
 
 
 # -- the pool --------------------------------------------------------------------------------------------------------------------
@@ -426,10 +471,10 @@ def _drop(w: Worker):
     _stop_and_release(w)
 
 
-def predict(sha: str, records, columns):
+def predict(sha: str, records, columns, explain=False):
     w = _acquire(sha)
     try:
-        result = w.predict(records, columns)
+        result = w.predict(records, columns, explain)
         result["features"] = w.features
         return result
     except Failed:
@@ -557,15 +602,17 @@ async def predict_route(request: Request):
         req = json.loads(bytes(body))
     except ValueError:
         return _err(422, "the request is not JSON")
-    sha, records, columns = req.get("sha256"), req.get("records"), req.get("columns")
-    if (not isinstance(sha, str) or not _SHA.match(sha) or not isinstance(records, list) or not records
+    sha, records, columns, explain = req.get("sha256"), req.get("records"), req.get("columns"), req.get("explain", False)
+    if (not isinstance(sha, str) or not _SHA.match(sha) or not isinstance(records, list) or not records or not isinstance(explain, bool)
             or not all(isinstance(r, dict) for r in records)
             or not (columns is None or (isinstance(columns, list) and all(isinstance(c, str) for c in columns)))):
         return _err(422, "a request needs sha256, records and optionally columns")
     try:
-        result = await asyncio.to_thread(predict, sha, records, columns)
+        result = await asyncio.to_thread(predict, sha, records, columns, explain)
     except NeedModel:
         return _err(409, "need_model")
+    except ExplainError as e:
+        return JSONResponse({"error": str(e), "explain_error": True}, status_code=422)
     except InputError as e:
         return JSONResponse({"error": str(e), "input_error": True}, status_code=422)
     except (Failed, ScoreError) as e:

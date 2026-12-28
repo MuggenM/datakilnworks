@@ -529,7 +529,92 @@ def section_explain_worker():
     check("explain_off: a plain request answers no explanations", answers and answers[0].get("ok") and "explanations" not in answers[0], answers)
 
 
-SECTIONS = {"worker": section_worker, "explain_worker": section_explain_worker, "runner": section_runner, "pool": section_pool, "client": section_client}
+def section_explain_runner():
+    print("== explain (runner and client)", flush=True)
+    from sklearn.linear_model import LogisticRegression
+    from xgboost import XGBClassifier
+    sock, tok, stop = start_runner(os.path.join(TMP, "rx"))
+    try:
+        c = client(sock)
+        xgb = XGBClassifier(n_estimators=5, max_depth=2).fit(X, Y)
+        xb = open(dump(xgb, "rx_xgb.pkl"), "rb").read()
+        sha = hashlib.sha256(xb).hexdigest()
+        upload(c, tok, sha, xb)
+        r = post(c, tok, {"sha256": sha, "records": REC, "columns": None, "explain": True})
+        body = r.json() if r.status_code == 200 else {}
+        check("runner_explain: explanations and their input names come through", r.status_code == 200
+              and len(body.get("explanations") or []) == len(REC) and body.get("explain_inputs") == ["a", "b"], (r.status_code, r.text[:300]))
+        r = post(c, tok, {"sha256": sha, "records": REC, "columns": None})
+        check("runner_explain: a plain request has none", r.status_code == 200 and "explanations" not in r.json(), r.text[:200])
+        lrb = open(dump(LogisticRegression().fit(X, Y), "rx_lr.pkl"), "rb").read()
+        r = ask_x(c, tok, lrb, REC)
+        check("runner_explain: a refusal keeps its fixed text", r.status_code == 422 and r.json() == {"error": REFUSE_KIND, "explain_error": True},
+              (r.status_code, r.text[:200]))
+        liar = ("import sys\n"
+                "from sklearn.linear_model import LogisticRegression\n"
+                "import numpy as np\n"
+                "model = LogisticRegression().fit([[0, 0], [1, 1]], [0, 1])\n"
+                "w = sys.modules['__main__']\n"
+                "w.explain = lambda *a: %s\n")
+        bad = {"nan": "{'explanations': [{'base': float('nan'), 'values': [0.0, 0.0], 'measure': 'probability', 'class': '1'}] * 6, 'explain_inputs': ['a', 'b']}",
+               "count": "{'explanations': [{'base': 0.0, 'values': [0.0, 0.0], 'measure': 'probability', 'class': '1'}], 'explain_inputs': ['a', 'b']}",
+               "width": "{'explanations': [{'base': 0.0, 'values': [0.0], 'measure': 'probability', 'class': '1'}] * 6, 'explain_inputs': ['a', 'b']}",
+               "measure": "{'explanations': [{'base': 0.0, 'values': [0.0, 0.0], 'measure': 'vibes', 'class': '1'}] * 6, 'explain_inputs': ['a', 'b']}",
+               "huge": "{'explanations': [{'base': 0.0, 'values': [0.0] * 10001, 'measure': 'probability', 'class': '1'}] * 6, 'explain_inputs': ['x'] * 10001}",
+               "text": "{'explain_error': 'Traceback: secret detail from the model'}"}
+        for label, ret in bad.items():
+            r = ask_x(c, tok, code_model(liar % ret, f"rx_liar_{label}.pkl"), REC)
+            want = ("the model failed: it returned no usable explanation",)
+            if label == "nan":            # the worker's JSON refuses NaN: it never leaves the worker, the scoring text comes back
+                want += ("the model failed: it could not score these inputs (ValueError)",)
+            check(f"runner_explain_checks: {label} = a generic text, nothing of the model's", r.status_code == 422
+                  and r.json().get("error") in want and "secret" not in r.text, (r.status_code, r.text[:200]))
+    finally:
+        stop()
+
+    wh = os.path.join(TMP, "warehouse"); os.makedirs(os.path.join(wh, ".metadata"), exist_ok=True)
+    os.environ.update(WAREHOUSE_DIR=wh, INIT_ADMIN_USERNAME="admin",
+                      INIT_ADMIN_PASSWORD_HASH="pbkdf2_sha256$100000$d08ef6c2826b1edc9dc90b321eea092d$e5fe10db63818165f3fef39c3d8bfb37a2ad54a29c96b4de42ca5605f964d73d")
+    sys.path.insert(0, REPO)
+    from web import serving, model_runner_client as mrc
+    serving.init_serving_db()
+    for name, obj in (("xclf", xgb), ("xlin", LogisticRegression().fit(X, Y))):
+        v = serving.create_model_version(name, stage="Production")
+        d = os.path.join(wh, "mlflow", "models", name, f"v{v['version']}"); os.makedirs(d, exist_ok=True)
+        joblib.dump(obj, os.path.join(d, "model.pkl"))
+    sock, tok, stop = start_runner(os.path.join(TMP, "rxc"))
+    os.environ.update(MODEL_RUNNER_SOCKET=sock, MODEL_RUNNER_TOKEN=tok)
+    try:
+        def opened(name):
+            m, v = serving.resolve_model_and_version(name)
+            return serving._open_model_artifact(v, m["name"])
+        with opened("xclf") as o:
+            a = mrc.predict(o, REC, None, explain=True)
+        check("client_explain: explanations and inputs", len(a.get("explanations") or []) == len(REC) and a.get("explain_inputs") == ["a", "b"], a)
+        with opened("xclf") as o:
+            a = mrc.predict(o, REC, None)
+        check("client_explain: none unless asked", a.get("explanations") is None, a)
+        try:
+            with opened("xlin") as o:
+                mrc.predict(o, REC, None, explain=True)
+            got = "no error"
+        except serving.PredictionError as e:
+            got = str(e)
+        check("client_explain: a refusal is a PredictionError with the fixed text", REFUSE_KIND in got, got)
+    finally:
+        stop()
+
+
+def ask_x(c, tok, data, records):
+    sha = hashlib.sha256(data).hexdigest()
+    r = post(c, tok, {"sha256": sha, "records": records, "columns": None, "explain": True})
+    if r.status_code == 409:
+        upload(c, tok, sha, data)
+        r = post(c, tok, {"sha256": sha, "records": records, "columns": None, "explain": True})
+    return r
+
+
+SECTIONS = {"worker": section_worker, "explain_worker": section_explain_worker, "explain_runner": section_explain_runner, "runner": section_runner, "pool": section_pool, "client": section_client}
 for name, fn in SECTIONS.items():
     if len(sys.argv) > 1 and name not in sys.argv[1:]: continue
     fn()
