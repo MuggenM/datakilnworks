@@ -821,6 +821,34 @@ async def create_app(payload: NewAppPayload, user: Dict[str, Any] = Depends(get_
     return dash
 
 
+FORM_TARGETS_MAX = 50
+
+
+def form_targets(user: Dict[str, Any], q: str) -> List[Dict[str, str]]:
+    """The tables `user` may WRITE whose catalog.schema.table name contains `q` (the form dialog's table list). Built from the
+    autocomplete listing (already limited to what the user may read, cached 10 s), then the write rule per table; never the
+    read-only portal catalog."""
+    from web.copilot import autocomplete_for
+    from web.table_access import can_access_table
+    needle = (q or "").strip().lower()
+    out = []
+    for t in autocomplete_for(user, None)["tables"]:
+        cat, sch, name = str(t.get("catalog") or ""), str(t.get("schema") or ""), str(t.get("name") or "")
+        full = f"{cat}.{sch}.{name}"
+        if cat == "portal" or (needle and needle not in full.lower()):
+            continue
+        if can_access_table(user, cat, sch, name, "WRITE"):
+            out.append({"name": full})
+    out.sort(key=lambda x: (not x["name"].lower().startswith(needle), x["name"].lower()))
+    return out[:FORM_TARGETS_MAX]
+
+
+@router.get("/api/dashboard-apps/form-targets")
+async def form_targets_route(q: str = "", user: Dict[str, Any] = Depends(get_current_user)):
+    """Tables the signed-in user may write, for the form dialog's type-ahead (in a worker thread: it may open a connection)."""
+    return {"tables": await asyncio.to_thread(form_targets, user, q[:200])}
+
+
 @router.get("/api/dashboard-apps/samples")
 async def list_samples(user: Dict[str, Any] = Depends(get_current_user)):
     return {"samples": [{"id": s["id"], "title": s["title"], "description": s["description"], "tags": s["tags"],

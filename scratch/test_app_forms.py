@@ -546,6 +546,17 @@ def routes(users):
     os.symlink(BUDGET, f"{WH}/finance/linked")
     check("a target whose folder is a link is refused", refused(af.clean_form, form(target="warehouse.finance.linked", fixed={}), None))
 
+    print("6b. the table list of the form dialog")
+    r = U.get("/api/dashboard-apps/form-targets?q=budg", headers=tok("carol"))
+    names = [t["name"] for t in r.json().get("tables", [])] if r.status_code == 200 else []
+    check("typing lists the tables a user may write", r.status_code == 200 and "warehouse.finance.budget" in names, (r.status_code, r.text[:200]))
+    check("...only those matching", all("budg" in n for n in names), names)
+    r = U.get("/api/dashboard-apps/form-targets?q=orders", headers=tok("dave"))
+    check("...never a table the user may only read or not see", r.status_code == 200 and "sales.dbo.orders" not in str(r.json()), r.text[:200])
+    r = C.get("/api/dashboard-apps/form-targets?q=orders")
+    check("...an admin gets it", r.status_code == 200 and "sales.dbo.orders" in [t["name"] for t in r.json().get("tables", [])], r.text[:300])
+    check("...without signing in it is 401", TestClient(app_module.app).get("/api/dashboard-apps/form-targets?q=b").status_code == 401)
+
     print("7. follow-ups")
     import asyncio, threading, time as _time
     from fastapi import HTTPException
