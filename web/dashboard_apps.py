@@ -42,7 +42,9 @@ PARAM_TYPES = ("text", "number", "date", "select")
 WIDGET_TYPES = (
     "kpi", "big_number_trendline", "bar", "line", "area", "pie", "scatter", "bubble", "mixed", "waterfall", "funnel", "gauge",
     "heatmap", "treemap", "sunburst", "boxplot", "radar", "gantt", "graph", "tree", "table", "pivot_table", "world_map", "text",
+    "form", "editable_table",
 )
+FORM_TYPES = ("form", "editable_table")      # app forms (web/app_forms.py): only on a dashboard with pages
 MAX_PARAMS = 20
 MAX_PAGES = 12
 MAX_WIDGETS = 80
@@ -315,8 +317,9 @@ def hydrate_widget(conn, widget: Dict[str, Any], params: Optional[Dict[str, Any]
     """Result of one widget for `principal`. A dashboard that declares parameters is bound strictly (typed literals); one that
     does not keeps the legacy substitution. `literals` lets a caller bind the parameters once for a whole page of widgets."""
     from web.dashboards import execute_widget_query
-    if widget.get("type") == "text":
+    if widget.get("type") in ("text", "form"):
         return execute_widget_query(conn, "", None, principal)
+    use_cache = widget.get("type") != "editable_table"
     query = widget.get("query", "")
     if declared:
         try:
@@ -328,8 +331,8 @@ def hydrate_widget(conn, widget: Dict[str, Any], params: Optional[Dict[str, Any]
         except Exception as e:
             logger.warning("parameter resolution failed: %s", e)
             return _failed("The parameters could not be resolved.", query)
-        return execute_widget_query(conn, bind_sql(query, lits), None, principal, bound=True)
-    return execute_widget_query(conn, query, params or {}, principal)
+        return execute_widget_query(conn, bind_sql(query, lits), None, principal, bound=True, use_cache=use_cache)
+    return execute_widget_query(conn, query, params or {}, principal, use_cache=use_cache)
 
 
 async def portal_previews(dashboard: Dict[str, Any], widgets: List[Dict[str, Any]], params: Optional[Dict[str, Any]], principal,
@@ -366,7 +369,7 @@ def hydrate_dashboard(conn, dashboard: Dict[str, Any], params: Optional[Dict[str
             wc["result"] = previews[w["id"]]
             out.append(wc)
             continue
-        wc["result"] = _failed(err, w.get("query", "")) if (err and w.get("type") != "text") else \
+        wc["result"] = _failed(err, w.get("query", "")) if (err and w.get("type") not in ("text", "form")) else \
             hydrate_widget(conn, w, params, principal, declared or None, literals)
         out.append(wc)
     return out
@@ -509,6 +512,22 @@ def clean_widget(w: Dict[str, Any], parameters: List[Dict[str, Any]], page_ids: 
             raise SpecError(f"Widget '{title}' is on an unknown page '{page}'.")
         c["page"] = page
     c.pop("page", None) if not page else None
+    if wtype in FORM_TYPES and not page_ids:
+        raise SpecError("Forms and editable tables belong in an app: add a page to this dashboard first.")
+    if wtype == "form":
+        from web import app_forms
+        try:
+            c["form"] = app_forms.clean_form(w, None)
+        except app_forms.FormError as e:
+            raise SpecError(f"Form '{title}': {e}") from None
+        c["query"] = ""
+        for k in ("x_col", "y_col", "z_col", "filter_dimension", "edit_form", "delete_form", "markdown"):
+            c.pop(k, None)
+        return c
+    c.pop("form", None)
+    if wtype != "editable_table":
+        c.pop("edit_form", None)
+        c.pop("delete_form", None)
     if wtype == "text":
         c["query"] = ""
         c["markdown"] = _clean_str(w.get("markdown"), "Text", MAX_MARKDOWN)
@@ -539,7 +558,45 @@ def validate_spec(parameters: Any, pages: Any, widgets: List[Dict[str, Any]]) ->
     cleaned = [clean_widget(w, params, page_ids) for w in widgets]
     if len({w["id"] for w in cleaned}) != len(cleaned):
         raise SpecError("Widget ids must be unique.")
+    check_form_refs(cleaned)
     return {"parameters": params, "pages": pgs, "widgets": cleaned}
+
+
+def check_form_refs(widgets: List[Dict[str, Any]]) -> None:
+    """At most MAX_FORMS_PER_APP forms; every editable table names forms of this app of the right modes (sets its refs)."""
+    from web import app_forms
+    forms = {w["id"]: (w.get("form") or {}).get("mode") for w in widgets if w.get("type") == "form"}
+    if len(forms) > app_forms.MAX_FORMS_PER_APP:
+        raise SpecError(f"An app can have at most {app_forms.MAX_FORMS_PER_APP} forms.")
+    for w in widgets:
+        if w.get("type") == "editable_table":
+            try:
+                refs = app_forms.clean_editable(w, forms)
+            except app_forms.FormError as e:
+                raise SpecError(f"Editable table '{w.get('title')}': {e}") from None
+            w.pop("edit_form", None)
+            w.pop("delete_form", None)
+            w.update(refs)
+
+
+def form_rules(before: List[Dict[str, Any]], after: List[Dict[str, Any]], pages: Any, user: Dict[str, Any]) -> None:
+    """The app-form rules at a save that changes widgets: forms only with pages, refs valid, and the saving user may write the
+    target of every NEW or CHANGED form; only an admin switches on writes from limited access. HTTPException on refusal."""
+    from web import app_forms
+    if any(w.get("type") in FORM_TYPES for w in after) and not pages:
+        raise HTTPException(status_code=400, detail="Forms and editable tables belong in an app: add a page to this dashboard first.")
+    try:
+        check_form_refs(after)
+        app_forms.check_forms(before, after, user)
+    except SpecError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except app_forms.FormError as e:
+        raise HTTPException(status_code=e.status, detail=str(e))
+
+
+def form_users(widgets: List[Dict[str, Any]], form_id: str) -> List[str]:
+    return [w.get("title") or w["id"] for w in widgets if w.get("type") == "editable_table"
+            and form_id in (w.get("edit_form"), w.get("delete_form"))]
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -669,10 +726,16 @@ def sample_by_id(sample_id: str) -> Optional[Dict[str, Any]]:
 def materialize(spec: Dict[str, Any], name: str, description: str, owner: str) -> Dict[str, Any]:
     """A fresh dashboard dict (new ids) from a sample or an existing app; validated like any saved spec."""
     widgets = []
+    new_ids: Dict[str, str] = {}
     for w in spec.get("widgets", []):
         w = dict(w)
-        w["id"] = f"w_{uuid.uuid4().hex[:8]}"
+        new_ids[w.get("id")] = f"w_{uuid.uuid4().hex[:8]}"
+        w["id"] = new_ids[w.get("id")]
         widgets.append(w)
+    for w in widgets:          # an editable table keeps pointing at ITS forms in the copy
+        for ref in ("edit_form", "delete_form"):
+            if w.get(ref):
+                w[ref] = new_ids.get(w[ref], w[ref])
     cleaned = validate_spec(copy.deepcopy(spec.get("parameters")), copy.deepcopy(spec.get("pages")), widgets)
     out = {
         "id": f"dash_{uuid.uuid4().hex[:10]}",
@@ -795,12 +858,39 @@ async def clone_app(dashboard_id: str, payload: ClonePayload, user: Dict[str, An
     if not spec.get("pages"):
         spec["pages"] = [{"id": "page1", "title": "Page 1"}]
         spec["widgets"] = [dict(w, page="page1") for w in src.get("widgets", [])]
+    spec["widgets"], left_out = _forms_for_cloner(spec.get("widgets", []), user)
     try:
         dash = materialize(spec, _name(payload.name, f"{src['name']} (copy)"), src.get("description", ""), user["username"])
     except SpecError as e:
         raise HTTPException(status_code=400, detail=str(e))
     _save_new(dash, user["username"])
-    return dash
+    return dict(dash, left_out=left_out) if left_out else dash
+
+
+def _forms_for_cloner(widgets: List[Dict[str, Any]], user: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], List[str]]:
+    """A copy keeps only the forms whose table the cloner may write (the titles of the others are returned); an editable table
+    whose forms are gone becomes a plain table; a non-admin's copy never accepts writes from limited access."""
+    from web import app_forms
+    keep, left_out, dropped = [], [], set()
+    for w in widgets:
+        if w.get("type") == "form":
+            try:
+                app_forms.clean_form(w, user)
+            except app_forms.FormError:
+                left_out.append(w.get("title") or w.get("id"))
+                dropped.add(w.get("id"))
+                continue
+            if user.get("role") != "admin" and (w.get("form") or {}).get("allow_subject_writes"):
+                w = dict(w, form=dict(w["form"], allow_subject_writes=False))
+        keep.append(dict(w))
+    for w in keep:
+        if w.get("type") == "editable_table":
+            for ref in ("edit_form", "delete_form"):
+                if w.get(ref) in dropped:
+                    w.pop(ref, None)
+            if not w.get("edit_form") and not w.get("delete_form"):
+                w["type"] = "table"
+    return keep, left_out
 
 
 class SpecPayload(BaseModel):
@@ -903,6 +993,9 @@ class WidgetUpdate(BaseModel):
     page: Optional[str] = None
     markdown: Optional[str] = None
     filter_dimension: Optional[str] = None
+    form: Optional[Dict[str, Any]] = None          # a Form block's definition (web/app_forms.py)
+    edit_form: Optional[str] = None                # an Editable table's forms
+    delete_form: Optional[str] = None
 
 
 @router.put("/api/dashboards/{dashboard_id}/widgets/{widget_id}")
@@ -923,7 +1016,9 @@ async def update_widget(dashboard_id: str, widget_id: str, payload: WidgetUpdate
     except SpecError as e:
         raise HTTPException(status_code=400, detail=str(e))
     cleaned["id"] = widget_id
-    d["widgets"] = [cleaned if x["id"] == widget_id else x for x in d["widgets"]]
+    after = [cleaned if x["id"] == widget_id else x for x in d["widgets"]]
+    form_rules(d["widgets"], after, d.get("pages"), user)
+    d["widgets"] = after
     _portal_rule(d)
     save_dashboards_store(dashboards)
     principal = await resolve_principal(request)
@@ -931,3 +1026,81 @@ async def update_widget(dashboard_id: str, widget_id: str, payload: WidgetUpdate
     out["result"] = (await portal_previews(d, [cleaned], None, principal)).get(widget_id) or \
         hydrate_widget(get_duckrun_conn(), cleaned, None, principal, d.get("parameters") or None)
     return out
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# App forms (web/app_forms.py): what a viewer may do, and the submit
+# --------------------------------------------------------------------------------------------------------------------
+
+MAX_FORM_BODY = 256 * 1024
+
+
+def _form_widget(dashboard_id: str, widget_id: str, user: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    from web.dashboards import load_dashboards_store
+    require_level(dashboard_id, user, "viewer")
+    d = next((x for x in load_dashboards_store() if x["id"] == dashboard_id), None)
+    w = next((x for x in (d or {}).get("widgets", []) if x.get("id") == widget_id and x.get("type") == "form"), None)
+    if not d or not w or not _is_app(d):
+        raise HTTPException(status_code=404, detail="Form not found")
+    return d, w
+
+
+@router.get("/api/dashboard-apps/{dashboard_id}/forms/{widget_id}")
+async def form_info(dashboard_id: str, widget_id: str, user: Dict[str, Any] = Depends(get_current_user)):
+    """What the page needs to draw a Form block for this viewer: the fields, and whether (or why not) they may submit. Never the
+    fixed columns or the table's other columns."""
+    from web import app_forms
+    d, w = _form_widget(dashboard_id, widget_id, user)
+    f = w.get("form") or {}
+
+    def check() -> Optional[str]:
+        try:
+            form = app_forms.clean_form(w, None)
+            _loc, _opts, cols = app_forms.table_schema(form["target"])
+            app_forms.access(user, form, cols)
+            return None
+        except app_forms.FormError as e:
+            return str(e)
+
+    reason = await asyncio.to_thread(check)
+    fields = [{k: x.get(k) for k in ("column", "label", "type", "required", "min", "max", "max_length", "options") if k in x}
+              for x in f.get("fields", [])]
+    return {"id": widget_id, "mode": f.get("mode"), "key": f.get("key", []), "fields": fields,
+            "submit_label": f.get("submit_label") or "Save", "table": f.get("target"),
+            "standalone": f.get("mode") in ("insert", "upsert"), "can_submit": reason is None, "reason": reason}
+
+
+@router.post("/api/dashboard-apps/{dashboard_id}/forms/{widget_id}/submit")
+async def form_submit(dashboard_id: str, widget_id: str, request: Request, dry_run: bool = False,
+                      user: Dict[str, Any] = Depends(get_current_user)):
+    """One submit of a Form block as the signed-in viewer (session only). The body is `{values, key, before, request_id}`; the
+    table, mode and columns come from the saved form. `dry_run` ("Test as me") checks everything and writes nothing."""
+    import json as _json
+    from web import app_forms
+    ctype = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
+    if ctype != "application/json":
+        raise HTTPException(status_code=415, detail="Send the form as JSON.")
+    try:
+        declared = int(request.headers.get("content-length") or 0)
+    except ValueError:
+        declared = 0
+    if declared > MAX_FORM_BODY:
+        raise HTTPException(status_code=413, detail="The form is too large.")
+    raw = await request.body()
+    if len(raw) > MAX_FORM_BODY:
+        raise HTTPException(status_code=413, detail="The form is too large.")
+    try:
+        body = _json.loads(raw or b"{}")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="The form could not be read.")
+    d, w = _form_widget(dashboard_id, widget_id, user)
+    if not dry_run and not app_forms.allow_rate(user.get("username") or "", dashboard_id, widget_id):
+        raise HTTPException(status_code=429, detail="Too many submissions of this form; wait a minute.")
+    try:
+        answer = await asyncio.to_thread(app_forms.submit, d, w, user, body, dry_run)
+    except app_forms.FormError as e:
+        raise HTTPException(status_code=e.status, detail=str(e))
+    if not dry_run:
+        from web.dashboards import drop_cached_for
+        drop_cached_for((w.get("form") or {}).get("target") or "")
+    return answer

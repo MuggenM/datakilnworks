@@ -145,6 +145,10 @@
    "extras": ""
   },
   {
+   "name": "app_forms",
+   "extras": ""
+  },
+  {
    "name": "file_route_access",
    "extras": ""
   },
@@ -679,6 +683,9 @@
   },
   {
    "name": "schema_delete_ui"
+  },
+  {
+   "name": "app_forms_ui"
   },
   {
    "name": "vector_search_ui"

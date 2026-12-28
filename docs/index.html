@@ -921,6 +921,24 @@ SELECT name, region FROM warehouse.hr.employees;
           <li>Viewers can export each widget (CSV, Excel, Parquet, JSON) with the current parameter values, except widgets over supplier portal data. Only editors see the editing tools.</li>
           <li>An app can also be released to outside suppliers: see <a href="#supplier-portal">Supplier portal</a>.</li>
         </ul>
+        <h4 id="app-forms">Forms that write rows</h4>
+        <p>
+          On an app (a dashboard with pages) <em>Add form</em> makes a block that writes one row of a table, and <em>Add editable table</em> shows the rows of a query
+          with <em>Edit</em> and <em>Delete</em> buttons. In the form dialog name the table as <code>catalog.schema.table</code>, choose <em>Load columns</em> and say for
+          each column what the form does with it: a <strong>field</strong> (its input follows the column's type; choices, one per line, make a list), the
+          <strong>key</strong> (which row to change), or <strong>filled in</strong> by the server: <code>$user</code> (the person submitting), <code>$now</code>,
+          <code>$app</code>, <code>$form</code> or a fixed value. <em>What it does</em> is add a row, add or change a row by its key, change a row or delete a row; the
+          last two are opened from an editable table, which passes the row and its current values.
+        </p>
+        <ul>
+          <li>A submit runs as the <strong>viewer</strong>: they need write access to the table. A column masked for them cannot be in the form.</li>
+          <li>Users with masks or row filters on the table can only write when an administrator ticked <em>Let users with limited access write</em> on that form; they
+            then change only rows they can see, and a new or changed row must stay inside their filter.</li>
+          <li>Each submit is one commit of the table (see its History), tagged with the app, the form, the user and the request. A double click writes once. When
+            someone else changed the row meanwhile, the editor says so: choose <em>Reload</em>.</li>
+          <li><em>Test as me</em> (editors) checks what is typed against all the rules and writes nothing.</li>
+          <li>Plain dashboards, the supplier portal, the embedded view and e-mailed or scheduled exports show no forms and never write. Dashboards stay read-only.</li>
+        </ul>
         <h4 id="html-apps">Uploaded HTML apps</h4>
         <p>
           Administrators and power users can also publish a folder of static HTML, CSS and JavaScript: <em>Upload HTML app</em> in the Apps catalogue takes a <code>.zip</code>

@@ -63,7 +63,7 @@ def export_widgets(dashboard: Dict[str, Any], user: Dict[str, Any], fmt: str, ou
         gateway.ensure_masks(conn)
         for w in dashboard.get("widgets", []):
             query = w.get("query") or ""
-            if w.get("type") == "text" or not query.strip() or portal_apps.reads_datasets(dashboard, query):
+            if w.get("type") in ("text", "form", "editable_table") or not query.strip() or portal_apps.reads_datasets(dashboard, query):
                 continue
             try:
                 result = dashboard_apps.hydrate_widget(conn, w, {}, user, dashboard.get("parameters") or None)

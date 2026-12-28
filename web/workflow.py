@@ -1677,6 +1677,8 @@ async def cron_scheduler_loop():
             from web import remote_logs, scan_pins
             await asyncio.to_thread(scan_pins.prune)
             await asyncio.to_thread(remote_logs.prune)
+            from web import app_forms
+            await asyncio.to_thread(app_forms.prune)
         except Exception as e:
             logger.error(f"Error in scheduler loop: {e}")
 
