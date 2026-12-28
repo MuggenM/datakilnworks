@@ -201,6 +201,9 @@ with sync_playwright() as p:
           "from its table" in form(page, "Edit line").inner_text(), form(page, "Edit line").inner_text()[:200])
     page.click("[data-testid=add-editable]")
     dlg = page.locator("[data-testid=form-dlg]")
+    prob = dlg.locator("[data-testid=fdlg-table-problem]")
+    check("an editable table without a chosen form cannot be saved, and says why", dlg.locator("[data-testid=fdlg-save]").is_disabled()
+          and prob.is_visible() and "Pick the form" in prob.inner_text(), prob.inner_text() if prob.count() else "no message")
     dlg.locator("[data-testid=fdlg-title]").fill("Lines")
     page.evaluate("() => { Alpine.$data(document.body).fDlg.form.query = 'SELECT line_id, reason, amount, noted_at FROM warehouse.finance.budget ORDER BY line_id'; }")
     dlg.locator("[data-testid=fdlg-edit-form]").select_option(label="Edit line")
@@ -208,6 +211,23 @@ with sync_playwright() as p:
     page.wait_for_selector("[data-testid=form-dlg]", state="hidden", timeout=20000)
     page.wait_for_selector("[data-testid=editable-table][data-table-title=Lines] tbody tr", timeout=20000)
     check("the editable table shows the table's rows", page.locator("[data-testid=editable-table][data-table-title=Lines] tbody tr").count() == 2)
+
+    # an app whose only form adds rows: the dialog says to add a form that changes rows first
+    page.evaluate("""async () => { const d = Alpine.$data(document.body);
+        const a = await (await fetch('/api/dashboard-apps', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({name: 'Only adds'})})).json();
+        const id = (a.dashboard || a).id;
+        await fetch(`/api/dashboards/${id}/widgets`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({title: 'Add only', type: 'form', query: '',
+            form: {target: 'warehouse.finance.budget', mode: 'insert', fields: [{column: 'line_id', type: 'integer', required: true}]}})});
+        await d.fetchDashboard(id); d.openFormDlg('editable_table'); }""")
+    dlg.wait_for(state="visible")
+    prob = dlg.locator("[data-testid=fdlg-table-problem]")
+    txt = prob.inner_text() if prob.count() and prob.is_visible() else ""
+    check("...and in an app with no form that changes rows, says to add one first", "no form that changes" in txt.lower() and "Change a row" in txt
+          and dlg.locator("[data-testid=fdlg-save]").is_disabled(), txt or "no message")
+    check("...its edit list says so too", "No form here changes rows yet" in dlg.locator("[data-testid=fdlg-edit-form]").inner_text(),
+          dlg.locator("[data-testid=fdlg-edit-form]").inner_text())
+    page.evaluate("() => { Alpine.$data(document.body).fDlg.open = false; }")
+    open_app(page)
 
     print("Test as me")
     f = form(page, "Add line")

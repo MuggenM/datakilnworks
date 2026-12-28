@@ -7162,19 +7162,19 @@
               </div>
               <div class="grid grid-cols-2 gap-2">
                 <label class="space-y-1"><span class="font-semibold text-slate-600 dark:text-slate-300">Edit rows with</span>
-                  <select x-model="fDlg.form.edit_form" data-testid="fdlg-edit-form" class="w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded-lg px-3 py-2 text-slate-900 dark:text-white"><option value="">No editing</option>
+                  <select x-model="fDlg.form.edit_form" data-testid="fdlg-edit-form" class="w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded-lg px-3 py-2 text-slate-900 dark:text-white"><option value="" x-text="appFormBlocks(['update', 'upsert']).length ? 'No editing' : 'No form here changes rows yet'"></option>
                     <template x-for="w in appFormBlocks(['update', 'upsert'])" :key="w.id"><option :value="w.id" x-text="w.title"></option></template></select></label>
                 <label class="space-y-1"><span class="font-semibold text-slate-600 dark:text-slate-300">Delete rows with</span>
-                  <select x-model="fDlg.form.delete_form" data-testid="fdlg-delete-form" class="w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded-lg px-3 py-2 text-slate-900 dark:text-white"><option value="">No deleting</option>
+                  <select x-model="fDlg.form.delete_form" data-testid="fdlg-delete-form" class="w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded-lg px-3 py-2 text-slate-900 dark:text-white"><option value="" x-text="appFormBlocks(['delete']).length ? 'No deleting' : 'No form here deletes rows yet'"></option>
                     <template x-for="w in appFormBlocks(['delete'])" :key="w.id"><option :value="w.id" x-text="w.title"></option></template></select></label>
               </div>
-              <p x-show="!appFormBlocks(['update', 'upsert', 'delete']).length" class="text-slate-500 dark:text-slate-400">Add a form that changes or deletes rows first; the table opens it for the row you pick.</p>
+              <p x-show="editableTableProblem()" data-testid="fdlg-table-problem" class="text-amber-800 dark:text-amber-300" x-text="editableTableProblem()"></p>
             </div>
           </template>
           <p x-show="fDlg.error" data-testid="fdlg-error" class="text-red-700 dark:text-red-300" x-text="fDlg.error"></p>
           <div class="flex justify-end gap-2">
             <button type="button" @click="fDlg.open = false" class="px-3 py-2 rounded-lg border border-slate-300 dark:border-dbx-border text-slate-700 dark:text-slate-200">Cancel</button>
-            <button type="button" data-testid="fdlg-save" @click="saveFormDlg()" :disabled="fDlg.busy" class="px-3 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-semibold">Save</button>
+            <button type="button" data-testid="fdlg-save" @click="saveFormDlg()" :disabled="fDlg.busy || !!editableTableProblem()" :title="editableTableProblem()" class="px-3 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-semibold">Save</button>
           </div>
         </div>
       </div>
@@ -22911,6 +22911,15 @@
           return { target: f.target.trim(), mode: f.mode, key: f.mode === 'insert' ? [] : key, fields: f.mode === 'delete' ? [] : fields, fixed,
                    own_rows_column: f.own_rows_column || null, allow_delete: f.mode === 'delete' && !!f.allow_delete,
                    allow_subject_writes: !!f.allow_subject_writes, submit_label: f.submit_label || null };
+        },
+
+        // Why an editable table cannot be saved yet: it needs a form that changes or deletes rows, picked here
+        editableTableProblem() {
+          const d = this.fDlg;
+          if (!d.open || d.kind !== 'editable_table' || d.form.edit_form || d.form.delete_form) return '';
+          if (!this.appFormBlocks(['update', 'upsert', 'delete']).length)
+            return "This app has no form that changes rows yet. Add a form with What it does = 'Change a row' (or 'Delete a row'), give it the key column, then come back and pick it here.";
+          return 'Pick the form that edits these rows, or one that deletes them.';
         },
 
         async saveFormDlg() {
