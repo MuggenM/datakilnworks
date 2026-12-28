@@ -493,6 +493,12 @@ def refuse_reserved_targets(sql_query: str, default_catalog: str = "warehouse") 
         if is_reserved_schema(cat, schema):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                                 detail=f"'{schema}' is one of the warehouse's own folders, not a schema: choose another schema name.")
+    from web import mviews
+    for cat, schema, table in targets:
+        try:
+            mviews.guard_write(cat, schema or "dbo", table)
+        except mviews.MviewRefused as exc:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from None
 
 
 def _enforce_write(sql_query: str, user: Dict[str, Any], referenced: Set[str], default_catalog: str) -> None:

@@ -598,3 +598,222 @@ def refresh(vid: str, actor: str = "system") -> Dict[str, Any]:
     finally:
         with _RUN_LOCK:
             _RUNNING.discard(vid)
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Statements, the managed job, the write guard
+# --------------------------------------------------------------------------------------------------------------------
+
+GUARD_TEXT = ("This is a self-refreshing view: change its query with CREATE OR REPLACE MATERIALIZED VIEW, or drop it with "
+              "DROP MATERIALIZED VIEW")
+MAX_VIEW_DEPTH = 50
+
+
+def guard_write(catalog: str, schema: str, table: str) -> None:
+    """Nobody but the view's own refresh writes its table (admins included)."""
+    ref = f"{(catalog or 'warehouse').lower()}.{(schema or 'dbo').lower()}.{(table or '').lower()}"
+    if not refreshing(ref) and is_view(catalog or "warehouse", schema or "dbo", table):
+        raise MviewRefused(GUARD_TEXT + ".")
+
+
+def job_id_for(vid: str) -> str:
+    return f"mview_{vid}"
+
+
+def sync_job(view: Dict[str, Any]) -> Dict[str, Any]:
+    from web import workflow
+    jid = job_id_for(view["id"])
+    cron = schedule_cron(view["refresh"])
+    job = {"id": jid, "name": f"Self-refreshing view: {ref_of(view)}", "created_by": "system", "managed_by": "mview",
+           "enabled": not view.get("paused"), "max_concurrent_runs": 1,
+           "tasks": [{"id": "refresh", "name": "Refresh the view", "type": "refresh_view", "parameters": {"view_id": view["id"]}}]}
+    if cron:
+        job["schedule_cron"] = cron
+    else:
+        job["triggers"] = [{"type": "table", "table": src} for src in view.get("sources") or []]
+    existing = workflow.get_job(jid)
+    if existing and existing.get("created_at"):
+        job["created_at"] = existing["created_at"]
+    return workflow.create_or_update_job(job)
+
+
+def delete_job(vid: str) -> None:
+    from web import workflow
+    try:
+        workflow.delete_job(job_id_for(vid))
+    except Exception as exc:
+        logger.warning("could not delete the job of view %s: %s", vid, type(exc).__name__)
+
+
+def may_manage(user: Dict[str, Any], view: Dict[str, Any]) -> bool:
+    from web.permissions import can_user_manage_catalog
+    return (user.get("role") == "admin" or (user.get("username") or "") == view.get("owner")
+            or can_user_manage_catalog(user, view["catalog"]))
+
+
+def _locate(parts: List[str], default_catalog: str) -> tuple:
+    cat, sch, name = (parts if len(parts) == 3 else [default_catalog or "warehouse", *parts])
+    from web.permissions import is_reserved_schema
+    if is_reserved_schema(cat, sch):
+        raise MviewError(f"'{sch}' is one of the warehouse's own folders, not a schema: choose another schema name.")
+    return cat.lower(), sch.lower(), name.lower()
+
+
+def _local_catalogs() -> set:
+    from web.warehouses import load_catalogs
+    return {c.get("id") for c in load_catalogs()} | {"warehouse"}
+
+
+def _reads_itself(ref: str, sources: List[str]) -> bool:
+    seen, todo = set(), list(sources)
+    while todo and len(seen) < 10000:
+        src = todo.pop()
+        if src == ref:
+            return True
+        if src in seen:
+            continue
+        seen.add(src)
+        c, s, t = src.split(".")
+        other = get(c, s, t)
+        if other:
+            todo.extend(other.get("sources") or [])
+    return False
+
+
+def _dbt_schema(cat: str, sch: str) -> bool:
+    try:
+        from web import dbt_governance
+        return dbt_governance._dest_catalog() == cat and sch in dbt_governance.output_schemas(dbt_governance.list_models())
+    except Exception:
+        return False
+
+
+def filter_warnings(view: Dict[str, Any], columns: List[str]) -> List[str]:
+    """One line per row filter that applies to a source and filters on a column the view leaves out (its readers see no rows)."""
+    from web.governance import row_filters, tags
+    cols = {c.lower() for c in columns}
+    out: List[str] = []
+    try:
+        policies = row_filters.list_row_policies(enabled_only=True)
+    except Exception:
+        return out
+    for src in view.get("sources") or []:
+        c, s, t = src.split(".")
+        eff = tags.effective_table_tags(c, s, t)
+        for p in policies:
+            col = (p.get("filter_column") or "").lower()
+            tag = eff.get(p.get("tag_key"))
+            if not tag or not col or col in cols or (p.get("tag_value") and p["tag_value"] != tag.get("value")):
+                continue
+            line = f"Readers under the row filter '{p.get('name')}' will see no rows: the view leaves out the column '{col}'."
+            if line not in out:
+                out.append(line)
+    return out
+
+
+def _check_rights(user: Dict[str, Any], ref: str, query: str, catalog: str) -> None:
+    from fastapi import HTTPException
+    from web.permissions import enforce_sql_permissions
+    try:
+        enforce_sql_permissions(query, user, action="READ", default_catalog=catalog)
+        with writing(ref):
+            enforce_sql_permissions(f"CREATE OR REPLACE TABLE {ref} AS {query}", user, action="WRITE", default_catalog=catalog)
+    except HTTPException as exc:
+        raise MviewRefused(str(exc.detail)) from None
+
+
+def _purge_table(view: Dict[str, Any], actor: str) -> None:
+    from web.app import _purge_dropped_table
+    _purge_dropped_table(view["catalog"], view["schema"], view["name"], table_path(view["catalog"], view["schema"], view["name"]), actor)
+    from web import table_changes
+    table_changes.mark()
+
+
+def _create(stmt: Dict[str, Any], user: Dict[str, Any], default_catalog: str) -> Dict[str, Any]:
+    cat, sch, name = _locate(stmt["name"], default_catalog)
+    ref, actor = f"{cat}.{sch}.{name}", user.get("username") or "?"
+    existing = get(cat, sch, name)
+    if existing and stmt["if_not_exists"]:
+        return {"success": True, "message": f"The self-refreshing view {ref} exists already; nothing changed."}
+    if existing and not stmt["replace"]:
+        raise MviewConflict(f"The self-refreshing view {ref} exists already: use CREATE OR REPLACE MATERIALIZED VIEW to change it.")
+    path = table_path(cat, sch, name)
+    if not existing and os.path.exists(path):
+        raise MviewConflict(f"A table named {ref} exists already: choose another name for the view.")
+    if _dbt_schema(cat, sch):
+        raise MviewError(f"The schema {cat}.{sch} holds dbt's output: put the view in another schema.")
+    query = stmt["query"]
+    sources = sources_of(query, cat)
+    if ref in sources or _reads_itself(ref, sources):
+        raise MviewError("A view may not read itself, directly or through other views.")
+    if stmt["refresh"]["mode"] == "on_change":
+        local = _local_catalogs()
+        outside = [s for s in sources if s.split(".")[0] not in local]
+        if outside:
+            raise MviewError(f"REFRESH ON CHANGE watches tables of local catalogs only ({', '.join(outside)} is not one): use "
+                             f"REFRESH EVERY '<interval>' or REFRESH CRON '<cron>' instead.")
+    _check_rights(user, ref, query, cat)
+    owner_changed = bool(existing) and existing["owner"] != actor
+    view = {**(existing or {}), "id": (existing or {}).get("id") or new_id(), "catalog": cat, "schema": sch, "name": name,
+            "query": query, "owner": actor, "refresh": stmt["refresh"], "paused": False, "state": "new", "sources": sources,
+            "message": ""}
+    save(view)
+    sync_job(view)
+    r = refresh(view["id"], actor=actor)
+    if not r["ok"] and not existing:
+        delete_job(view["id"])
+        delete(view["id"])
+        if os.path.exists(path):
+            _purge_table(view, actor)
+        raise MviewError(f"The view was not created: its first refresh failed: {r['message']}")
+    if owner_changed:
+        (remove_history if r["ok"] else empty)(view)
+    _audit(actor, "MVIEW_REPLACE" if existing else "MVIEW_CREATE", view, {"refresh": view["refresh"]["mode"]})
+    if not r["ok"]:
+        raise MviewError(f"The view's query was changed, but its refresh failed: {r['message']}")
+    cols: List[str] = []
+    try:
+        from deltalake import DeltaTable
+        cols = [f.name for f in DeltaTable(path).schema().fields]
+    except Exception:
+        pass
+    how = {"on_change": "when a source changes", "every": f"every {view['refresh']['value']}",
+           "cron": f"on the schedule '{view['refresh']['value']}'"}[view["refresh"]["mode"]]
+    rows = r["rows"]
+    return {"success": True, "message": f"The self-refreshing view {ref} holds {rows} row{'' if rows == 1 else 's'}; it refreshes {how}.",
+            "warnings": filter_warnings(view, cols), "row_count": rows}
+
+
+def execute_statement(stmt: Dict[str, Any], user: Dict[str, Any], default_catalog: str = "warehouse") -> Dict[str, Any]:
+    """One parsed statement for the SQL editor's answer: {"success", "message", "warnings"}; MviewError subclasses for refusals."""
+    if stmt["action"] == "create":
+        return _create(stmt, user, default_catalog)
+    cat, sch, name = _locate(stmt["name"], default_catalog)
+    ref, actor = f"{cat}.{sch}.{name}", user.get("username") or "?"
+    view = get(cat, sch, name)
+    if not view:
+        if stmt["action"] == "drop" and stmt["if_exists"]:
+            return {"success": True, "message": f"There is no self-refreshing view {ref}; nothing dropped."}
+        raise MviewMissing(f"There is no self-refreshing view named {ref}.")
+    if not may_manage(user, view):
+        raise MviewRefused(f"You may not change the view {ref}: only its owner, an admin or a manager of the catalog '{cat}' may.")
+    if stmt["action"] == "refresh":
+        r = refresh(view["id"], actor=actor)
+        if not r["ok"]:
+            raise MviewError(f"The refresh failed: {r['message']}")
+        return {"success": True, "message": f"The view {ref} was refreshed: {r['rows']} row{'' if r['rows'] == 1 else 's'}.",
+                "row_count": r["rows"]}
+    if stmt["action"] == "drop":
+        delete_job(view["id"])
+        delete(view["id"])
+        _purge_table(view, actor)
+        _audit(actor, "MVIEW_DROP", view)
+        return {"success": True, "message": f"The self-refreshing view {ref} was dropped."}
+    paused = stmt["action"] == "pause"
+    state = "paused" if paused else ("ok" if view.get("last_refresh_at") and view.get("state") != "failed" else view.get("state"))
+    if not paused and state == "paused":
+        state = "ok"
+    set_state(view["id"], paused=paused, state=state)
+    sync_job({**view, "paused": paused})
+    _audit(actor, "MVIEW_PAUSE" if paused else "MVIEW_RESUME", view)
+    return {"success": True, "message": f"The view {ref} {'is paused' if paused else 'refreshes again'}."}

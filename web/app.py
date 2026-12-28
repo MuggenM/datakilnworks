@@ -3161,6 +3161,27 @@ async def _execute_clone_statement(payload, query: str, stmt: Dict[str, Any], us
             "warehouse_id": wh_id, "executed_by": "Studio (shallow clone)"}
 
 
+async def _execute_mview_statement(payload, query: str, stmt: Dict[str, Any], user: Dict[str, Any]) -> Dict[str, Any]:
+    """A self-refreshing view statement from the SQL editor (web/mviews.py), in a worker thread (the first refresh runs a query)."""
+    from web import mviews
+    start = time.perf_counter()
+    default_cat = payload.catalog or "warehouse"
+    try:
+        out = await asyncio.to_thread(mviews.execute_statement, stmt, user, default_cat)
+        ok, message = True, out.get("message") or ""
+    except mviews.MviewError as exc:
+        out, ok, message = {}, False, str(exc)
+    elapsed = round((time.perf_counter() - start) * 1000, 2)
+    wh_id = payload.warehouse_id or "wh_starter"
+    qid = log_query(query_text=query, duration_ms=elapsed, rows_produced=0, status="SUCCESS" if ok else "FAILED",
+                    error_message=None if ok else message, client="SQL_EDITOR", is_mutation=True, warehouse_id=wh_id,
+                    catalog=default_cat, user=user.get("username", "admin"), executed_by="Studio (materialized view)")
+    if not ok:
+        return {"success": False, "query_id": qid, "error": message, "elapsed_ms": elapsed, "warehouse_id": wh_id}
+    return {"success": True, "query_id": qid, "is_mutation": True, "message": message, "warnings": out.get("warnings") or [],
+            "elapsed_ms": elapsed, "row_count": out.get("row_count", 0), "warehouse_id": wh_id, "executed_by": "Studio (materialized view)"}
+
+
 def _create_schema_statement(query: str) -> Optional[Dict[str, Any]]:
     """{"action": "create" | "drop", "catalog": c or None, "schema": s, "exists": IF [NOT] EXISTS, "cascade": bool} for ONE
     `CREATE SCHEMA [IF NOT EXISTS] [c.]s` or `DROP SCHEMA [IF EXISTS] [c.]s [CASCADE]`, else None."""
@@ -3867,6 +3888,14 @@ async def run_sql_as(payload: QueryRequest, current_user: Dict[str, Any], client
         return {"success": False, "error": str(exc), "warehouse_id": payload.warehouse_id or "wh_starter"}
     if restore_stmt:                     # RESTORE TABLE ... TO VERSION AS OF: the Restore button's rollback (web/sql_restore.py)
         return await _execute_restore_statement(payload, query, restore_stmt, current_user)
+
+    from web import mviews
+    try:
+        mview_stmt = mviews.parse(query)
+    except mviews.MviewError as exc:
+        return {"success": False, "error": str(exc), "warehouse_id": payload.warehouse_id or "wh_starter"}
+    if mview_stmt:                       # CREATE / REFRESH / DROP / ALTER MATERIALIZED VIEW (web/mviews.py)
+        return await _execute_mview_statement(payload, query, mview_stmt, current_user)
 
     from web import sql_grants
     try:

@@ -217,9 +217,124 @@ def section2():
     check("a refused refresh is audited, without the query", a and not any("SELECT" in x[0] for x in a), a)
 
 
+def section3():
+    import time
+    from fastapi.testclient import TestClient
+    from web import auth, mviews as mv, workflow, autoloader, groups, app_forms as af
+    import web.app as app_module
+    print("3. SQL statements, the managed job, write guards")
+    with auth.get_db_connection() as c:
+        c.execute("UPDATE users SET must_change_password = 0")
+    auth.create_user("pete", "userpass1234", "Pete", role="power_user")
+
+    def client(u):
+        C = TestClient(app_module.app, client=("203.0.113.7", 50000), raise_server_exceptions=False)
+        C.cookies.set(auth.COOKIE_NAME, auth.create_access_token(auth.get_user_by_username(u)))
+        return C
+    A, P, U = client("admin"), client("pete"), client("uwe")
+
+    def sql(C, q):
+        r = C.post("/api/sql/execute", json={"query": q})
+        try:
+            return r.json()
+        except Exception:
+            return {"status": r.status_code, "text": r.text}
+
+    def err(r):
+        return str(r.get("error") or r.get("detail") or r.get("text") or "")
+
+    r = sql(A, "CREATE MATERIALIZED VIEW warehouse.sales.mv1 AS SELECT region, sum(amount) AS total FROM warehouse.sales.orders GROUP BY region")
+    v = mv.get("warehouse", "sales", "mv1")
+    check("CREATE in the editor makes the view and says how many rows it holds", r.get("success") and v and "2 rows" in (r.get("message") or ""), r)
+    check("...its table is readable", DeltaTable(f"{WH}/sales/mv1").to_pyarrow_table().num_rows == 2)
+    job = workflow.get_job(f"mview_{v['id']}") if v else None
+    check("...a managed job refreshes it when the source changes", job and job.get("managed_by") == "mview"
+          and {"type": "table", "table": "warehouse.sales.orders"} in (job.get("triggers") or []), job)
+    check("...and the jobs API may not delete that job", A.delete(f"/api/jobs/mview_{v['id']}").status_code == 409)
+    r = sql(A, "CREATE MATERIALIZED VIEW IF NOT EXISTS warehouse.sales.mv1 AS SELECT 1 AS x")
+    check("IF NOT EXISTS on an existing view changes nothing", r.get("success") and mv.get("warehouse", "sales", "mv1")["query"] == v["query"], r)
+    r = sql(A, "CREATE MATERIALIZED VIEW warehouse.sales.mv1 AS SELECT 1 AS x")
+    check("CREATE of an existing view is refused", not r.get("success") and "OR REPLACE" in err(r), r)
+    r = sql(A, "CREATE MATERIALIZED VIEW warehouse.sales.orders AS SELECT 1 AS x")
+    check("a view cannot take the name of an existing table", not r.get("success") and "orders" in err(r), r)
+
+    r = sql(P, "CREATE OR REPLACE MATERIALIZED VIEW warehouse.sales.mv1 REFRESH EVERY '1 hour' AS SELECT region FROM warehouse.sales.orders")
+    v1 = mv.get("warehouse", "sales", "mv1")
+    check("OR REPLACE by another user makes them the owner", r.get("success") and v1["owner"] == "pete" and v1["id"] == v["id"], (r, v1))
+    ok, _ = raises(Exception, lambda: DeltaTable(f"{WH}/sales/mv1", version=0).to_pyarrow_table())
+    check("...and the previous owner's versions are gone", ok)
+    job = workflow.get_job(f"mview_{v['id']}")
+    check("...the job now runs on the schedule", job and job.get("schedule_cron") == "0 * * * *" and not job.get("triggers"), job)
+
+    check("a catalog for the rights check", A.post("/api/catalogs", json={"name": "Fin", "id": "fin"}).status_code == 200)
+    r = sql(U, "CREATE MATERIALIZED VIEW fin.dbo.mine AS SELECT 1 AS x")
+    check("a user who may not write the target schema is refused", not r.get("success"), r)
+    r = sql(A, "CREATE MATERIALIZED VIEW warehouse.sales.mvx AS SELECT * FROM lake.dbo.t")
+    check("ON CHANGE over a table outside the local catalogs is refused with the hint", not r.get("success") and "REFRESH EVERY" in err(r), r)
+    r = sql(A, "CREATE MATERIALIZED VIEW warehouse.sales.mvself AS SELECT * FROM warehouse.sales.mvself")
+    check("a view that reads itself is refused", not r.get("success") and "itself" in err(r), r)
+    check("a view over a view is fine", sql(A, "CREATE MATERIALIZED VIEW warehouse.sales.mva AS SELECT id, region FROM warehouse.sales.orders").get("success")
+          and sql(A, "CREATE MATERIALIZED VIEW warehouse.sales.mvb AS SELECT id FROM warehouse.sales.mva").get("success"))
+    r = sql(A, "CREATE OR REPLACE MATERIALIZED VIEW warehouse.sales.mva AS SELECT id, 'x' AS region FROM warehouse.sales.mvb")
+    check("...but not one that reads itself through another view", not r.get("success") and "itself" in err(r), r)
+
+    r = sql(A, "CREATE MATERIALIZED VIEW warehouse.sales.totals AS SELECT sum(amount) AS total FROM warehouse.sales.orders")
+    want = "Readers under the row filter 'By region' will see no rows: the view leaves out the column 'region'."
+    check("leaving out a row filter's column warns the owner", r.get("success") and want in (r.get("warnings") or []), r)
+
+    r = sql(U, "REFRESH MATERIALIZED VIEW warehouse.sales.mva")
+    check("a reader may not refresh a view", not r.get("success") and "may not" in err(r), r)
+    check("the owner may", sql(A, "REFRESH MATERIALIZED VIEW warehouse.sales.mva").get("success"))
+    va = mv.get("warehouse", "sales", "mva")
+    mv._RUNNING.add(va["id"])
+    r = sql(A, "REFRESH MATERIALIZED VIEW warehouse.sales.mva")
+    mv._RUNNING.discard(va["id"])
+    check("a refresh while one runs is refused", not r.get("success") and "already" in err(r), r)
+    sql(A, "ALTER MATERIALIZED VIEW warehouse.sales.mva PAUSE")
+    check("PAUSE switches its job off", workflow.get_job(f"mview_{va['id']}").get("enabled") is False and mv.get_by_id(va["id"])["paused"])
+    sql(A, "ALTER MATERIALIZED VIEW warehouse.sales.mva RESUME")
+    check("RESUME switches it on again", workflow.get_job(f"mview_{va['id']}").get("enabled") is True and not mv.get_by_id(va["id"])["paused"])
+
+    for stmt in ("INSERT INTO warehouse.sales.mva VALUES (9, 'EU')", "DELETE FROM warehouse.sales.mva", "DROP TABLE warehouse.sales.mva",
+                 "CREATE OR REPLACE TABLE warehouse.sales.mva AS SELECT 1 AS id"):
+        r = sql(A, stmt)
+        check(f"an admin's {stmt.split()[0]} on a view's table is refused", not r.get("success") and "self-refreshing view" in err(r), r)
+    ok, msg = raises(autoloader.TargetError, autoloader.resolve_target, "warehouse", "sales", "mva")
+    check("an ingestion pipeline or stream cannot target a view", ok and "self-refreshing view" in (msg or ""), msg)
+    ok, msg = raises(af.FormError, af.table_schema, "warehouse.sales.mva")
+    check("an app form cannot target a view", ok and "self-refreshing view" in (msg or ""), msg)
+
+    vb = mv.get("warehouse", "sales", "mvb")
+    uwe = auth.get_user_by_username("uwe")
+    groups.grant("table", "warehouse.sales.mvb", f"user:{uwe['id']}", "SELECT", "admin")
+    r = sql(A, "DROP MATERIALIZED VIEW warehouse.sales.mvb")
+    check("DROP MATERIALIZED VIEW removes the view, its table, its job and its grants", r.get("success")
+          and mv.get("warehouse", "sales", "mvb") is None and not os.path.exists(f"{WH}/sales/mvb")
+          and workflow.get_job(f"mview_{vb['id']}") is None and not groups.list_grants("table", "warehouse.sales.mvb"), r)
+    check("DROP ... IF EXISTS of a missing view is fine", sql(A, "DROP MATERIALIZED VIEW IF EXISTS warehouse.sales.mvb").get("success"))
+    sql(A, "CREATE SCHEMA warehouse.only")
+    sql(A, "CREATE MATERIALIZED VIEW warehouse.only.v AS SELECT 1 AS x")
+    r = sql(A, "DROP SCHEMA warehouse.only")
+    check("DROP SCHEMA of a schema holding a view is refused", not r.get("success") and os.path.isdir(f"{WH}/only/v"), r)
+
+    write_deltalake(f"{WH}/sales/trig", pa.table({"a": pa.array([1], pa.int64())}))
+    sql(A, "CREATE MATERIALIZED VIEW warehouse.sales.mvt AS SELECT a FROM warehouse.sales.trig")
+    workflow.check_table_triggers()
+    write_deltalake(f"{WH}/sales/trig", pa.table({"a": pa.array([2, 3], pa.int64())}), mode="append")
+    fired = workflow.check_table_triggers()
+    deadline, n = time.time() + 90, 0
+    while time.time() < deadline:
+        n = DeltaTable(f"{WH}/sales/mvt").to_pyarrow_table().num_rows
+        if n == 3:
+            break
+        time.sleep(1)
+    check("a change of the source refreshes the view", n == 3, (fired, n))
+
+
 def main():
     section1()
     section2()
+    section3()
 
 
 if __name__ == "__main__":
