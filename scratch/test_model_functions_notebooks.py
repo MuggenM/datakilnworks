@@ -72,6 +72,8 @@ try:
     check("...without scoring anything", calls == [], calls)
     out = ai_sql.apply("predict", [("clf", "{'a': 11.0, 'b': 1.0}"), ("clf", '{"a": 11.0, "b": 1.0}')])
     check("features as struct text or JSON text", out == ["1", "1"], out)
+    e1 = err(ai_sql.apply, "ai_explain", [("employee_turnover_predictor", TURN)])
+    check("ai_explain on a demo model: the SQL editor's refusal", e1 and "nothing to explain" in e1 and e1 == err(ai_sql.ai_explain_scalar, "employee_turnover_predictor", TURN), e1)
     for f in ("predict", "predict_score", "ai_predict", "ai_score", "ai_classify", "ai_explain", "ai_query"):
         a, s = err(ai_sql.apply, f, [("clf", R1)]) or ai_sql.apply(f, [("clf", R1)]), None
         try:

@@ -1503,7 +1503,7 @@ with mlflow.start_run():
 
         <h3 id="sql-native-ai-inference">SQL-Native AI & ML Inference</h3>
         <p>
-          You can use registered models in SQL. <code>ai_query()</code> and the text AI functions (below) ask an LLM; the model functions never do. <code>vector_search('catalog.schema.table', 'column', 'search text', 10)</code> finds the rows whose text is closest in meaning, through a search index on that column (see <em>Vector search</em> below). <code>ai_classify(model, features)</code> returns a model's label and <code>ai_explain()</code> a recommendation text, not an explanation of the model. If a model can't make a prediction, the <strong>whole query stops with an error</strong>. If the input to the function is <code>NULL</code>, the result is <code>NULL</code>. For a sample model, text results start with <code>DEMO:</code> and the JSON from <code>ai_predict()</code> contains <code>"demo": true</code>. <code>predict_score()</code> and <code>ai_score()</code> return only a number, which can't carry that label, so they refuse sample models. The same functions work in notebooks (<code>%sql</code>, <code>spark.sql(...)</code>), on warehouse tables, DataFrames and plain values, with the same answers and errors: the studio scores them, a batch of rows at a time. <code>ai_query()</code> with an LLM stays in the SQL editor. <code>%sql</code> is DuckDB SQL, so features are written as <code>{'income': income}</code>; <code>spark.sql(...)</code> is Spark SQL, which writes them as <code>named_struct('income', income)</code>.
+          You can use registered models in SQL. <code>ai_query()</code> and the text AI functions (below) ask an LLM; the model functions never do. <code>vector_search('catalog.schema.table', 'column', 'search text', 10)</code> finds the rows whose text is closest in meaning, through a search index on that column (see <em>Vector search</em> below). <code>ai_classify(model, features)</code> returns a model's label. <code>ai_explain(model, features)</code> explains one prediction (below). If a model can't make a prediction, the <strong>whole query stops with an error</strong>. If the input to the function is <code>NULL</code>, the result is <code>NULL</code>. For a sample model, text results start with <code>DEMO:</code> and the JSON from <code>ai_predict()</code> contains <code>"demo": true</code>. <code>predict_score()</code> and <code>ai_score()</code> return only a number, which can't carry that label, so they refuse sample models. The same functions work in notebooks (<code>%sql</code>, <code>spark.sql(...)</code>), on warehouse tables, DataFrames and plain values, with the same answers and errors: the studio scores them, a batch of rows at a time. <code>ai_query()</code> with an LLM stays in the SQL editor. <code>%sql</code> is DuckDB SQL, so features are written as <code>{'income': income}</code>; <code>spark.sql(...)</code> is Spark SQL, which writes them as <code>named_struct('income', income)</code>.
         </p>
 
         <div class="code-container">
@@ -1521,12 +1521,41 @@ SELECT
     salary,
     tenure_years,
     predict('hr_analytics.models.turnover_predictor@champion', 
-            json_object('salary', salary, 'tenure_years', tenure_years)) AS turnover_risk,
-    ai_explain('hr_analytics.models.turnover_predictor@champion',
-               json_object('salary', salary, 'tenure_years', tenure_years)) AS recommendation
+            json_object('salary', salary, 'tenure_years', tenure_years)) AS turnover_risk
 FROM warehouse.dbo.silver_employees
 WHERE active = true;</code></pre>
         </div>
+
+        <h4 id="ai-explain">Explaining a prediction: ai_explain</h4>
+        <p>
+          <code>ai_explain(model, features)</code> answers why a model gave a row its prediction: how much each input pushed the result up or down (SHAP values, worked out from the model's own trees in the model runner). The answer is JSON:
+        </p>
+        <div class="code-container">
+          <div class="code-header">
+            <div class="code-title">
+              <i class="ph ph-tree-structure"></i>
+              <span>Why was this applicant scored as a risk?</span>
+            </div>
+            <span class="code-lang-tag">SQL</span>
+            <button class="copy-btn"><i class="ph ph-copy"></i> Copy</button>
+          </div>
+          <pre><code class="language-sql">SELECT ai_explain('finance.risk.credit_default_model',
+                  {'income': 22000, 'debt_to_income': 0.70, 'credit_score': 550}) AS why;
+
+-- A random forest of 10 trees on three inputs:
+-- {"model_name": "finance.risk.credit_default_model", "model_version": 1, "stage": "None",
+--  "prediction": 1, "explains": {"measure": "probability", "class": "1"},
+--  "base_value": 0.5167,
+--  "contributions": [{"input": "credit_score",   "value": 550,   "contribution": 0.25},
+--                    {"input": "debt_to_income", "value": 0.7,   "contribution": 0.1333},
+--                    {"input": "income",         "value": 22000, "contribution": 0.1}]}
+-- 0.5167 + 0.25 + 0.1333 + 0.1 = 1.0, the forest's probability of class 1 for this row (numbers rounded here)</code></pre>
+        </div>
+        <ul>
+          <li><strong>How to read it:</strong> <code>base_value</code> is the model's average output; adding every <code>contribution</code> to it gives this row's output, in the unit <code>explains.measure</code> names: <code>probability</code>, <code>log-odds</code> (xgboost and lightgbm classifiers explain the value before it becomes a probability), <code>raw score</code> (gradient boosting with more than two classes) or <code>prediction</code> (a regression). <code>explains.class</code> is the class explained: the second of two classes, the predicted one of more. Contributions are sorted by size, largest first, and every input the model uses is listed with the row's own value.</li>
+          <li><strong>Which models:</strong> tree models only: xgboost, lightgbm and scikit-learn's trees and forests (gradient boosting with more than two classes is not supported). Any other model, a pipeline, or a model that does not name its inputs and whose version has no signature stops the query with the reason; a sample model is a formula and has nothing to explain. If the explanation does not add up to the model's own output, the query stops too: you never get numbers that do not.</li>
+          <li><code>ai_predict()</code>, <code>predict()</code> and the other functions are unchanged and never compute explanations. The REST scoring API answers no explanations either.</li>
+        </ul>
 
         <h4 id="ai-query-llm">ai_query with a local LLM</h4>
         <p>

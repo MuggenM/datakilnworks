@@ -1,5 +1,6 @@
 # Model functions in notebooks: predict(), predict_score(), ai_predict(), ai_score(), ai_classify(), ai_explain() and ai_query()
 # (registered models only) with the SQL editor's names, answers and errors, in `%sql`, `spark.sql(...)` and `conn.sql(...)`.
+# ai_explain() answers JSON with each input's SHAP contribution, computed by the studio's model runner like every score.
 #
 # A kernel cannot score a model itself: the registry, the model files and the model runner are the studio's. Each function here is a
 # vectorised (Arrow) DuckDB function; every vector of rows (DuckDB passes up to 2,048 at a time, without the rows whose arguments are

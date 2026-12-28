@@ -439,7 +439,14 @@ docker compose exec datakilnworks-studio python scratch/test_sql_native_inferenc
   a change to `TRANSFORMS` after a dialect's first query is silently ignored, so the function changes every loaded generator class and
   clears that cache (both shims make their SQLFrame session before the model functions load). `spark.sql` is Spark SQL: features are
   `named_struct(...)` there, `{...}` only in `%sql` / `conn.sql`. Test:
-  `scratch/test_model_functions_notebooks.py`, section 2b of `test_notebook_sandbox.py`. `DEMO_VERSIONS` (exact name + run id, only
+  `scratch/test_model_functions_notebooks.py`, section 2b of `test_notebook_sandbox.py`. **`ai_explain`** (design
+  `docs/superpowers/specs/2026-12-29-explaining-predictions-design.md`) = `score_model(..., explain=True)` -> the runner's `/predict` with
+  `"explain": true` -> the worker's `explain()`: SHAP TreeExplainer (cached per process) for `xgboost` / `lightgbm` / `sklearn.ensemble|tree`
+  models only; names must come from the model or the version's signature; the measure (probability, log-odds, raw score, prediction) is
+  the one the values ADD UP to (checked per row, else refused); refusals are the worker's fixed `EXPLAIN_REASONS`, which the runner
+  passes only when they match its own copy (`ExplainError`, 422 `explain_error: true`), anything else = "no usable explanation"; a
+  demo version is refused before scoring. The studio never imports shap. Tests: `section_explain_worker` / `section_explain_runner` of
+  `test_model_runner.py`, the ai_explain section of `test_honest_predictions.py`. `DEMO_VERSIONS` (exact name + run id, only
   without a model file) are the two sample formulas: `demo: true` in answers, `DEMO: ` in SQL texts, refused by `predict_score` /
   `ai_score`. Never match a model by words in its name. Test: `scratch/test_honest_predictions.py`.
   **Users' own models run only in the model runner** (`model_runner/`, compose service `model-runner`; design

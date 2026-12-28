@@ -339,6 +339,10 @@ docker compose up -d
 * **A prediction or an error**: predictions come from the chosen model version, never from a substitute. Your own scikit-learn, XGBoost
   and LightGBM models run only in the `model-runner` container (no network, no data, no keys, one process and user per model file),
   because loading a model file runs its code. Missing inputs are never filled in, and a failed prediction stops a SQL query. The two sample models are demo formulas and are labelled as such.
+* **Explaining a prediction**: `ai_explain(model, features)` answers JSON with the model's prediction and each input's SHAP contribution
+  (largest first; `base_value` + the contributions = the model's own output, in the unit `explains.measure` names), computed from the
+  model's trees in the model runner. Tree models only (xgboost, lightgbm, scikit-learn trees and forests); any other model, a sample
+  formula, or an explanation that does not add up stops the query with the reason.
 * **Model functions in notebooks too**: `predict()`, `predict_score()`, `ai_predict()`, `ai_score()`, `ai_classify()`, `ai_explain()` and
   `ai_query()` with a registered model work in `%sql` and `spark.sql(...)` in every notebook, on warehouse tables, DataFrames and plain
   values, with the SQL editor's answers and errors. The studio scores them, a batch of rows per call (`ai_query` with an LLM stays in the SQL editor).

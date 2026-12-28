@@ -123,6 +123,31 @@ want = float(reg.predict(pd.DataFrame([REC]))[0])
 r = score("reg", REC); p = (r.json().get("predictions") or [{}])[0]
 check("a regression: its value, no confidence, no alert", abs((p.get("score") or 0) - want) < 1e-3 and p.get("confidence") is None and p.get("alert_level") is None, p)
 check("and as a score in SQL", abs((sql(f"ai_score('reg', {STRUCT})")[1] or 0) - want) < 1e-3, sql(f"ai_score('reg', {STRUCT})"))
+print("ai_explain")
+from xgboost import XGBClassifier
+XE = pd.DataFrame({"a": np.linspace(0, 12, 60), "b": np.tile([0.0, 1.0], 30)})
+ye = ((XE["a"] > 6) ^ (XE["b"] > 0.5) & (XE["a"] > 9)).astype(int).values
+xgbm = XGBClassifier(n_estimators=10, max_depth=3).fit(XE, ye)
+model("xgbm", xgbm)
+ok, res = sql(f"ai_explain('xgbm', {STRUCT})")
+try: ex = json.loads(res) if ok else {}
+except Exception: ex = {}
+check("ai_explain(): JSON with the model's prediction and what it explains", ok and ex.get("model_name") == "xgbm" and ex.get("prediction") == int(xgbm.predict(pd.DataFrame([REC]))[0])
+      and (ex.get("explains") or {}).get("class") == "1" and (ex.get("explains") or {}).get("measure") in ("log-odds", "probability"), res)
+cs = ex.get("contributions") or []
+check("...every input, sorted by size, each with the record's own value", [c.get("input") for c in cs] and sorted(c["input"] for c in cs) == ["a", "b"]
+      and [abs(c["contribution"]) for c in cs] == sorted((abs(c["contribution"]) for c in cs), reverse=True) and all(c["value"] == REC[c["input"]] for c in cs), cs)
+if cs:
+    m = ex["explains"]["measure"]
+    want = float(xgbm.predict(pd.DataFrame([REC]), output_margin=True)[0]) if m == "log-odds" else float(xgbm.predict_proba(pd.DataFrame([REC]))[0, 1])
+    check("...base + contributions = the model's own output in that measure", abs(ex["base_value"] + sum(c["contribution"] for c in cs) - want) < 1e-3, (ex, want))
+ok, res = sql("ai_explain('clf', " + STRUCT + ")")
+check("ai_explain() on a linear model: refused with the fixed text", not ok
+      and "this kind of model cannot be explained yet: only tree models (xgboost, lightgbm, scikit-learn trees and forests)" in res, res)
+check("ai_explain() with NULL features: NULL", sql("ai_explain('xgbm', NULL)") == (True, None), sql("ai_explain('xgbm', NULL)"))
+check("predict() on the same model is unchanged", sql(f"predict('xgbm', {STRUCT})") == (True, str(int(xgbm.predict(pd.DataFrame([REC]))[0]))), sql(f"predict('xgbm', {STRUCT})"))
+r = score("xgbm", REC)
+check("the REST answer asks for no explanation", r.status_code == 200 and "explanation" not in r.json()["predictions"][0], r.text[:300])
 v1 = model("versions", real, where="")                                     # a file without a version, next to no v1 file
 r = score("versions", REC)
 check("a file that belongs to no version is not used", r.status_code == 422, (r.status_code, r.text))
@@ -141,9 +166,12 @@ for name, rec in (("employee_turnover_predictor", TURN), ("equipment_failure_for
     for v in m["latest_versions"]:
         check(f"{name} v{v['version']}: no invented accuracy or algorithm", not v["metrics"] and "demo" in v["algorithm"].lower(), (v["metrics"], v["algorithm"]))
     check(f"{name}: the description says so", "demo" in m["description"].lower(), m["description"])
-for f in ("predict", "ai_classify", "ai_explain", "ai_query"):
+for f in ("predict", "ai_classify", "ai_query"):
     ok, res = sql(f"{f}('employee_turnover_predictor', {TS})")
     check(f"{f}(): the text starts with DEMO", ok and str(res).startswith("DEMO: "), res)
+ok, res = sql(f"ai_explain('employee_turnover_predictor', {TS})")
+check("ai_explain() on a demo formula: refused, nothing to explain", not ok
+      and "employee_turnover_predictor is a demo formula, not a trained model: there is nothing to explain" in res, res)
 ok, res = sql(f"ai_predict('employee_turnover_predictor', {TS})")
 check("ai_predict(): the JSON says demo", ok and json.loads(res).get("demo") is True, res)
 for f in ("predict_score", "ai_score"):
