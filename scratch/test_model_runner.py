@@ -423,7 +423,8 @@ def _target(m, Xd, measure, k):
     p = np.asarray(m.predict_proba(Xd), dtype=float)[:, k]
     if measure == "probability":
         return p
-    for call in (lambda: m.predict(Xd, output_margin=True), lambda: m.predict(Xd, raw_score=True), lambda: m.decision_function(Xd)):
+    calls = [lambda: m.predict(Xd, raw_score=True)] if type(m).__module__.startswith("lightgbm") else []   # lightgbm ignores output_margin
+    for call in calls + [lambda: m.predict(Xd, output_margin=True), lambda: m.decision_function(Xd)]:
         try:
             raw = np.asarray(call(), dtype=float)
             return raw if raw.ndim == 1 else raw[:, k]
@@ -525,6 +526,26 @@ def section_explain_worker():
           bool(ans) and (ans == {"ok": False, "explain_error": REFUSE_KIND} or (ans.get("ok") and len(ans.get("explanations") or []) == 4)
                          or (ans.get("ok") is False and "error" in ans)), ans)
 
+    from lightgbm import LGBMClassifier
+    for label, yy, Xd in (("lgbm_binary_text_labels", np.where(yc > 0, "yes", "no"), Xc), ("lgbm_three_classes", y3, X3),
+                          ("lgbm_three_text_labels", np.array(["p", "q", "r"])[y3], X3)):
+        lm = LGBMClassifier(n_estimators=10, verbose=-1).fit(Xd, yy)
+        _, ans = ask_explain(lm, f"x_{label}.pkl", Xd.head(6))
+        check(f"explain_{label}: explained, adds up", bool(ans and ans.get("ok")) and _adds_up(lm, Xd.head(6), ans, lm.classes_), ans)
+
+    # a constant xgboost model whose log-odds equal their own sigmoid (x = 1/(1+e^-x) at x = 0.659046): it must still say log-odds
+    Xf = pd.DataFrame(np.random.RandomState(0).rand(1000, 4), columns=["f1", "f2", "f3", "f4"])
+    yf = (np.arange(1000) < 659).astype(int)              # the trees' leaves stay ~0 when the labels' mean equals base_score
+    fixed = XGBClassifier(n_estimators=2, max_depth=1, min_child_weight=1e9, base_score=0.659).fit(Xf, yf)
+    margin = float(fixed.predict(Xf.head(1), output_margin=True)[0])
+    check("explain_measure_by_model: (the test model sits where log-odds = probability)", abs(margin - fixed.predict_proba(Xf.head(1))[0, 1]) < 1e-3, margin)
+    _, ans = ask_explain(fixed, "x_fixed.pkl", Xf.head(1))
+    check("explain_measure_by_model: an xgboost classifier explains log-odds, even where they equal the probability",
+          bool(ans and ans.get("ok")) and ans["explanations"][0]["measure"] == "log-odds", ans)
+    rf2 = RandomForestClassifier(n_estimators=10, random_state=0).fit(Xc, yc)
+    _, ans = ask_explain(rf2, "x_rf2.pkl", Xc.head(3))
+    check("explain_measure_by_model: a forest explains probability", bool(ans and ans.get("ok")) and {e["measure"] for e in ans["explanations"]} == {"probability"}, ans)
+
     _, answers = run_model(dump(xgb, "x_xgb.pkl"), 30003, [{"records": Xc.head(3).to_dict(orient="records"), "columns": None}])
     check("explain_off: a plain request answers no explanations", answers and answers[0].get("ok") and "explanations" not in answers[0], answers)
 
@@ -594,6 +615,24 @@ def section_explain_runner():
         with opened("xclf") as o:
             a = mrc.predict(o, REC, None)
         check("client_explain: none unless asked", a.get("explanations") is None, a)
+        from sklearn.datasets import make_regression
+        from xgboost import XGBRegressor
+        from sklearn.ensemble import RandomForestRegressor
+        Xw, yw = make_regression(400, 300, random_state=3)
+        Xw = pd.DataFrame(Xw, columns=[f"c{i}" for i in range(300)])
+        wide = RandomForestRegressor(n_estimators=30, random_state=0).fit(Xw, yw)   # every input used: ~13 MB of explanations
+        v = serving.create_model_version("xwide", stage="Production")
+        d = os.path.join(wh, "mlflow", "models", "xwide", f"v{v['version']}"); os.makedirs(d, exist_ok=True)
+        joblib.dump(wide, os.path.join(d, "model.pkl"))
+        rows = pd.concat([Xw] * 6, ignore_index=True).head(2048).to_dict(orient="records")
+        try:
+            with opened("xwide") as o:
+                a = mrc.predict(o, rows, None, explain=True)
+            got = (len(a["explanations"]), len(a["predictions"]), all(len(e["values"]) == 300 for e in a["explanations"]),
+                   np.allclose([e["base"] + sum(e["values"]) for e in a["explanations"]], wide.predict(pd.DataFrame(rows)), atol=1e-2))
+        except serving.PredictionError as e:
+            got = str(e)
+        check("client_explain_wide: 2,048 rows x 300 inputs through the runner, in order, adding up", got == (2048, 2048, True, True), got)
         try:
             with opened("xlin") as o:
                 mrc.predict(o, REC, None, explain=True)

@@ -167,13 +167,22 @@ _EXPLAINERS = {}
 
 
 def _margin(model, X):
-    """The model's raw output before the link function, where it gives one (xgboost, lightgbm, scikit-learn's decision_function)."""
-    for call in (lambda: model.predict(X, output_margin=True), lambda: model.predict(X, raw_score=True), lambda: model.decision_function(X)):
-        try:
-            return call()
-        except Exception:
-            continue
-    return None
+    """The model's raw output before the link function, asked the way its own library names it (lightgbm passes an unknown
+    `output_margin` on as a parameter and answers labels), as floats; None when it has none (a forest)."""
+    module = type(model).__module__
+    try:
+        if module.startswith("xgboost"):
+            raw = model.predict(X, output_margin=True)
+        elif module.startswith("lightgbm"):
+            raw = model.predict(X, raw_score=True)
+        elif hasattr(model, "decision_function"):
+            raw = model.decision_function(X)
+        else:
+            return None
+        import numpy as np
+        return np.asarray(raw, dtype=float)
+    except Exception:
+        return None
 
 
 def explain(model, X, names, names_trusted, predictions, probabilities):
@@ -220,17 +229,16 @@ def explain(model, X, names, names_trusted, predictions, probabilities):
         p = np.array([probs[i, k] for i, k in enumerate(ks)])
         m = _margin(model, X)
         margin = None
-        if m is not None:
-            m = np.asarray(m, dtype=float)
+        if m is not None and m.ndim in (1, 2) and m.shape[0] == n and (m.ndim == 1 or m.shape[1] == probs.shape[1]):
             margin = m if m.ndim == 1 else np.array([m[i, k] for i, k in enumerate(ks)])
         with np.errstate(divide="ignore", invalid="ignore"):
             logit = np.log(p / (1 - p))
-        candidates = [("probability", p)]
-        if probs.shape[1] == 2:
-            candidates += [("log-odds", margin)] if margin is not None else []
-            candidates += [("log-odds", logit)]
-        elif margin is not None:
-            candidates.append(("raw score", margin))
+        # The model's own raw output first: where log-odds happen to equal their probability (x = sigmoid(x) at 0.659) a
+        # first-match on "probability" would label log-odds contributions as probabilities.
+        if margin is not None:
+            candidates = [("log-odds" if probs.shape[1] == 2 else "raw score", margin), ("probability", p)]
+        else:
+            candidates = [("probability", p)] + ([("log-odds", logit)] if probs.shape[1] == 2 else [])
     for measure, target in candidates:
         if target is not None and len(target) == n and np.all(np.isfinite(target)) and \
                 np.all(np.abs(sums - target) <= 1e-3 * np.maximum(1.0, np.abs(target))):

@@ -445,7 +445,10 @@ docker compose exec datakilnworks-studio python scratch/test_sql_native_inferenc
   models only; names must come from the model or the version's signature; the measure (probability, log-odds, raw score, prediction) is
   the one the values ADD UP to (checked per row, else refused); refusals are the worker's fixed `EXPLAIN_REASONS`, which the runner
   passes only when they match its own copy (`ExplainError`, 422 `explain_error: true`), anything else = "no usable explanation"; a
-  demo version is refused before scoring. The studio never imports shap. Tests: `section_explain_worker` / `section_explain_runner` of
+  demo version is refused before scoring. The raw output is asked per library (`_margin`: xgboost `output_margin`, lightgbm `raw_score`:
+  lightgbm passes an unknown `output_margin` on and answers LABELS, sklearn `decision_function`) and tried BEFORE probability (log-odds
+  equal their own probability at 0.659). The client asks in parts (`EXPLAIN_MAX_ROWS` 256, `EXPLAIN_MAX_VALUES` 60,000 rows x inputs): a
+  2,048-row notebook vector x 300 inputs of a forest is ~13 MB, past the runner's 8 MB answer limit. The studio never imports shap. Tests: `section_explain_worker` / `section_explain_runner` of
   `test_model_runner.py`, the ai_explain section of `test_honest_predictions.py`. `DEMO_VERSIONS` (exact name + run id, only
   without a model file) are the two sample formulas: `demo: true` in answers, `DEMO: ` in SQL texts, refused by `predict_score` /
   `ai_score`. Never match a model by words in its name. Test: `scratch/test_honest_predictions.py`.
