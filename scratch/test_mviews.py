@@ -93,8 +93,133 @@ def section1():
     check("delete removes it and its refreshes", mv.get("warehouse", "sales", "by_region") is None and mv.refreshes(v["id"]) == [])
 
 
+def read_as(user, sql):
+    """Rows of `sql` as `user` reads it (governed, a fresh connection)."""
+    import duckrun
+    from web.governance import gateway
+    from web.warehouses import sync_catalogs_with_duckrun
+    con = duckrun.connect(WH, read_only=True)
+    try:
+        sync_catalogs_with_duckrun(con)
+        gateway.ensure_masks(con)
+        g = gateway.govern_sql(sql, user, client="sql_editor", con=con.con.cursor() if hasattr(con, "con") else con.cursor())
+        if g.blocked:
+            return ("blocked", g.blocked)
+        return con.sql(g.sql).fetchall()
+    finally:
+        try:
+            con.close()
+        except Exception:
+            pass
+
+
+def make_view(name, query, owner, refresh=None):
+    from web import mviews as mv
+    v = {"id": mv.new_id(), "catalog": "warehouse", "schema": "sales", "name": name, "query": query, "owner": owner,
+         "refresh": refresh or {"mode": "on_change", "value": ""}, "paused": False, "state": "new",
+         "sources": mv.sources_of(query, "warehouse")}
+    mv.save(v)
+    return v["id"]
+
+
+def section2():
+    import shutil, sqlite3, threading
+    from web import mviews as mv, auth
+    from web.governance import tags, row_filters, store
+    print("2. the refresh")
+    for key in ("pii", "regional"):
+        try:
+            tags.create_definition(key, key)
+        except ValueError:
+            pass
+    tags.set_tag(catalog="warehouse", schema_name="sales", table_name="orders", column_name="email", tag_key="pii", tag_value="email")
+    tags.set_tag(catalog="warehouse", schema_name="sales", table_name="orders", tag_key="regional", tag_value="")
+    row_filters.create_row_policy({"name": "By region", "tag_key": "regional", "filter_column": "region", "filter_mode": "attribute",
+                                   "attribute_key": "region", "except_roles": ["admin"]}, "admin")
+    for u, region in (("rita", "EU"), ("uwe", "US"), ("olga", "EU")):
+        auth.create_user(u, "userpass1234", u.title(), role="user")
+        row_filters.set_attribute_values("user", u, "region", [region], "admin")
+    admin, rita, uwe, olga = (auth.get_user_by_username(u) for u in ("admin", "rita", "uwe", "olga"))
+
+    q = "SELECT id, region, amount, email FROM warehouse.sales.orders"
+    v1 = make_view("v1", q, "admin")
+    r = mv.refresh(v1)
+    check("a refresh by an admin owner writes every row", r["ok"] and r["rows"] == 4 and mv.get_by_id(v1)["state"] == "ok", r)
+    ver = DeltaTable(f"{WH}/sales/v1").version()
+    mv.refresh(v1)
+    check("each refresh is one new Delta version", DeltaTable(f"{WH}/sales/v1").version() == ver + 1)
+    eff = tags.effective_tags("warehouse", "sales", "v1", ["email"]).get("email", {})
+    check("a source column's tag reaches the view's column", eff.get("pii", {}).get("value") == "email", eff)
+    check("the source's table tag reaches the view", "regional" in tags.effective_table_tags("warehouse", "sales", "v1"))
+    rows = read_as(uwe, "SELECT region FROM warehouse.sales.v1")
+    check("a reader under a row filter sees only their rows of the view", sorted(x[0] for x in rows) == ["US", "US"], rows)
+
+    v2 = make_view("v2", q, "rita")
+    r = mv.refresh(v2)
+    check("a filtered owner writes only the rows they may read", r["ok"] and r["rows"] == 2, r)
+    rows = read_as(uwe, "SELECT * FROM warehouse.sales.v2")
+    check("...and a reader under another filter value sees none of them", rows == [], rows)
+    rows = read_as(admin, "SELECT region FROM warehouse.sales.v2")
+    check("...the view holds no more than its owner may read", sorted(x[0] for x in rows) == ["EU", "EU"], rows)
+
+    v3 = make_view("v3", q, "olga")
+    check("a refresh as a plain user owner works", mv.refresh(v3)["ok"])
+    auth.update_user(olga["id"], is_active=False)
+    r = mv.refresh(v3)
+    st = mv.get_by_id(v3)
+    check("an inactive owner: the refresh fails with the reason", not r["ok"] and st["state"] == "failed"
+          and "the owner's account is not active" in st["message"], st)
+    check("...and the view is emptied", DeltaTable(f"{WH}/sales/v3").to_pyarrow_table().num_rows == 0)
+    ok, _ = raises(Exception, lambda: DeltaTable(f"{WH}/sales/v3", version=0).to_pyarrow_table())
+    check("...and its old versions cannot be read any more", ok)
+
+    write_deltalake(f"{WH}/sales/temp", pa.table({"a": pa.array([1, 2], pa.int64())}))
+    v4 = make_view("v4", "SELECT a FROM warehouse.sales.temp", "admin")
+    check("a view over a second table refreshes", mv.refresh(v4)["rows"] == 2)
+    shutil.rmtree(f"{WH}/sales/temp")
+    r = mv.refresh(v4)
+    check("a dropped source: the refresh fails and the view is emptied", not r["ok"]
+          and DeltaTable(f"{WH}/sales/v4").to_pyarrow_table().num_rows == 0, r)
+
+    write_deltalake(f"{WH}/sales/shaky", pa.table({"qty": pa.array([5], pa.int64())}))
+    v5 = make_view("v5", "SELECT qty FROM warehouse.sales.shaky", "admin")
+    mv.refresh(v5)
+    write_deltalake(f"{WH}/sales/shaky", pa.table({"other": pa.array([1], pa.int64())}), mode="overwrite", schema_mode="overwrite")
+    r = mv.refresh(v5)
+    check("a query that fails for another reason keeps the last result", not r["ok"] and mv.get_by_id(v5)["state"] == "failed"
+          and DeltaTable(f"{WH}/sales/v5").to_pyarrow_table().num_rows == 1, r)
+
+    gate, inside = threading.Event(), threading.Event()
+    real = mv._read_result
+
+    def slow(*a, **k):
+        inside.set()
+        gate.wait(30)
+        return real(*a, **k)
+    mv._read_result = slow
+    t = threading.Thread(target=mv.refresh, args=(v1,))
+    t.start()
+    inside.wait(30)
+    ok, msg = raises(mv.MviewConflict, mv.refresh, v1)
+    gate.set()
+    t.join(60)
+    mv._read_result = real
+    check("a second refresh while one runs is refused", ok, msg)
+
+    h = sqlite3.connect(f"{WH}/.metadata/history.db")
+    hist = h.execute("SELECT user, client FROM query_history WHERE client = 'MATERIALIZED_VIEW'").fetchall()
+    check("each refresh is in the query history as the owner", ("rita", "MATERIALIZED_VIEW") in hist and ("admin", "MATERIALIZED_VIEW") in hist, hist[:5])
+    lg = sqlite3.connect(f"{WH}/.metadata/lineage.db")
+    e = lg.execute("SELECT recorded_by FROM lineage_edges WHERE target_id LIKE '%sales.v2%' AND source_id LIKE '%sales.orders%'").fetchall()
+    check("a lineage link source -> view is recorded by the owner", e and e[0][0] == "rita", e)
+    c = store.get_db()
+    a = c.execute("SELECT detail FROM governance_audit WHERE action = 'MVIEW_REFRESH_REFUSED'").fetchall()
+    check("a refused refresh is audited, without the query", a and not any("SELECT" in x[0] for x in a), a)
+
+
 def main():
     section1()
+    section2()
 
 
 if __name__ == "__main__":
