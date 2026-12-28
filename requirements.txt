@@ -17,7 +17,7 @@ openpyxl
 fastapi>=0.168.0
 uvicorn[standard]>=0.56.0
 python-multipart>=0.0.9
-croniter>=6.0.0
+croniter>=8.0.1
 papermill>=2.6.0
 APScheduler>=3.10.0
 requests>=2.31.0
@@ -27,7 +27,7 @@ ray[default]>=2.61.0
 azure-identity>=1.27.1
 azure-storage-file-datalake>=12.14.0
 azure-storage-blob>=12.19.0  # Auto-Loader Azure Blob sources (web/autoloader_azure.py); azure-storage-file-datalake above is for OneLake mounts only
-cryptography>=41.0.0
+cryptography>=51.0.1
 boto3>=1.44.23    # Auto-Loader S3 sources (ListObjectsV2 polling, quarantine copies)
 paramiko>=3.4.0      # Connections: SFTP sources for Auto-Loader (host key pinned per connection)
 python3-saml>=1.16.0  # SAML 2.0 single sign-on (SP); xmlsec ships as a manylinux wheel, no system packages needed
