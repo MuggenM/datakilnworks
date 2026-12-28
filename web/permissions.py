@@ -450,6 +450,8 @@ def _write_targets(sql_query: str, default_catalog: str, all_catalogs: Set[str])
         return None
     current, current_schema, out = default_catalog, "", []
     for stmt in stmts:
+        if isinstance(stmt, exp.Semicolon):        # only a comment (sqlglot makes a trailing comment its own statement)
+            continue
         if isinstance(stmt, exp.Use):
             names = [i.name.lower() for i in stmt.find_all(exp.Identifier, exp.Var)]
             current = next((n for n in names if n in all_catalogs), current)

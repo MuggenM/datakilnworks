@@ -430,6 +430,14 @@ def section5():
               "INSERT INTO warehouse.sales.mva BY NAME garbage ((("):
         r = sql(q)
         check(f"refused: {q[:40]}", not r.get("success") and "self-refreshing view" in err(r), r)
+    r = sql("INSERT INTO warehouse.sales.orders SELECT * FROM warehouse.sales.orders LIMIT 0;\n\n-- SELECT * FROM warehouse.sales.mva")
+    check("a write to another table passes when a comment after it names a view (hand test N71)", r.get("success"), r)
+    try:
+        mv.guard_unreadable("-- INSERT INTO warehouse.sales.mva\nGARBAGE (((")
+        ok = True
+    except mv.MviewRefused:
+        ok = False
+    check("a view named only in a comment does not refuse an unreadable statement", ok)
     r = A.post("/api/table/sales/mva/restore", json={"target_version": 0, "catalog": "warehouse"})
     check("the Restore button is refused", r.status_code == 403 and "self-refreshing view" in r.text, (r.status_code, r.text[:200]))
     r = A.delete("/api/table/sales/mva?catalog=warehouse")
