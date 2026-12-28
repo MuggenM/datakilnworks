@@ -905,6 +905,11 @@ def guard_unreadable(sql: str) -> None:
     if not os.path.exists(_db_path()):
         return
     text = (sql or "").lower()
+    try:                                         # names in comments do not count; strings stay (a quoted name can be a target)
+        from sqlglot.tokens import Tokenizer
+        text = " ".join(t.text for t in Tokenizer().tokenize(sql or "")).lower()
+    except Exception:
+        pass                                     # cannot be tokenized: the raw text, comments included (fail closed)
     for v in list_all():
         if refreshing(ref_of(v)):
             continue
