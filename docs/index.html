@@ -116,6 +116,10 @@
           <i class="ph ph-hourglass-high"></i>
           <span>Delta ACID & Time Travel</span>
         </a>
+        <a href="#materialized-views" class="sidebar-nav-item">
+          <i class="ph ph-arrows-clockwise"></i>
+          <span>Self-refreshing views</span>
+        </a>
         <a href="#unity-catalog-volumes" class="sidebar-nav-item">
           <i class="ph ph-hard-drive"></i>
           <span>Volumes & Unstructured</span>
@@ -646,6 +650,38 @@ CREATE TABLE sandbox.scratch.emp SHALLOW CLONE warehouse.dbo.silver_employees;</
           <li><strong>Independent afterwards:</strong> writes, deletes, merges and vacuum on either side never affect the other. The clone's first commit (version 0) is an audited <code>CLONE</code> entry that records the source and version.</li>
           <li><strong>Governance:</strong> because a clone shares raw files, a user that a masking or row-filter policy applies to cannot clone at all. For everyone else the clone receives the source's tags (including tags the source inherited from its schema or catalog) <em>before</em> it exists, so masking and row filters keep applying to it. Cloning needs read access to the source catalog and write access to the target catalog.</li>
           <li><strong>REST:</strong> <code>POST /api/table/{schema}/{table}/clone</code> with <code>{"target_table": "...", "target_schema": "...", "target_catalog": "...", "catalog": "...", "version": N, "timestamp": "...", "replace": false, "if_not_exists": false}</code>.</li>
+        </ul>
+
+        <h3 id="materialized-views">Self-refreshing views</h3>
+        <p>
+          A <strong>self-refreshing view</strong> (materialized view) keeps the result of a query as a Delta table at the view's name. Its owner's query writes it again when one of its sources changes, or on a schedule. Readers query it like any table: grants, time travel, quality checks and search indexes work on it, and they need no rights on the sources.
+        </p>
+        <div class="code-container">
+          <div class="code-header">
+            <div class="code-title"><i class="ph ph-copy"></i><span>Self-refreshing views</span></div>
+            <span class="code-lang-tag">SQL</span>
+            <button class="copy-btn"><i class="ph ph-copy"></i> Copy</button>
+          </div>
+          <pre><code class="language-sql">-- Refreshed when one of its sources changes (the default)
+CREATE MATERIALIZED VIEW warehouse.sales.by_region AS
+  SELECT region, sum(amount) AS total FROM warehouse.sales.orders GROUP BY region;
+
+-- On a schedule: 5, 10, 15, 20 or 30 minutes; 1, 2, 3, 4, 6, 8 or 12 hours; 1 day, or a cron
+CREATE OR REPLACE MATERIALIZED VIEW warehouse.sales.by_region REFRESH EVERY '1 hour' AS SELECT ...;
+CREATE MATERIALIZED VIEW warehouse.sales.daily REFRESH CRON '0 6 * * *' AS SELECT ...;
+
+REFRESH MATERIALIZED VIEW warehouse.sales.by_region;          -- now
+ALTER MATERIALIZED VIEW warehouse.sales.by_region PAUSE;      -- or RESUME
+DROP MATERIALIZED VIEW warehouse.sales.by_region;</code></pre>
+        </div>
+        <ul>
+          <li><strong>Who may make one:</strong> whoever may write the target schema and read the sources (the rule of <code>CREATE TABLE ... AS</code>). The creator is the owner; <code>OR REPLACE</code> by someone else makes them the owner and removes the older versions.</li>
+          <li><strong>A refresh runs as the owner</strong>, with the owner's rights checked again each time, and writes the whole result in one commit: readers see the old result or the new one, never half. Two refreshes of one view never run at once.</li>
+          <li><strong>The rules of the sources follow the result:</strong> the sources' tags are carried onto the view, so every reader's masks and row filters apply when they read it, under their own rights. A view never holds more than its owner may read. A view that leaves out the column a row filter uses is empty for the readers under that filter; the CREATE answer warns about it.</li>
+          <li><strong>When a refresh fails:</strong> the view keeps its last good result and shows <em>failed</em>. When the owner may no longer read a source, the owner's account is gone or a source was dropped, the view is emptied instead and its older versions are removed, so time travel cannot bring the rows back.</li>
+          <li><strong>Only its refresh writes it:</strong> <code>INSERT</code>, <code>UPDATE</code>, <code>DELETE</code>, <code>DROP TABLE</code>, app forms, ingestion pipelines and streams are refused on a view's table, for admins too. <em>When a source changes</em> needs sources in local catalogs; use <code>REFRESH EVERY</code> for tables in a bucket.</li>
+          <li><strong>In the catalog explorer</strong> a view has its own icon and a <em>Refresh</em> tab: how and when it refreshes, its state, rows and last refresh, and for its owner, admins and the catalog's managers the query, the sources, the last refreshes with their errors, <em>Refresh now</em> and <em>Pause</em>. Other readers do not see the query or the sources.</li>
+          <li><strong>Not in this version:</strong> refreshing only the changed rows, views stored in a bucket.</li>
         </ul>
 
         <h3 id="unity-catalog-volumes">Volumes</h3>
@@ -2193,6 +2229,7 @@ curl -X POST http://localhost:8891/api/models/tip_predictor/score \
         <li class="toc-item"><a href="#scratchpad-notebooks" class="toc-link" style="padding-left: 1rem;">Scratchpads & PySpark</a></li>
         <li class="toc-item"><a href="#unity-catalog-namespace" class="toc-link">Catalog & Governance</a></li>
         <li class="toc-item"><a href="#delta-lake-time-travel" class="toc-link" style="padding-left: 1rem;">Delta Time Travel</a></li>
+        <li class="toc-item"><a href="#materialized-views" class="toc-link" style="padding-left: 1rem;">Self-refreshing views</a></li>
         <li class="toc-item"><a href="#unity-catalog-volumes" class="toc-link" style="padding-left: 1rem;">Volumes Explorer</a></li>
         <li class="toc-item"><a href="#external-mounts" class="toc-link" style="padding-left: 1rem;">External Mounts</a></li>
         <li class="toc-item"><a href="#interactive-data-lineage" class="toc-link" style="padding-left: 1rem;">Data Lineage DAG</a></li>
