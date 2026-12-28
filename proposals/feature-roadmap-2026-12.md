@@ -98,7 +98,7 @@ drawn by the Chart.js fallback export too. Test: the "chart as an image" section
   studio, the embedded view and the supplier portal.
 - **How:** a `style` field validated on save (colours only, no CSS text); the portal gets it through the published allow-list.
 
-### 3.8 Self-refreshing views (large)
+### 3.8 Self-refreshing views (large) — done (full rewrite per refresh, local catalogs only; design `docs/superpowers/specs/2026-12-28-materialized-views-design.md`)
 
 - **What the user gets:** `CREATE MATERIALIZED VIEW c.s.v AS SELECT ...` with a schedule or "when a source changes"; the result is a
   Delta table that readers query like any table.

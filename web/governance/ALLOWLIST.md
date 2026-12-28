@@ -46,6 +46,17 @@ reason it does not need to. `file.py::*` covers every function in a file.
 | quality.py::init_quality_db | sqlite | Quality-check store (quality.db): creates its tables and adds the `on_load` column; no warehouse data |
 | quality.py::record_load_run | sqlite | Quality-check store: records a load check's counts per rule (no values) as a run; no warehouse data |
 | quality.py::load_rules | sqlite | Quality-check store: checks that the rules table and its `on_load` column exist before reading the load rules; no warehouse data |
+| mviews.py::_conn | sqlite | Self-refreshing view store (mviews.db): opens it and creates its tables; no warehouse data (the view's query runs governed as its owner in `_read_result`) |
+| mviews.py::get | sqlite | Self-refreshing view store (mviews.db): reads one view's definition; no warehouse data (the view's query runs governed as its owner in `_read_result`) |
+| mviews.py::get_by_id | sqlite | Self-refreshing view store (mviews.db): reads one view's definition; no warehouse data (the view's query runs governed as its owner in `_read_result`) |
+| mviews.py::list_all | sqlite | Self-refreshing view store (mviews.db): lists the definitions; no warehouse data (the view's query runs governed as its owner in `_read_result`) |
+| mviews.py::save | sqlite | Self-refreshing view store (mviews.db): writes a definition; no warehouse data (the view's query runs governed as its owner in `_read_result`) |
+| mviews.py::set_state | sqlite | Self-refreshing view store (mviews.db): writes a view's state; no warehouse data (the view's query runs governed as its owner in `_read_result`) |
+| mviews.py::delete | sqlite | Self-refreshing view store (mviews.db): deletes a definition and its refreshes; no warehouse data (the view's query runs governed as its owner in `_read_result`) |
+| mviews.py::record_refresh | sqlite | Self-refreshing view store (mviews.db): records a refresh's status (no values); no warehouse data (the view's query runs governed as its owner in `_read_result`) |
+| mviews.py::refreshes | sqlite | Self-refreshing view store (mviews.db): reads the recorded refreshes; no warehouse data (the view's query runs governed as its owner in `_read_result`) |
+| mviews.py::reset_stale | sqlite | Self-refreshing view store (mviews.db): marks a refresh cut off by a restart as failed; no warehouse data |
+| mviews.py::_check_shape | metadata | `Table.sql(dialect=...)` renders a table name for an error message (sqlglot); nothing is executed |
 | quality_load.py::__init__ | volume-files | A private in-memory DuckDB per loaded file, for checking that file's own batches; attaches no catalog |
 | quality_load.py::_failing_rows | volume-files | Evaluates a rule's per-row expression on the registered batch of the file being loaded (not a table read: the loader's own input, before it is written) |
 | quality_load.py::check | volume-files | Describes the registered batch's columns on the same private connection; no table, no catalog |

@@ -394,6 +394,18 @@ def execute_task(task: Dict[str, Any], conn, principal=None) -> Dict[str, Any]:
                     "status": "SUCCESS", "started_at": started_at, "finished_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                     "duration_sec": duration_sec, "output_log": log_output, "output": log_output}
 
+        elif task_type == "refresh_view":
+            # A self-refreshing view, always as the view's owner (web/mviews.py); a failed refresh fails the task.
+            from web import mviews
+            out = mviews.refresh(str(params.get("view_id") or ""))
+            if not out.get("ok"):
+                raise RuntimeError(f"The view's refresh failed: {out.get('message')}")
+            duration_sec = round(time.perf_counter() - t0, 3)
+            log_output = f"Self-refreshing view refreshed: {out.get('rows')} rows."
+            return {"task_id": task["id"], "task_name": task_name, "name": task_name, "task_type": task_type, "type": task_type,
+                    "status": "SUCCESS", "started_at": started_at, "finished_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                    "duration_sec": duration_sec, "output_log": log_output, "output": log_output}
+
         elif task_type == "quality":
             # The table's data quality checks (web/quality.py), as the job's owner; any rule not passing fails the task.
             from web import quality
@@ -643,7 +655,7 @@ def execute_task(task: Dict[str, Any], conn, principal=None) -> Dict[str, Any]:
 # =====================================================================================================================
 
 RUN_IF = ("all_success", "all_done", "at_least_one_failed", "all_failed", "at_least_one_success", "none_failed")
-TASK_TYPES = ("sql", "optimize", "notebook", "ingest", "dbt", "materialize", "quality")   # materialize: supplier-portal copies, managed jobs only; quality: a table's data quality checks
+TASK_TYPES = ("sql", "optimize", "notebook", "ingest", "dbt", "materialize", "quality", "refresh_view")   # materialize: supplier-portal copies, managed jobs only; quality: a table's data quality checks
 MAX_CHAIN_DEPTH = 5
 DEFAULT_PARAM_PATTERN = re.compile(r"^[A-Za-z0-9_.:@\- ]{0,100}$")
 _PARAM_REF = re.compile(r"\{\{\s*params\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
@@ -738,6 +750,13 @@ def _task_write_targets(task: Dict[str, Any]) -> Optional[List[str]]:
         return [t] if t else None
     if ttype == "quality":
         return []                                        # it only reads
+    if ttype == "refresh_view":
+        try:
+            from web import mviews
+            v = mviews.get_by_id(str(params.get("view_id") or ""))
+            return [mviews.ref_of(v)] if v else None
+        except Exception:
+            return None
     if ttype == "materialize":
         try:
             from web import portal_store
@@ -833,6 +852,11 @@ def validate_job(job: Dict[str, Any]) -> Dict[str, Any]:
                 raise JobValidationError(f"{who}: materialize tasks belong to the jobs the supplier portal manages.")
             if not re.match(r"^ds_[0-9a-f]{10}$", str((t.get("parameters") or {}).get("dataset_id") or "")):
                 raise JobValidationError(f"{who}: a materialize task names a dataset id.")
+        if str(t.get("type", "sql")).lower() == "refresh_view":
+            if job.get("managed_by") != "mview":
+                raise JobValidationError(f"{who}: refresh_view tasks belong to the jobs of self-refreshing views.")
+            if not re.match(r"^mv_[0-9a-f]{12}$", str((t.get("parameters") or {}).get("view_id") or "")):
+                raise JobValidationError(f"{who}: a refresh_view task names a view id.")
         if str(t.get("type", "sql")).lower() == "quality":
             from web import quality
             try:

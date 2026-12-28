@@ -188,6 +188,12 @@ async def startup_event():
         asyncio.create_task(_vx.refresh_loop())            # search indexes: refreshed when their table or owner's access changes
     except Exception as e_vx:
         logger.warning(f"Search indexes are not refreshed: {e_vx}")
+    try:
+        from web import mviews as _mv
+        _mv.init_db()
+        asyncio.create_task(_mv.watch_loop())              # self-refreshing views: what no table trigger sees (web/mviews.py)
+    except Exception as e_mv:
+        logger.warning(f"Self-refreshing views are not watched: {e_mv}")
     from web.experiments import init_experiments_db
     init_experiments_db()
     from web.playground import init_playground_db
@@ -258,6 +264,8 @@ app.include_router(semantics_module.router)               # /api/semantics/* : b
 from web import quality as quality_module  # noqa: E402
 from web import vector_index as _vector_index_module  # noqa: E402
 app.include_router(_vector_index_module.router)           # /api/vector-indexes/* : search indexes of text columns (web/vector_index.py)
+from web import mviews_routes as _mviews_routes_module  # noqa: E402
+app.include_router(_mviews_routes_module.router)          # /api/mviews/* : the Refresh tab of a self-refreshing view (web/mviews.py)
 app.include_router(quality_module.router)                 # /api/quality/* : scheduled data quality checks of a table (web/quality.py)
 from web import dashboard_apps as dashboard_apps_module
 app.include_router(dashboard_apps_module.router)          # /api/dashboard-apps* + dashboard spec/widget edit : dashboards with pages and typed parameters (web/dashboard_apps.py)
@@ -3060,9 +3068,19 @@ def _copy_table_tags(src: tuple, dst: tuple, actor: str) -> set:
     return desired
 
 
+def _refuse_view_write(catalog: str, schema: str, table: str) -> None:
+    """403 for a write to a self-refreshing view's table (only its own refresh writes it: web/mviews.py)."""
+    from web import mviews
+    try:
+        mviews.guard_write(catalog, schema, table)
+    except mviews.MviewRefused as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from None
+
+
 def _do_shallow_clone(user: Dict[str, Any], src: tuple, dst: tuple, *, version=None, timestamp=None, replace=False,
                       if_not_exists=False) -> Dict[str, Any]:
     """Synchronous; run in a thread. src/dst are (catalog, schema, table). Raises HTTPException."""
+    _refuse_view_write(*dst)
     from web import table_clone
     from web.governance import tags as gov_tags
     actor = user.get("username", "admin")
@@ -3159,6 +3177,27 @@ async def _execute_clone_statement(payload, query: str, stmt: Dict[str, Any], us
         return {"success": False, "query_id": qid, "error": message, "elapsed_ms": elapsed, "warehouse_id": wh_id}
     return {"success": True, "query_id": qid, "is_mutation": True, "message": message, "elapsed_ms": elapsed, "row_count": 0,
             "warehouse_id": wh_id, "executed_by": "Studio (shallow clone)"}
+
+
+async def _execute_mview_statement(payload, query: str, stmt: Dict[str, Any], user: Dict[str, Any]) -> Dict[str, Any]:
+    """A self-refreshing view statement from the SQL editor (web/mviews.py), in a worker thread (the first refresh runs a query)."""
+    from web import mviews
+    start = time.perf_counter()
+    default_cat = payload.catalog or "warehouse"
+    try:
+        out = await asyncio.to_thread(mviews.execute_statement, stmt, user, default_cat)
+        ok, message = True, out.get("message") or ""
+    except mviews.MviewError as exc:
+        out, ok, message = {}, False, str(exc)
+    elapsed = round((time.perf_counter() - start) * 1000, 2)
+    wh_id = payload.warehouse_id or "wh_starter"
+    qid = log_query(query_text=query, duration_ms=elapsed, rows_produced=0, status="SUCCESS" if ok else "FAILED",
+                    error_message=None if ok else message, client="SQL_EDITOR", is_mutation=True, warehouse_id=wh_id,
+                    catalog=default_cat, user=user.get("username", "admin"), executed_by="Studio (materialized view)")
+    if not ok:
+        return {"success": False, "query_id": qid, "error": message, "elapsed_ms": elapsed, "warehouse_id": wh_id}
+    return {"success": True, "query_id": qid, "is_mutation": True, "message": message, "warnings": out.get("warnings") or [],
+            "elapsed_ms": elapsed, "row_count": out.get("row_count", 0), "warehouse_id": wh_id, "executed_by": "Studio (materialized view)"}
 
 
 def _create_schema_statement(query: str) -> Optional[Dict[str, Any]]:
@@ -3420,6 +3459,7 @@ async def drop_table_api(schema_name: str, table_name: str, request: Request, ca
     table_clean = sanitize_identifier(table_name)
     target_catalog = catalog or "warehouse"
     drop_user = await resolve_principal(request)
+    _refuse_view_write(target_catalog, schema_clean, table_clean)
     if not can_user_access_catalog(drop_user, target_catalog, action="WRITE"):
         raise HTTPException(status_code=403, detail=f"Access denied: you cannot modify catalog '{target_catalog}'.")
 
@@ -3867,6 +3907,14 @@ async def run_sql_as(payload: QueryRequest, current_user: Dict[str, Any], client
         return {"success": False, "error": str(exc), "warehouse_id": payload.warehouse_id or "wh_starter"}
     if restore_stmt:                     # RESTORE TABLE ... TO VERSION AS OF: the Restore button's rollback (web/sql_restore.py)
         return await _execute_restore_statement(payload, query, restore_stmt, current_user)
+
+    from web import mviews
+    try:
+        mview_stmt = mviews.parse(query)
+    except mviews.MviewError as exc:
+        return {"success": False, "error": str(exc), "warehouse_id": payload.warehouse_id or "wh_starter"}
+    if mview_stmt:                       # CREATE / REFRESH / DROP / ALTER MATERIALIZED VIEW (web/mviews.py)
+        return await _execute_mview_statement(payload, query, mview_stmt, current_user)
 
     from web import sql_grants
     try:
@@ -9470,6 +9518,8 @@ def _versioned_table(user: Dict[str, Any], schema_name: str, table_name: str, ca
     from web.time_travel import resolve_table_path
     cat_id = catalog or "warehouse"
     _check_table_names(schema_name, table_name)
+    if action == "WRITE":
+        _refuse_view_write(cat_id, schema_name, table_name)
     if not table_access.can_access_table(user, cat_id, schema_name, table_name, action):
         verb = "change" if action == "WRITE" else "view"
         raise HTTPException(status_code=403, detail=f"Access denied: you cannot {verb} '{cat_id}.{schema_name}.{table_name}'.")

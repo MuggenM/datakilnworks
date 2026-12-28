@@ -550,6 +550,11 @@ def resolve_target(catalog: str, schema: str, table_name: str) -> Tuple[str, Opt
     cat_clean = catalog.strip().lower()
     sch_clean = schema.strip().lower()
     tbl_clean = table_name.strip().lower()
+    from web import mviews
+    try:
+        mviews.guard_write(cat_clean, sch_clean, tbl_clean)      # only its own refresh writes a self-refreshing view
+    except mviews.MviewRefused as exc:
+        raise TargetError(str(exc)) from None
 
     if cat_clean == "warehouse":
         return os.path.join(WAREHOUSE_DIR, sch_clean, tbl_clean), None

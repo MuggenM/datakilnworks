@@ -66,6 +66,7 @@ Snowflake at their scale, and it is not fully compatible with either.
 | Grants on tables and schemas | ✅ [Unity Catalog privileges][dbx-grant] | ✅ [GRANT to roles][sf-grant] | ⚠️ SELECT and MODIFY, plus SELECT on columns. The default catalog is open to every studio user |
 | Time travel | ✅ [In SQL; about 7 days by default][dbx-history]. [On tables with ABAC policies: beta][dbx-abac-time] | ✅ [In SQL][sf-time] | ✅ `VERSION AS OF`, `TIMESTAMP AS OF` and `AT (...)` in SQL, with today's masks and row filters; `RESTORE TABLE ... TO VERSION AS OF` in SQL; the same SQL and `spark.read.option("versionAsOf")` in notebooks; look at, compare and restore a version in the studio. Tables in an S3 bucket too |
 | Change feed in SQL | ✅ [`table_changes()` on tables with the change data feed on][dbx-cdf] | ✅ [`CHANGES` clause and streams][sf-changes] | ✅ `table_changes('c.s.t', start [, end])` on every Delta table, computed from the versions (an update is a delete plus an insert), with today's masks and row filters; at most 50 versions per call |
+| Self-refreshing views | ✅ [Materialized views: on a schedule or when a source changes][dbx-mv] | ✅ [Dynamic tables, refreshed to a target lag][sf-dynamic] | ⚠️ `CREATE MATERIALIZED VIEW ... REFRESH ON CHANGE \| EVERY \| CRON` as a Delta table, refreshed as the owner with the sources' masks and row filters following the result. Every refresh rewrites the whole result (no incremental refresh); no views in a bucket |
 | Cloning without copying data | ✅ [Shallow clone][dbx-clone] | ✅ [Clone][sf-clone] | ✅ `SHALLOW CLONE`, with hard links, for local tables |
 | Open sharing with other organisations | ✅ [OpenSharing, formerly Delta Sharing][dbx-share] | ✅ [Open Data Sharing to other platforms, generally available since November 2026, for Snowflake-managed Iceberg tables only][sf-opensh]; own sharing between accounts | ⚠️ Delta Sharing server. Tables with masks, row filters, deletion vectors or column mapping are refused. The Delta response format has not been tested from start to finish |
 | Marketplace | ✅ [Databricks Marketplace][dbx-share] | ✅ [Snowflake Marketplace][sf-market] | ❌ |
@@ -279,6 +280,7 @@ own rows while much larger cloud features did not, and 121% and 143% were ratios
 [dbx-history]: https://docs.databricks.com/aws/en/tables/history
 [dbx-cdf]: https://docs.databricks.com/aws/en/delta/delta-change-data-feed
 [dbx-clone]: https://docs.databricks.com/aws/en/delta/clone
+[dbx-mv]: https://docs.databricks.com/aws/en/sql/mv-st/schedule-refreshes
 [dbx-aiq]: https://docs.databricks.com/aws/en/sql/language-manual/functions/ai_query
 [dbx-aic]: https://docs.databricks.com/aws/en/sql/language-manual/functions/ai_classify
 [dbx-ai]: https://docs.databricks.com/aws/en/large-language-models/ai-functions
@@ -287,6 +289,7 @@ own rows while much larger cloud features did not, and 121% and 143% were ratios
 [sf-time]: https://docs.snowflake.com/en/user-guide/data-time-travel
 [sf-changes]: https://docs.snowflake.com/en/sql-reference/constructs/changes
 [sf-clone]: https://docs.snowflake.com/en/sql-reference/sql/create-clone
+[sf-dynamic]: https://docs.snowflake.com/en/user-guide/dynamic-tables/overview
 [sf-cache]: https://docs.snowflake.com/en/user-guide/querying-persisted-results
 [sf-ai]: https://docs.snowflake.com/en/user-guide/snowflake-cortex/aisql
 [sf-aimig]: https://docs.snowflake.com/en/user-guide/snowflake-cortex/aisql-migrate-legacy-functions
