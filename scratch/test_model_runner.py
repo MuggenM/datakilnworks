@@ -412,7 +412,124 @@ def section_client():
         stop()
 
 
-SECTIONS = {"worker": section_worker, "runner": section_runner, "pool": section_pool, "client": section_client}
+REFUSE_KIND = "this kind of model cannot be explained yet: only tree models (xgboost, lightgbm, scikit-learn trees and forests)"
+REFUSE_NAMES = "the model does not name its inputs and its version has no signature, so the contributions could not be labelled reliably"
+
+
+def _target(m, Xd, measure, k):
+    """The model's own output, computed here, in the unit an explanation names."""
+    if measure == "prediction":
+        return np.asarray(m.predict(Xd), dtype=float)
+    p = np.asarray(m.predict_proba(Xd), dtype=float)[:, k]
+    if measure == "probability":
+        return p
+    for call in (lambda: m.predict(Xd, output_margin=True), lambda: m.predict(Xd, raw_score=True), lambda: m.decision_function(Xd)):
+        try:
+            raw = np.asarray(call(), dtype=float)
+            return raw if raw.ndim == 1 else raw[:, k]
+        except Exception:
+            continue
+    return np.log(p / (1 - p))
+
+
+def _adds_up(m, Xd, ans, classes=None):
+    ex = ans.get("explanations") if isinstance(ans, dict) else None
+    if not ex or len(ex) != len(Xd):
+        return False
+    for i, e in enumerate(ex):
+        k = None if e["class"] is None else list(map(str, classes)).index(e["class"])
+        t = _target(m, Xd.iloc[[i]] if hasattr(Xd, "iloc") else Xd[i:i + 1], e["measure"], k)[0]
+        if abs(e["base"] + sum(e["values"]) - t) > 1e-3 * max(1.0, abs(t)):
+            return False
+    return True
+
+
+def section_explain_worker():
+    print("== explain (worker)", flush=True)
+    from sklearn.datasets import make_classification, make_regression
+    from sklearn.ensemble import RandomForestClassifier, HistGradientBoostingClassifier, GradientBoostingClassifier
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.pipeline import Pipeline
+    from sklearn.preprocessing import StandardScaler
+    from xgboost import XGBClassifier, XGBRegressor
+    from lightgbm import LGBMRegressor
+    Xc, yc = make_classification(120, 4, n_informative=3, n_redundant=0, random_state=0)
+    Xc = pd.DataFrame(Xc, columns=["f1", "f2", "f3", "f4"])
+    X3, y3 = make_classification(150, 4, n_informative=3, n_redundant=0, n_classes=3, random_state=1)
+    X3 = pd.DataFrame(X3, columns=["f1", "f2", "f3", "f4"])
+    Xr, yr = make_regression(120, 4, random_state=2)
+    Xr = pd.DataFrame(Xr, columns=["f1", "f2", "f3", "f4"])
+
+    def ask_explain(m, name, Xd, columns=None, uid=30003):
+        recs = Xd.to_dict(orient="records")
+        start, answers = run_model(dump(m, name), uid, [{"records": recs, "columns": columns, "explain": True}])
+        return start, (answers[0] if answers else None)
+
+    xgb = XGBClassifier(n_estimators=20, max_depth=3).fit(Xc, yc)
+    _, ans = ask_explain(xgb, "x_xgb.pkl", Xc.head(8))
+    ok = bool(ans and ans.get("ok") and len(ans.get("explanations") or []) == 8)
+    check("explain_xgb: one explanation per record", ok, ans)
+    check("explain_xgb: inputs named, class '1', a known measure", ok and ans.get("explain_inputs") == ["f1", "f2", "f3", "f4"]
+          and all(e["class"] == "1" and e["measure"] in ("log-odds", "probability") for e in (ans or {}).get("explanations", [])), ans)
+    check("explain_xgb: base + contributions = the model's own output", ok and _adds_up(xgb, Xc.head(8), ans, xgb.classes_), ans)
+
+    lgb = LGBMRegressor(n_estimators=20, verbose=-1).fit(Xr, yr)
+    _, ans = ask_explain(lgb, "x_lgb.pkl", Xr.head(6))
+    check("explain_lgbm_regression: measure prediction, no class, adds up", bool(ans and ans.get("ok")) and
+          all(e["measure"] == "prediction" and e["class"] is None for e in (ans or {}).get("explanations", [])) and _adds_up(lgb, Xr.head(6), ans), ans)
+
+    rf3 = RandomForestClassifier(n_estimators=10, random_state=0).fit(X3, y3)
+    _, ans = ask_explain(rf3, "x_rf3.pkl", X3.head(6))
+    check("explain_forest_three_classes: the predicted class, adds up", bool(ans and ans.get("ok"))
+          and [e["class"] for e in (ans or {}).get("explanations", [])] == [str(v) for v in rf3.predict(X3.head(6))] and _adds_up(rf3, X3.head(6), ans, rf3.classes_), ans)
+
+    hgb = HistGradientBoostingClassifier(max_iter=20).fit(Xc, yc)
+    _, ans = ask_explain(hgb, "x_hgb.pkl", Xc.head(6))
+    check("explain_hist_gradient_boosting: adds up", bool(ans and ans.get("ok")) and _adds_up(hgb, Xc.head(6), ans, hgb.classes_), ans)
+
+    for label, m, Xd in (("a linear model", LogisticRegression().fit(Xc, yc), Xc),
+                         ("a pipeline", Pipeline([("s", StandardScaler()), ("rf", RandomForestClassifier(n_estimators=5))]).fit(Xc, yc), Xc),
+                         ("three-class gradient boosting", GradientBoostingClassifier(n_estimators=10).fit(X3, y3), X3)):
+        _, ans = ask_explain(m, "x_ref.pkl", Xd.head(3))
+        check(f"explain_refused: {label}", ans == {"ok": False, "explain_error": REFUSE_KIND}, ans)
+
+    bare = RandomForestClassifier(n_estimators=5, random_state=0).fit(Xc.values, yc)
+    _, ans = ask_explain(bare, "x_bare.pkl", Xc.head(3))
+    check("explain_names: a model that does not name its inputs, no signature = refused", ans == {"ok": False, "explain_error": REFUSE_NAMES}, ans)
+    _, ans = ask_explain(bare, "x_bare.pkl", Xc.head(3), columns=["f1", "f2", "f3", "f4"])
+    check("explain_names: ...with the version's signature it is explained", bool(ans and ans.get("ok")) and ans.get("explain_inputs") == ["f1", "f2", "f3", "f4"]
+          and _adds_up(bare, Xc.head(3).values, ans, bare.classes_), ans)
+
+    holes = Xc.head(5).copy()
+    holes.loc[holes.index[2], "f2"] = np.nan
+    _, ans = ask_explain(xgb, "x_xgb.pkl", holes)
+    check("explain_missing_value: a row with a missing input explains and adds up", bool(ans and ans.get("ok")) and _adds_up(xgb, holes, ans, xgb.classes_), ans)
+
+    Xw, yw = make_regression(60, 300, random_state=3)
+    Xw = pd.DataFrame(Xw, columns=[f"c{i}" for i in range(300)])
+    wide = XGBRegressor(n_estimators=5, max_depth=3).fit(Xw, yw)
+    _, ans = ask_explain(wide, "x_wide.pkl", Xw.head(3))
+    check("explain_300_inputs: 300 values per record, adds up", bool(ans and ans.get("ok")) and all(len(e["values"]) == 300 for e in (ans or {}).get("explanations", []))
+          and _adds_up(wide, Xw.head(3), ans), ans)
+
+    big = pd.concat([Xc] * 18, ignore_index=True).head(2048)
+    _, ans = ask_explain(xgb, "x_xgb.pkl", big)
+    check("explain_2048_rows: 2,048 explanations in order", bool(ans and ans.get("ok")) and len((ans or {}).get("explanations", [])) == 2048
+          and _adds_up(xgb, big.head(50), {"explanations": (ans or {}).get("explanations", [])[:50]}, xgb.classes_), (ans or {}).get("explain_error"))
+
+    cat = pd.DataFrame({"colour": pd.Categorical(["red", "blue", "red", "green"] * 15), "n": np.arange(60, dtype=float)})
+    yc2 = (np.arange(60) % 2 == 0).astype(int)
+    xcat = XGBClassifier(n_estimators=5, enable_categorical=True, tree_method="hist").fit(cat, yc2)
+    _, ans = ask_explain(xcat, "x_cat.pkl", cat.head(4).astype({"colour": str}))
+    check("explain_text_input: a text column is explained, refused with the fixed text, or fails to score like predict() does",
+          bool(ans) and (ans == {"ok": False, "explain_error": REFUSE_KIND} or (ans.get("ok") and len(ans.get("explanations") or []) == 4)
+                         or (ans.get("ok") is False and "error" in ans)), ans)
+
+    _, answers = run_model(dump(xgb, "x_xgb.pkl"), 30003, [{"records": Xc.head(3).to_dict(orient="records"), "columns": None}])
+    check("explain_off: a plain request answers no explanations", answers and answers[0].get("ok") and "explanations" not in answers[0], answers)
+
+
+SECTIONS = {"worker": section_worker, "explain_worker": section_explain_worker, "runner": section_runner, "pool": section_pool, "client": section_client}
 for name, fn in SECTIONS.items():
     if len(sys.argv) > 1 and name not in sys.argv[1:]: continue
     fn()

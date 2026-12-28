@@ -6,9 +6,11 @@ container in docker-compose.yml). This file imports nothing from the studio.
 
 Protocol on the original stdin / stdout: frames of a 4-byte big-endian length plus UTF-8 JSON.
   start:   {"ok": true, "features": [str] | null}   or {"ok": false, "error": "<ExcType>: <message>"}
-  request: {"records": [dict], "columns": [str] | null}
+  request: {"records": [dict], "columns": [str] | null, "explain": bool (optional)}
   answer:  {"ok": true, "predictions": [...], "probabilities": [[float]] | null}
+           (+ with explain: "explanations": [{"base", "values", "measure", "class"}], "explain_inputs": [str])
            or {"ok": false, "error": ...} (the model failed) or {"ok": false, "input_error": ...} (the records lack an input)
+           or {"ok": false, "explain_error": <one of EXPLAIN_REASONS>} (no honest explanation possible)
 """
 import json
 import math
@@ -90,10 +92,11 @@ def feature_names(model):
     return None
 
 
-def predict(model, records, columns):
+def predict(model, records, columns, explain_it=False):
     import numpy as np
     import pandas as pd
 
+    names_trusted = bool(feature_names(model) or columns)      # from the model or the version's signature, not the record's key order
     names = feature_names(model) or (list(columns) if columns else None) or list(dict.fromkeys(k for rec in records for k in rec))
     if not names:
         return {"ok": False, "input_error": "the records have no inputs"}
@@ -108,11 +111,14 @@ def predict(model, records, columns):
         if numbers.isna().sum() == df[n].isna().sum():          # otherwise it holds text: the model decides, text never becomes "missing"
             df[n] = numbers
 
+    used = [df]
+
     def call(method):
         try:
-            return method(df)
+            return method(used[0])
         except Exception:
-            return method(df.values)          # a model trained without column names
+            used[0] = df.values               # a model trained without column names
+            return method(used[0])
 
     try:
         preds = call(model.predict)
@@ -141,7 +147,103 @@ def predict(model, records, columns):
         return {"ok": False, "error": str(e)}
     except Exception as e:
         return {"ok": False, "error": _error(e)}
-    return {"ok": True, "predictions": predictions, "probabilities": probabilities}
+    answer = {"ok": True, "predictions": predictions, "probabilities": probabilities}
+    if explain_it:
+        ex = explain(model, used[0], names, names_trusted, predictions, probabilities)
+        if "explain_error" in ex:
+            return {"ok": False, "explain_error": ex["explain_error"]}
+        answer.update(ex)
+    return answer
+
+
+# -- explanations (ai_explain) ------------------------------------------------------------------------------------------------------
+REFUSE_KIND = "this kind of model cannot be explained yet: only tree models (xgboost, lightgbm, scikit-learn trees and forests)"
+REFUSE_NAMES = ("the model does not name its inputs and its version has no signature, so the contributions could not be labelled "
+                "reliably")
+REFUSE_SUM = "the explanation does not add up to the model's output"
+EXPLAIN_REASONS = (REFUSE_KIND, REFUSE_NAMES, REFUSE_SUM)
+TREE_MODULES = ("xgboost", "lightgbm", "sklearn.ensemble", "sklearn.tree")
+_EXPLAINERS = {}
+
+
+def _margin(model, X):
+    """The model's raw output before the link function, where it gives one (xgboost, lightgbm, scikit-learn's decision_function)."""
+    for call in (lambda: model.predict(X, output_margin=True), lambda: model.predict(X, raw_score=True), lambda: model.decision_function(X)):
+        try:
+            return call()
+        except Exception:
+            continue
+    return None
+
+
+def explain(model, X, names, names_trusted, predictions, probabilities):
+    """SHAP contributions of a tree model per record; the measure is the one whose values the contributions add up to. Never a number
+    that does not: then REFUSE_SUM."""
+    import numpy as np
+    if not names_trusted:
+        return {"explain_error": REFUSE_NAMES}
+    if not type(model).__module__.startswith(TREE_MODULES):
+        return {"explain_error": REFUSE_KIND}
+    try:
+        import shap
+        ex = _EXPLAINERS.get(id(model))
+        if ex is None:
+            ex = _EXPLAINERS[id(model)] = shap.TreeExplainer(model)
+        raw = ex.shap_values(X, check_additivity=False)
+        vals = np.stack(raw, axis=-1) if isinstance(raw, list) else np.asarray(raw, dtype=float)
+        base = np.atleast_1d(np.asarray(ex.expected_value, dtype=float))
+    except Exception:
+        return {"explain_error": REFUSE_KIND}
+    n = len(predictions)
+    if vals.ndim not in (2, 3) or vals.shape[0] != n or vals.shape[1] != len(names):
+        return {"explain_error": REFUSE_SUM}
+    probs = np.asarray(probabilities, dtype=float) if probabilities is not None else None
+    classes = [str(c) for c in getattr(model, "classes_", [])]
+    if probs is None:
+        ks = [None] * n
+    elif probs.shape[1] == 2:
+        ks = [1] * n
+    else:
+        ks = [int(np.argmax(row)) for row in probs]
+    rows, bases = [], []
+    for i, k in enumerate(ks):
+        if vals.ndim == 3:
+            if k is None or k >= vals.shape[2] or k >= len(base):
+                return {"explain_error": REFUSE_SUM}
+            rows.append(vals[i, :, k]); bases.append(base[k])
+        else:
+            rows.append(vals[i]); bases.append(base[0])
+    sums = np.array([b + r.sum() for b, r in zip(bases, rows)])
+    if probs is None:
+        candidates = [("prediction", np.asarray(predictions, dtype=float))]
+    else:
+        p = np.array([probs[i, k] for i, k in enumerate(ks)])
+        m = _margin(model, X)
+        margin = None
+        if m is not None:
+            m = np.asarray(m, dtype=float)
+            margin = m if m.ndim == 1 else np.array([m[i, k] for i, k in enumerate(ks)])
+        with np.errstate(divide="ignore", invalid="ignore"):
+            logit = np.log(p / (1 - p))
+        candidates = [("probability", p)]
+        if probs.shape[1] == 2:
+            candidates += [("log-odds", margin)] if margin is not None else []
+            candidates += [("log-odds", logit)]
+        elif margin is not None:
+            candidates.append(("raw score", margin))
+    for measure, target in candidates:
+        if target is not None and len(target) == n and np.all(np.isfinite(target)) and \
+                np.all(np.abs(sums - target) <= 1e-3 * np.maximum(1.0, np.abs(target))):
+            break
+    else:
+        return {"explain_error": REFUSE_SUM}
+    out = []
+    for i, k in enumerate(ks):
+        if not (np.all(np.isfinite(rows[i])) and math.isfinite(bases[i])):
+            return {"explain_error": REFUSE_SUM}
+        label = None if k is None else (classes[k] if k < len(classes) else str(k))
+        out.append({"base": float(bases[i]), "values": [float(v) for v in rows[i]], "measure": measure, "class": label})
+    return {"explanations": out, "explain_inputs": list(names)}
 
 
 def main():
@@ -166,7 +268,7 @@ def main():
         if req is None:
             return 0
         try:
-            answer = predict(model, req.get("records") or [], req.get("columns"))
+            answer = predict(model, req.get("records") or [], req.get("columns"), req.get("explain") is True)
             send(proto_out, answer)
         except BaseException as e:
             try:
