@@ -39,6 +39,7 @@ print("APP=" + aid)
 BASE, STUDIO = _ui_studio.self_started("afui", 8156, SETUP)
 FAIL = []
 XSS = "<img src=x onerror=window.__xss=1>"
+TYPES = []      # the column types the form dialog showed
 
 
 def check(n, c, d=""):
@@ -114,6 +115,7 @@ def build_form(page, title, mode, roles, key=()):
     dlg.locator("[data-testid=fdlg-target]").fill("warehouse.finance.budget")
     dlg.locator("[data-testid=fdlg-load]").click()
     page.wait_for_selector("[data-testid=fdlg-col]", timeout=20000)
+    TYPES.extend(dlg.locator("[data-testid=fdlg-type]").all_inner_texts())
     dlg.locator("[data-testid=fdlg-mode]").select_option(mode)
     for col, role in roles.items():
         row = dlg.locator(f"[data-testid=fdlg-col][data-col='{col}']")
@@ -174,6 +176,7 @@ with sync_playwright() as p:
     page.evaluate("() => { const d = Alpine.$data(document.body); if (d.isDarkMode) d.toggleTheme(); }")
     err = build_form(page, "Add line", "insert", {"line_id": "required", "reason": "field", "amount": "field", "submitted_by": "$user"})
     check("the insert form is saved from the dialog", not err and form(page, "Add line").count() == 1, err)
+    check("the dialog shows plain column types", TYPES and "long" in TYPES and "string" in TYPES and not any("Type(" in t for t in TYPES), TYPES)
     err = build_form(page, "Edit line", "update", {"reason": "field", "amount": "field", "noted_at": "field"}, key=("line_id",))
     check("the update form is saved from the dialog", not err, err)
     check("...and on its own page it asks to be opened from its table",

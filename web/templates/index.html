@@ -7113,7 +7113,7 @@
               <div x-show="fDlg.cols.length" class="border border-slate-200 dark:border-dbx-border rounded-lg divide-y divide-slate-200 dark:divide-dbx-border">
                 <template x-for="c in fDlgCols()" :key="c.name">
                   <div data-testid="fdlg-col" :data-col="c.name" class="p-2 grid grid-cols-12 gap-2 items-center">
-                    <div class="col-span-3"><div class="font-mono font-semibold text-slate-800 dark:text-slate-200" x-text="c.name"></div><div class="text-[10px] text-slate-500 dark:text-slate-400" x-text="c.type"></div></div>
+                    <div class="col-span-3"><div class="font-mono font-semibold text-slate-800 dark:text-slate-200" x-text="c.name"></div><div class="text-[10px] text-slate-500 dark:text-slate-400" data-testid="fdlg-type" x-text="c.type"></div></div>
                     <select data-testid="fdlg-role" x-model="c.r.role" class="col-span-2 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-2 py-1 text-slate-900 dark:text-white">
                       <option value="">Not used</option><option value="field">Field</option><option value="key">Key</option><option value="fixed">Filled in</option>
                     </select>
@@ -22787,6 +22787,15 @@
           return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
         },
 
+        // delta-rs writes a column type as PrimitiveType("long"), ArrayType(...), MapType(...), StructType(...): shown as long / list / map / struct
+        plainColumnType(t) {
+          const s = String(t || '');
+          const m = s.match(/^PrimitiveType\("([^"]+)"\)$/);
+          if (m) return m[1];
+          const kind = { ArrayType: 'list', MapType: 'map', StructType: 'struct' }[(s.match(/^(\w+)\(/) || [])[1]];
+          return kind || s;
+        },
+
         formFieldType(deltaType) {
           const t = String(deltaType || '').toLowerCase();
           if (t.includes('timestamp')) return 'datetime';
@@ -22833,7 +22842,7 @@
             const data = await res.json().catch(() => ({}));
             if (this.fDlg !== d) return;
             if (!res.ok) { d.error = typeof data.detail === 'string' ? data.detail : 'The table could not be read.'; return; }
-            const cols = (data.columns || []).map(c => ({ name: c.name, type: c.type }));
+            const cols = (data.columns || []).map(c => ({ name: c.name, type: this.plainColumnType(c.type) }));
             const old = d.form.rows;
             const rows = {};
             for (const c of cols) {
