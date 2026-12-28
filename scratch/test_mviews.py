@@ -591,17 +591,19 @@ def section6():
     check("a reader does not get the owner's account name", "owner" not in body and body.get("state"), body)
 
     print(" 8: dbt")
-    keep = (dbt_governance.list_models, dbt_governance._dest_catalog, dbt_launch.run)
-    ran = []
+    keep = (dbt_governance.list_models, dbt_governance._dest_catalog, dbt_launch.run, dbt_service._save_run_record)
+    ran, saved = [], []
+    dbt_service._save_run_record = saved.append     # never a file: the gate's copy of the project must stay removable
     dbt_governance.list_models = lambda: [{"name": "mva", "alias": "mva", "schema": "sales", "materialized": "table", "depends_on": []}]
     dbt_governance._dest_catalog = lambda: "warehouse"
     dbt_launch.run = lambda *a, **k: ran.append(a)
     try:
         rec = dbt_service.run_dbt_cli("run", user="admin")
     finally:
-        dbt_governance.list_models, dbt_governance._dest_catalog, dbt_launch.run = keep
+        dbt_governance.list_models, dbt_governance._dest_catalog, dbt_launch.run, dbt_service._save_run_record = keep
     check("a dbt run whose model would write a view's table is refused before dbt runs", rec["status"] == "FAILED"
           and "warehouse.sales.mva" in rec["output"] and not ran, rec.get("output"))
+    check("...and the refusal is recorded as a failed run", [r.get("status") for r in saved] == ["FAILED"], saved)
 
 
 def main():
