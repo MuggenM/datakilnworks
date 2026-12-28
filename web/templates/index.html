@@ -2827,6 +2827,7 @@
                           <span class="flex gap-2">
                             <button @click="mviewAct('refresh')" :disabled="mv.busy" data-testid="mview-refresh" class="px-2.5 py-1 rounded bg-dbx-blue text-white disabled:opacity-50">Refresh now</button>
                             <button @click="mviewAct(mv.view.paused ? 'resume' : 'pause')" :disabled="mv.busy" data-testid="mview-pause" class="px-2.5 py-1 rounded border border-dbx-border qc-text disabled:opacity-50" x-text="mv.view.paused ? 'Resume' : 'Pause'"></button>
+                            <button @click="mviewDelete()" :disabled="mv.busy" data-testid="mview-delete" class="px-2.5 py-1 rounded border border-rose-500/60 text-rose-600 dark:text-rose-300 hover:bg-rose-500/10 disabled:opacity-50"><i class="ph ph-trash"></i> Delete view</button>
                           </span>
                         </template>
                       </div>
@@ -26606,6 +26607,27 @@
             if (ref === this.semTableRef()) this.mv.view = null;
           }
         },
+        async mviewDelete() {
+          const ref = this.mv.ref;
+          if (!ref || this.mv.busy) return;
+          if (!confirm(`Delete the self-refreshing view '${ref}'? Its table and its refresh job go too. This cannot be undone.`)) return;
+          this.mv.busy = true; this.mv.error = '';
+          try {
+            const res = await fetch('/api/mviews/' + ref.split('.').map(encodeURIComponent).join('/') + '/drop', { method: 'POST' });
+            const data = await res.json().catch(() => ({}));
+            if (ref !== this.mv.ref) return;
+            if (!res.ok) { this.mv.error = data.detail || 'The view could not be deleted.'; return; }
+            this.mv.view = null;
+            this.activeCatalogTab = 'schema';
+            this.selectedTable = null;
+            await this.fetchCatalogs();
+            await this.fetchStatus();
+          } catch (e) {
+            this.mv.error = 'The view could not be deleted.';
+          } finally {
+            this.mv.busy = false;
+          }
+        },
         async mviewAct(action) {
           const ref = this.mv.ref;
           if (!ref || this.mv.busy) return;
@@ -26983,6 +27005,11 @@
 
         async confirmDropTable(schemaName, tableName, catalog = 'warehouse') {
           const fullRef = `${catalog || 'warehouse'}.${schemaName}.${tableName}`;
+          if (this.mv.view && this.mv.ref === fullRef) {         // a self-refreshing view: only Delete view removes it whole
+            alert(`'${fullRef}' is a self-refreshing view: delete it with Delete view on its Refresh tab (or DROP MATERIALIZED VIEW in SQL).`);
+            this.activeCatalogTab = 'mview';
+            return;
+          }
           if (!confirm(`Are you sure you want to drop table '${fullRef}'? This action cannot be undone.`)) {
             return;
           }

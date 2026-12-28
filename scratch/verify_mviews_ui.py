@@ -31,16 +31,32 @@ def sign_in(page, user, password):
     page.context.clear_cookies()
     page.context.request.post(f"{BASE}/api/auth/login", data={"username": user, "password": password})
     _ui_slow.open_studio(page, BASE)
+    page.wait_for_load_state("load")                 # the studio may still be navigating (its version check, the session watch)
+    page.wait_for_function("() => window.Alpine && Alpine.$data(document.body)", timeout=30000)
     page.evaluate("() => Alpine.$data(document.body).showSettingsModal = false")
-    page.wait_for_function(f"() => Alpine.$data(document.body).currentUser?.username === '{user}'", timeout=30000)
-    page.evaluate("async () => { const d = Alpine.$data(document.body); d.currentView = 'catalog'; await d.fetchCatalogs(); "
-                  "if (!d.isCatalogExpanded('warehouse')) d.toggleCatalog('warehouse'); }")
-    page.wait_for_function("() => (Alpine.$data(document.body).catalogs || []).some(c => c.id === 'warehouse')", timeout=30000)
+    for attempt in range(3):      # a rare reload right after sign-in destroys the context (as in verify_app_forms_ui.py)
+        try:
+            page.wait_for_function(f"() => Alpine.$data(document.body).currentUser?.username === '{user}'", timeout=30000)
+            page.evaluate("async () => { const d = Alpine.$data(document.body); d.currentView = 'catalog'; await d.fetchCatalogs(); "
+                          "if (!d.isCatalogExpanded('warehouse')) d.toggleCatalog('warehouse'); }")
+            page.wait_for_function("() => (Alpine.$data(document.body).catalogs || []).some(c => c.id === 'warehouse')", timeout=30000)
+            return
+        except Exception as exc:
+            if "context was destroyed" not in str(exc) or attempt == 2:
+                raise
+            print(f"  [nav] the page reloaded during sign-in as {user}; trying again")
+            page.wait_for_load_state("load")
+            page.wait_for_function("() => window.Alpine && Alpine.$data(document.body)", timeout=30000)
 
 
 def open_table(page, name):
     page.evaluate(f"async () => {{ const d = Alpine.$data(document.body); d.activeCatalogTab = 'schema'; await d.selectTable('shop', '{name}', 'warehouse'); }}")
-    page.wait_for_function(f"() => Alpine.$data(document.body).mv.ref === 'warehouse.shop.{name}'", timeout=20000)
+    try:
+        page.wait_for_function(f"() => Alpine.$data(document.body).mv.ref === 'warehouse.shop.{name}'", timeout=20000)
+    except Exception:
+        print("  [FAIL] | state:", page.evaluate("() => { const d = Alpine.$data(document.body); return {ref: d.mv.ref, user: d.currentUser?.username, "
+                                                 "view: d.currentView, sel: d.selectedTable && d.selectedTable.table_name}; }"))
+        raise
     page.wait_for_timeout(500)
 
 
@@ -49,6 +65,7 @@ with sync_playwright() as p:
     page = b.new_context(viewport={"width": 1500, "height": 1000}).new_page()
     errs = []
     page.on("pageerror", lambda e: errs.append(str(e)))
+    page.on("framenavigated", lambda f: f == page.main_frame and print(f"  [nav] {f.url}"))
     sign_in(page, "admin", "adminpassword123")
     print("the tree")
     page.evaluate("() => { const d = Alpine.$data(document.body); const k = 'warehouse.shop'; if (d.isSchemaExpanded && !d.isSchemaExpanded('warehouse', 'shop')) d.toggleSchema('warehouse', 'shop'); }")
@@ -95,6 +112,30 @@ with sync_playwright() as p:
     check("...but no query, no sources and no buttons", page.locator("[data-testid=mview-query]").count() == 0
           and page.locator("[data-testid=mview-source]").count() == 0 and page.locator("[data-testid=mview-refresh]").count() == 0
           and "GROUP BY" not in page.locator("[data-testid=mview-panel]").inner_text())
+    print("deleting the view")
+    dialogs = []
+
+    def on_dialog(d):
+        dialogs.append(d.message)
+        d.accept()
+    page.on("dialog", on_dialog)
+    sign_in(page, "admin", "adminpassword123")
+    open_table(page, "by_store")
+    page.get_by_title("Drop Table").click()
+    page.wait_for_function("() => true")
+    page.wait_for_timeout(500)
+    check("Drop Table on a view points to Delete view and drops nothing", dialogs and "Delete view" in dialogs[-1]
+          and page.locator("[data-testid=tab-mview]").is_visible(), dialogs)
+    page.locator("[data-testid=tab-mview]").click()
+    page.locator("[data-testid=mview-delete]").click()
+    page.wait_for_function("""() => { const cat = (Alpine.$data(document.body).catalogs || []).find(c => c.id === 'warehouse');
+      const s = cat && cat.schemas.find(s => s.name === 'shop'); return s && !s.tables.some(t => t.name === 'by_store'); }""", timeout=30000)
+    check("Delete view asks first", any("Delete the self-refreshing view" in m for m in dialogs), dialogs)
+    left = page.evaluate("""() => { const cat = (Alpine.$data(document.body).catalogs || []).find(c => c.id === 'warehouse');
+      const s = cat && cat.schemas.find(s => s.name === 'shop'); return s ? s.tables.map(t => t.name) : null; }""")
+    check("...and the view is gone from the tree, its source table stays", left == ["orders"], left)
+    sel = page.evaluate("() => { const t = Alpine.$data(document.body).selectedTable; return t && t.table_name; }")
+    check("...and the deleted view is no longer the selected table", sel != "by_store", sel)
     check("no page errors", not errs, errs[:3])
     b.close()
 

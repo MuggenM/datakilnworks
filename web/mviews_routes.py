@@ -41,6 +41,8 @@ def _act(user: Dict[str, Any], catalog: str, schema: str, name: str, action: str
         return {"ok": r["ok"], "rows": r["rows"], "state": r["state"], "message": r["message"]}
     mviews.execute_statement({"action": action, "name": [view["catalog"], view["schema"], view["name"]], "if_exists": False},
                              user, view["catalog"])
+    if action == "drop":                         # = DROP MATERIALIZED VIEW: definition, refresh job and table together
+        return {"ok": True, "dropped": True}
     return {"ok": True, "paused": mviews.get_by_id(view["id"])["paused"]}
 
 
@@ -58,6 +60,6 @@ async def mview_get(catalog: str, schema: str, name: str, user: Dict[str, Any] =
 
 @router.post("/api/mviews/{catalog}/{schema}/{name}/{action}")
 async def mview_action(catalog: str, schema: str, name: str, action: str, user: Dict[str, Any] = Depends(get_current_user)):
-    if action not in ("refresh", "pause", "resume"):
+    if action not in ("refresh", "pause", "resume", "drop"):
         raise HTTPException(status_code=404, detail="Not found")
     return await _http(_act, user, catalog, schema, name, action)

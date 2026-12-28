@@ -335,7 +335,7 @@ def section3():
 def section4():
     import json as _json
     from fastapi.testclient import TestClient
-    from web import auth
+    from web import auth, mviews as mv, workflow
     import web.app as app_module
     print("4. routes and the catalog tree")
 
@@ -362,6 +362,15 @@ def section4():
     check("the owner refreshes it", r.status_code == 200 and r.json().get("ok") and r.json().get("rows") == 4, r.text[:200])
     check("pause and resume", A.post("/api/mviews/warehouse/sales/mva/pause").json().get("paused") is True
           and A.post("/api/mviews/warehouse/sales/mva/resume").json().get("paused") is False)
+    A.post("/api/sql/execute", json={"query": "CREATE MATERIALIZED VIEW warehouse.sales.gone AS SELECT 1 AS x"})
+    gone = mv.get("warehouse", "sales", "gone")
+    check("a reader may not delete a view", gone and U.post("/api/mviews/warehouse/sales/gone/drop").status_code == 403
+          and mv.get("warehouse", "sales", "gone"))
+    r = A.post("/api/mviews/warehouse/sales/gone/drop")
+    check("Delete view removes the view, its table and its job", r.status_code == 200 and r.json().get("dropped") is True
+          and mv.get("warehouse", "sales", "gone") is None and not os.path.exists(f"{WH}/sales/gone")
+          and workflow.get_job(mv.job_id_for(gone["id"])) is None, r.text[:200])
+    check("deleting it twice is 404", A.post("/api/mviews/warehouse/sales/gone/drop").status_code == 404)
     cats = A.get("/api/catalogs").json()
     cats = cats.get("catalogs", cats) if isinstance(cats, dict) else cats
     tables = {t["name"]: t for c in cats if c.get("id") == "warehouse" for sch in c.get("schemas", []) if sch["name"] == "sales"
