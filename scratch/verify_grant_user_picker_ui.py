@@ -17,6 +17,7 @@ api("POST", "/api/catalogs", {"name": "Lake", "id": "lake"})
 """
 BASE, STUDIO = _ui_studio.self_started("gpui", 8148, SETUP)
 FAIL = []
+DIALOGS = []
 def check(n, c, d=""):
     print(f"  [{'PASS' if c else 'FAIL'}] {n}" + (f" -> {str(d)[:300]}" if d and not c else ""))
     if not c: FAIL.append(n)
@@ -131,6 +132,35 @@ with sync_playwright() as p:
     names = page.locator("[data-testid=cat-perm-name]:visible").all_inner_texts()
     check("a typo is refused, nothing is stored", not any(n.strip().startswith("handtes1") and "handtest1" not in n for n in names), names)
     check("...with a message naming it", "No account named 'handtes1'" in page.content())
+    print("the dashboard permissions dialog")
+    page.evaluate("() => { const d = Alpine.$data(document.body); d.showCatalogPermissionsModal = false; }")
+    page.evaluate("async () => { const d = Alpine.$data(document.body); d.currentView = 'dashboards'; "
+                  "const r = await (await fetch('/api/dashboards', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({name: 'Picker board', description: ''})})).json(); "
+                  "await d.fetchDashboard((r.dashboard || r).id); await d.openPermissionsModal(); d.showGrantPermissionForm = true; }")
+    dbox = page.locator("[data-testid=dash-grant-user]:visible"); dbox.wait_for(timeout=10000)
+    dbox.fill("hand")
+    page.wait_for_function("() => [...document.querySelectorAll('[data-testid=dash-grant-user-option]')].filter(e => e.offsetParent).length === 2", timeout=10000)
+    dopts = page.locator("[data-testid=dash-grant-user-option]:visible")
+    check("typing in the dashboard dialog lists the matching accounts", sorted(t.split()[0] for t in dopts.all_inner_texts()) == ["handtest1", "handtest2"],
+          dopts.all_inner_texts())
+    dbox.press("Enter")
+    check("...Enter picks the first", dbox.input_value() == "handtest1", dbox.input_value())
+    page.locator("[data-testid=dash-grant-submit]:visible").click()
+    page.wait_for_function("() => (Alpine.$data(document.body).dashboardPermissions?.permissions || []).some(p => p.user === 'handtest1')", timeout=10000)
+    check("...and the grant is made for that account", True)
+    page.evaluate("() => { Alpine.$data(document.body).showGrantPermissionForm = true; }")
+    dbox.fill("handtes1"); dbox.press("Escape")
+    page.on("dialog", lambda d: (DIALOGS.append(d.message), d.dismiss()))
+    page.locator("[data-testid=dash-grant-submit]:visible").click()
+    try:          # page.wait_for_function lets Playwright deliver the alert; a plain time.sleep does not
+        page.wait_for_function("() => true", timeout=1000)
+        for _ in range(20):
+            if DIALOGS:
+                break
+            page.wait_for_timeout(250)
+    except Exception:
+        pass
+    check("a typo in the dashboard dialog is refused with a message", any("No account named 'handtes1'" in m for m in DIALOGS), DIALOGS)
     check("no JS errors", not errs, errs)
     b.close()
 print("ALL PASSED" if not FAIL else f"{len(FAIL)} FAILED: {FAIL}")

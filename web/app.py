@@ -6067,6 +6067,14 @@ async def grant_dashboard_permission(
         from web import groups
         if not groups.get_group(group):
             raise HTTPException(status_code=404, detail="That group does not exist.")
+    if user and not group:
+        from web import auth as _auth
+        account = _auth.get_user_by_username(user.strip())
+        if not account:      # a typed name used to be stored as it was: it then applied to nobody, or to a later account of that name
+            raise HTTPException(status_code=404, detail=f"No account named '{user.strip()[:64]}'.")
+        if account.get("role") == "external":
+            raise HTTPException(status_code=400, detail="Supplier accounts use the supplier portal; they cannot be given dashboard access.")
+        user = account["username"]
 
     success = grant_permission(
         dashboard_id=dashboard_id,
