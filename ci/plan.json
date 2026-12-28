@@ -141,6 +141,10 @@
    "extras": ""
   },
   {
+   "name": "mviews",
+   "extras": ""
+  },
+  {
    "name": "empty_schemas",
    "extras": ""
   },
@@ -689,6 +693,9 @@
   },
   {
    "name": "vector_search_ui"
+  },
+  {
+   "name": "mviews_ui"
   },
   {
    "name": "groups_ui"

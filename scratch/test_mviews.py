@@ -331,10 +331,49 @@ def section3():
     check("a change of the source refreshes the view", n == 3, (fired, n))
 
 
+def section4():
+    import json as _json
+    from fastapi.testclient import TestClient
+    from web import auth
+    import web.app as app_module
+    print("4. routes and the catalog tree")
+
+    def client(u):
+        C = TestClient(app_module.app, client=("203.0.113.7", 50000), raise_server_exceptions=False)
+        C.cookies.set(auth.COOKIE_NAME, auth.create_access_token(auth.get_user_by_username(u)))
+        return C
+    A, U = client("admin"), client("uwe")
+    r = U.get("/api/mviews/warehouse/sales/mva")
+    body = r.json() if r.status_code == 200 else {}
+    check("a reader gets the view's state", r.status_code == 200 and body.get("state") in ("ok", "new") and body.get("rows") is not None
+          and body.get("refresh", {}).get("mode") == "on_change" and body.get("can_manage") is False, (r.status_code, body))
+    check("...but not its query, sources or errors", not ({"query", "sources", "refreshes", "message"} & set(body))
+          and "sales.orders" not in r.text and "SELECT" not in r.text, body)
+    r = A.get("/api/mviews/warehouse/sales/mva")
+    body = r.json()
+    check("a manager also gets the query, the sources and the refreshes", body.get("can_manage") is True and "SELECT" in body.get("query", "")
+          and body.get("sources") == ["warehouse.sales.orders"] and body.get("refreshes") and "status" in body["refreshes"][0], body)
+    A.post("/api/sql/execute", json={"query": "CREATE MATERIALIZED VIEW fin.dbo.fv AS SELECT 1 AS x"})
+    check("someone who may not read the view gets 404", U.get("/api/mviews/fin/dbo/fv").status_code == 404)
+    check("an unknown view is 404", A.get("/api/mviews/warehouse/sales/nope").status_code == 404)
+    check("a reader may not refresh it", U.post("/api/mviews/warehouse/sales/mva/refresh").status_code == 403)
+    r = A.post("/api/mviews/warehouse/sales/mva/refresh")
+    check("the owner refreshes it", r.status_code == 200 and r.json().get("ok") and r.json().get("rows") == 4, r.text[:200])
+    check("pause and resume", A.post("/api/mviews/warehouse/sales/mva/pause").json().get("paused") is True
+          and A.post("/api/mviews/warehouse/sales/mva/resume").json().get("paused") is False)
+    cats = A.get("/api/catalogs").json()
+    cats = cats.get("catalogs", cats) if isinstance(cats, dict) else cats
+    tables = {t["name"]: t for c in cats if c.get("id") == "warehouse" for sch in c.get("schemas", []) if sch["name"] == "sales"
+              for t in sch.get("tables", [])}
+    check("the catalog tree marks a view", tables.get("mva", {}).get("materialized") is True
+          and not tables.get("orders", {}).get("materialized"), {k: v.get("materialized") for k, v in tables.items()})
+
+
 def main():
     section1()
     section2()
     section3()
+    section4()
 
 
 if __name__ == "__main__":

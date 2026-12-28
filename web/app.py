@@ -258,6 +258,8 @@ app.include_router(semantics_module.router)               # /api/semantics/* : b
 from web import quality as quality_module  # noqa: E402
 from web import vector_index as _vector_index_module  # noqa: E402
 app.include_router(_vector_index_module.router)           # /api/vector-indexes/* : search indexes of text columns (web/vector_index.py)
+from web import mviews_routes as _mviews_routes_module  # noqa: E402
+app.include_router(_mviews_routes_module.router)          # /api/mviews/* : the Refresh tab of a self-refreshing view (web/mviews.py)
 app.include_router(quality_module.router)                 # /api/quality/* : scheduled data quality checks of a table (web/quality.py)
 from web import dashboard_apps as dashboard_apps_module
 app.include_router(dashboard_apps_module.router)          # /api/dashboard-apps* + dashboard spec/widget edit : dashboards with pages and typed parameters (web/dashboard_apps.py)

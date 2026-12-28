@@ -2413,7 +2413,7 @@
                         <template x-for="tbl in schema.tables" :key="tbl.name">
                           <button @click="selectTable(schema.name, tbl.name, cat.id)" :class="selectedTable && selectedTable.table_name === tbl.name && (selectedTable.catalog || 'warehouse') === cat.id ? 'bg-slate-100 dark:bg-dbx-hover text-slate-900 dark:text-white border-l-2 border-dbx-blue' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-dbx-hover/50'" class="w-full flex items-center justify-between px-2 py-1 rounded text-left transition text-xs">
                             <div class="flex items-center space-x-1.5 truncate">
-                              <i class="ph" :class="tbl.is_federated ? (tbl.mount_type === 'postgres' ? 'ph-table text-indigo-600 dark:text-indigo-400' : (tbl.mount_type === 's3' ? 'ph-file-archive text-amber-600 dark:text-amber-400' : 'ph-table text-cyan-600 dark:text-cyan-400')) : 'ph-table text-emerald-600 dark:text-emerald-400'"></i>
+                              <i class="ph" :data-testid="tbl.materialized ? 'mview-icon' : null" :title="tbl.materialized ? 'Self-refreshing view: it refreshes itself' : null" :class="tbl.is_federated ? (tbl.mount_type === 'postgres' ? 'ph-table text-indigo-600 dark:text-indigo-400' : (tbl.mount_type === 's3' ? 'ph-file-archive text-amber-600 dark:text-amber-400' : 'ph-table text-cyan-600 dark:text-cyan-400')) : (tbl.materialized ? 'ph-arrows-clockwise text-sky-600 dark:text-sky-400' : 'ph-table text-emerald-600 dark:text-emerald-400')"></i>
                               <span class="truncate" x-text="tbl.name"></span>
                               <span x-show="['FAILING', 'ERROR'].includes(qcStateOf(cat.id, schema.name, tbl.name))" data-testid="quality-dot" :title="'Data quality: ' + qcStateOf(cat.id, schema.name, tbl.name)" :class="qcStateOf(cat.id, schema.name, tbl.name) === 'FAILING' ? 'bg-rose-500' : 'bg-amber-500'" class="inline-block h-2 w-2 shrink-0 rounded-full"></span>
                             </div>
@@ -2536,6 +2536,10 @@
                 <button @click="activeCatalogTab = 'quality'; loadQuality()" data-testid="tab-quality" :class="activeCatalogTab === 'quality' ? 'border-b-2 border-dbx-blue text-white' : 'text-slate-400 hover:text-slate-200'" class="py-2.5 transition flex items-center space-x-1.5">
                   <i class="ph ph-seal-check"></i>
                   <span>Quality</span>
+                </button>
+                <button x-show="mv.view" @click="activeCatalogTab = 'mview'; loadMview()" data-testid="tab-mview" :class="activeCatalogTab === 'mview' ? 'border-b-2 border-dbx-blue text-white' : 'text-slate-400 hover:text-slate-200'" class="py-2.5 transition flex items-center space-x-1.5">
+                  <i class="ph ph-arrows-clockwise"></i>
+                  <span>Refresh</span>
                 </button>
                 <button @click="activeCatalogTab = 'vector'; loadVectorIndexes()" data-testid="tab-vector" :class="activeCatalogTab === 'vector' ? 'border-b-2 border-dbx-blue text-white' : 'text-slate-400 hover:text-slate-200'" class="py-2.5 transition flex items-center space-x-1.5">
                   <i class="ph ph-magnifying-glass-plus"></i>
@@ -2806,6 +2810,37 @@
                           </div>
                         </div>
                       </div>
+                    </div>
+                  </template>
+                </div>
+                <div x-show="activeCatalogTab === 'mview' && mv.view" class="max-w-5xl space-y-3 text-xs" data-testid="mview-panel">
+                  <template x-if="mv.view">
+                    <div class="space-y-3">
+                      <p class="qc-text">This is a self-refreshing view: its owner's query writes it again <span x-text="mviewHow(mv.view.refresh)"></span>. Readers see it through their own rights, and the rules of its sources follow it.</p>
+                      <div class="border border-dbx-border rounded-lg bg-dbx-panel p-3 flex flex-wrap items-center gap-3">
+                        <span data-testid="mview-state" :class="{'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300': mv.view.state === 'ok', 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300': mv.view.state === 'failed', 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300': !['ok', 'failed'].includes(mv.view.state)}" class="px-2 py-0.5 rounded font-semibold uppercase text-[10px]" x-text="mv.view.state"></span>
+                        <span class="qc-text" data-testid="mview-rows" x-text="(mv.view.rows ?? 0) + ' rows'"></span>
+                        <span class="qc-text" x-show="mv.view.last_refresh_at" data-testid="mview-time" x-text="'refreshed ' + isoWhen(mv.view.last_refresh_at)"></span>
+                        <span class="qc-text" x-text="'owner ' + mv.view.owner"></span>
+                        <span class="flex-1"></span>
+                        <template x-if="mv.view.can_manage">
+                          <span class="flex gap-2">
+                            <button @click="mviewAct('refresh')" :disabled="mv.busy" data-testid="mview-refresh" class="px-2.5 py-1 rounded bg-dbx-blue text-white disabled:opacity-50">Refresh now</button>
+                            <button @click="mviewAct(mv.view.paused ? 'resume' : 'pause')" :disabled="mv.busy" data-testid="mview-pause" class="px-2.5 py-1 rounded border border-dbx-border qc-text disabled:opacity-50" x-text="mv.view.paused ? 'Resume' : 'Pause'"></button>
+                          </span>
+                        </template>
+                      </div>
+                      <div x-show="mv.error" class="text-rose-700 dark:text-rose-300" x-text="mv.error" data-testid="mview-error"></div>
+                      <p x-show="mv.view.note" class="text-amber-700 dark:text-amber-300" x-text="mv.view.note" data-testid="mview-note"></p>
+                      <template x-if="mv.view.can_manage">
+                        <div class="space-y-3">
+                          <p x-show="mv.view.message" class="text-rose-700 dark:text-rose-300" x-text="'Last refresh: ' + mv.view.message" data-testid="mview-message"></p>
+                          <div><div class="qc-text font-semibold mb-1">Query</div><pre class="qc-text font-mono whitespace-pre-wrap border border-dbx-border rounded p-2 bg-slate-50 dark:bg-slate-950" x-text="mv.view.query" data-testid="mview-query"></pre></div>
+                          <div><div class="qc-text font-semibold mb-1">Sources</div><ul class="list-disc pl-5 qc-text font-mono"><template x-for="src in mv.view.sources" :key="src"><li x-text="src" data-testid="mview-source"></li></template></ul></div>
+                          <div class="overflow-x-auto"><table class="w-full qc-text"><thead><tr class="text-left text-slate-500"><th class="py-1 pr-3">When</th><th class="py-1 pr-3">Result</th><th class="py-1 pr-3">Rows</th><th class="py-1">Why</th></tr></thead>
+                            <tbody><template x-for="(r, i) in mv.view.refreshes" :key="i"><tr class="border-t border-dbx-border" data-testid="mview-refresh-row"><td class="py-1 pr-3 whitespace-nowrap" x-text="isoWhen(r.at)"></td><td class="py-1 pr-3" x-text="r.status"></td><td class="py-1 pr-3" x-text="r.rows ?? ''"></td><td class="py-1" x-text="r.message"></td></tr></template></tbody></table></div>
+                        </div>
+                      </template>
                     </div>
                   </template>
                 </div>
@@ -19868,6 +19903,7 @@
         semDesc: { loading: false, error: '', data: null, edit: { description: '', synonyms: '', columns: {} }, saving: false, saved: false, ref: '' },
         embedTest: { testing: false, ok: false, message: '' },
         vx: { loading: false, error: '', data: null, ref: '', saving: false, column: '', model: '', timer: null },
+        mv: { view: null, ref: '', busy: false, error: '' },
         qc: { loading: false, error: '', data: null, ref: '', saving: false, running: false, scheduleSaved: false,
               form: { kind: 'row_count', column: '', min: '', max: '', max_pct: '', values: '', max_hours: '', condition: '', on_load: 'off' },
               sched: { kind: 'off', every: 6, time: '06:00', cron: '', enabled: true, notifications: [] } },
@@ -26550,6 +26586,43 @@
 
         vxPath(ref) { return '/api/vector-indexes/' + ref.split('.').map(encodeURIComponent).join('/'); },
 
+        mviewHow(r) {
+          if (!r) return '';
+          return r.mode === 'every' ? 'every ' + r.value : (r.mode === 'cron' ? "on the schedule '" + r.value + "'" : 'when one of its sources changes');
+        },
+        async loadMview() {
+          const ref = this.semTableRef();
+          const epoch = this.authEpoch;
+          if (this.mv.ref !== ref) { this.mv.view = null; this.mv.error = ''; }
+          this.mv.ref = ref;
+          if (!ref) return;
+          try {
+            const res = await fetch('/api/mviews/' + ref.split('.').map(encodeURIComponent).join('/'));
+            const data = await res.json().catch(() => ({}));
+            if (epoch !== this.authEpoch || ref !== this.semTableRef()) return;
+            this.mv.view = res.ok ? data : null;
+            if (!this.mv.view && this.activeCatalogTab === 'mview') this.activeCatalogTab = 'schema';
+          } catch (e) {
+            if (ref === this.semTableRef()) this.mv.view = null;
+          }
+        },
+        async mviewAct(action) {
+          const ref = this.mv.ref;
+          if (!ref || this.mv.busy) return;
+          this.mv.busy = true; this.mv.error = '';
+          try {
+            const res = await fetch('/api/mviews/' + ref.split('.').map(encodeURIComponent).join('/') + '/' + action, { method: 'POST' });
+            const data = await res.json().catch(() => ({}));
+            if (ref !== this.mv.ref) return;
+            if (!res.ok) this.mv.error = data.detail || 'That did not work.';
+            else if (action === 'refresh' && data.ok === false) this.mv.error = 'The refresh failed: ' + (data.message || '');
+            await this.loadMview();
+          } catch (e) {
+            this.mv.error = 'That did not work.';
+          } finally {
+            this.mv.busy = false;
+          }
+        },
         async loadVectorIndexes() {
           const ref = this.semTableRef();
           if (!ref) return;
@@ -26740,6 +26813,7 @@
                 this.loadQuality();
               }
               if (this.activeCatalogTab === 'vector') this.loadVectorIndexes();
+              this.loadMview();
               const catKey = catalog || 'warehouse';
               this.recordRecent('table', `${catKey}.${schemaName}.${tableName}`, tableName, `${catKey} > ${schemaName}`, {
                 catalog: catKey,

@@ -675,6 +675,13 @@ def scan_all_catalogs_and_tables(conn=None) -> Dict[str, Any]:
     """Scans all registered catalogs and external storage mounts, returning hierarchical Unity Catalog metadata."""
     catalogs = load_catalogs()
     result = []
+    mview_names = set()                  # self-refreshing views: marked in the tree (web/mviews.py)
+    try:
+        from web import mviews
+        if os.path.exists(mviews._db_path()):
+            mview_names = {(v["catalog"], v["schema"], v["name"]) for v in mviews.list_all()}
+    except Exception as e:
+        logger.warning(f"Could not list the self-refreshing views: {type(e).__name__}")
 
     # Discover registered models to include in Unity Catalog 3-level governance
     try:
@@ -741,7 +748,8 @@ def scan_all_catalogs_and_tables(conn=None) -> Dict[str, Any]:
                         "path": root,
                         "version": version,
                         "num_files": num_files,
-                        "size_bytes": total_size
+                        "size_bytes": total_size,
+                        "materialized": (cat_id, schema_name, table_name) in mview_names,
                     })
 
         # Schemas without tables yet (the New schema dialog, CREATE SCHEMA): every plain top-level folder that is no table itself
