@@ -124,7 +124,7 @@ This was the least accurate part of the earlier version: it gave DKW 9 out of 9.
 | Vector search | ✅ [`vector_search`][dbx-ai] | ✅ [Vector similarity functions][sf-vec] | ✅ `vector_search('c.s.t', 'column', 'text', k)` over a search index per text column, embeddings from the local model server; reader's rights, masks and row filters apply; SQL editor and Ask Data only (`web/vector_search_sql.py`) |
 | Predict with a registered model | ✅ [Batch inference by alias, or `ai_query` on a serving endpoint][dbx-mlc] | ✅ [Model methods called from SQL][sf-reg] | ⚠️ `predict` and `predict_score`: the model's own prediction or an error. Your own models run in a locked-down model runner, see below |
 | Choose a model version by alias | ✅ [For example `@Champion`][dbx-mlc] | ✅ [Own aliases plus DEFAULT, FIRST and LAST, also in SQL][sf-reg] | ✅ For example `@champion` |
-| Explain a prediction | ⚠️ [SHAP in AutoML notebooks, off by default][dbx-automl] | ✅ [Shapley values, also from SQL (the overview calls it a preview)][sf-explain] | ❌ `ai_explain` returns a recommendation text, or "No action required.". It does not explain the model |
+| Explain a prediction | ⚠️ [SHAP in AutoML notebooks, off by default][dbx-automl] | ✅ [Shapley values, also from SQL (the overview calls it a preview)][sf-explain] | ✅ `ai_explain` answers each input's SHAP contribution (tree models: xgboost, lightgbm, scikit-learn), also in notebooks; other models are refused |
 
 > **Predictions:** they come from the registered model, or you get an error. Your own scikit-learn, XGBoost and LightGBM models run in
 > the separate `model-runner` container (no network, no data, no keys), because loading a model file runs its code. Other libraries, ONNX
@@ -244,7 +244,7 @@ hours your team spends on running DKW.
 **Data Kiln Works claims that were wrong or too strong**
 - **Did not exist:** `ai_summarize`, `ai_translate`, `ai_analyze_sentiment`, `vector_search`, presigned links for volumes, column lineage in
   the lineage view, Ask Data's confidence score, stopping model serving when idle, and live dbt output.
-- **Did something else:** `ai_query` never called an LLM (it returned your own text as if it were an answer; then an error; since 2 December 2026 it asks a local LLM), `ai_classify` does not classify text and `ai_explain` does not explain a model.
+- **Did something else:** `ai_query` never called an LLM (it returned your own text as if it were an answer; then an error; since 2 December 2026 it asks a local LLM), `ai_classify` does not classify text and `ai_explain` did not explain a model (it returned a recommendation text; since 29 December 2026 it gives SHAP contributions of tree models).
   Predictions could come from a fixed formula without saying so (fixed later on 1 December 2026).
 - **Too strong:** high availability (one pod), `VERSION AS OF` (not in queries), SVG export (only PNG exists), nine custom colours (removed),
   the result cache (dashboards only), "100% PySpark syntax", and certifications that were "inherited" from the host.

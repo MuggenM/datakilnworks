@@ -91,9 +91,15 @@ def run_tests():
 
     print("\n--- 4. Testing ai_predict, ai_classify, ai_explain, ai_query ---")
     assert json.loads(con.execute(f"SELECT ai_predict('employee_turnover_predictor', {struct})").fetchone()[0])["demo"] is True
-    for fn in ("ai_classify", "ai_explain", "ai_query"):
+    for fn in ("ai_classify", "ai_query"):
         assert con.execute(f"SELECT {fn}('employee_turnover_predictor', {struct})").fetchone()[0].startswith("DEMO: "), fn
-    print("✓ all marked as a demo")
+    try:
+        con.execute(f"SELECT ai_explain('employee_turnover_predictor', {struct})").fetchall()
+    except duckdb.Error as exc:
+        assert "nothing to explain" in str(exc), exc
+    else:
+        raise AssertionError("ai_explain() explained a demo formula")
+    print("✓ all marked as a demo, and ai_explain refuses it")
 
     # -------------------------------------------------------------
     # 5. Train an Actual Scikit-Learn Model, Register in Unity Catalog,
@@ -141,6 +147,12 @@ def run_tests():
     assert str(row[2]) == "1", f"Expected risk_pred 1, got {row[2]}"
     print("✓ Model predicted safe customer as:", row[0], "with default probability:", row[1])
     print("✓ Model predicted high risk customer as:", row[2], "with default probability:", row[3])
+    ex = json.loads(con.execute(f"SELECT ai_explain('{trained_model_name}', {{'income': 22000, 'debt_to_income': 0.70, 'credit_score': 550}})").fetchone()[0])
+    assert ex["prediction"] == 1 and ex["explains"] == {"measure": "probability", "class": "1"}, ex
+    assert sorted(c["input"] for c in ex["contributions"]) == ["credit_score", "debt_to_income", "income"], ex
+    total = ex["base_value"] + sum(c["contribution"] for c in ex["contributions"])
+    assert abs(total - float(clf.predict_proba(pd.DataFrame([{"income": 22000, "debt_to_income": 0.70, "credit_score": 550}]))[0, 1])) < 1e-3, ex
+    print("✓ ai_explain: the forest's own contributions, adding up to its probability:", ex["contributions"])
 
     # -------------------------------------------------------------
     # 6. Test Batch Table Inference via SQL

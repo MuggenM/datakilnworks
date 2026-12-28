@@ -7,7 +7,8 @@ Provides the SQL AI and model functions:
 - ai_query(model_name, input_val)       -> VARCHAR a registered model's result; with an allowed LLM model (admins and power
                                           users, SQL editor only) the local LLM's answer: execute_sql rewrites the call
                                           to ai_query_llm('<token>', model, text) with this statement's budget (web/ai_llm.py)
-- ai_explain(model_name, features_json) -> VARCHAR recommendation text
+- ai_explain(model_name, features_json) -> VARCHAR JSON: the prediction and each input's SHAP contribution (tree models only;
+                                          computed in the model runner; other models and demo formulas are refused)
 A prediction that cannot be made fails the query; a sample model's result is marked DEMO.
 
 Works natively across local DuckDB queries, clustered compute nodes, and Monaco SQL Editor.
@@ -57,12 +58,12 @@ FUNCTIONS: Dict[str, str] = {"predict": "VARCHAR", "predict_score": "DOUBLE", "a
                               "ai_classify": "VARCHAR", "ai_explain": "VARCHAR", "ai_query": "VARCHAR"}
 
 
-def _score_many(name: str, features: List[Any]) -> Dict[str, Any]:
+def _score_many(name: str, features: List[Any], explain: bool = False) -> Dict[str, Any]:
     """The answers for several records of one model, in one call. An error must fail the query: a placeholder in a column (0.0,
     "UNKNOWN") reads like a prediction."""
     from web.serving import PredictionError, score_model
     try:
-        return score_model(name, {"dataframe_records": [parse_features(f) for f in features]})
+        return score_model(name, {"dataframe_records": [parse_features(f) for f in features]}, explain=explain)
     except PredictionError as e:
         raise PredictionError(f"No prediction from '{name}': {e}.") from None
 
@@ -96,7 +97,11 @@ def _value(function: str, res: Dict[str, Any], p: Dict[str, Any]) -> Any:
     if function == "ai_classify":
         return _pick(res, p, ["risk_tier", "alert_level", "label"], "label")
     if function == "ai_explain":
-        return _pick(res, p, ["recommendation"], "recommendation")
+        e = p["explanation"]
+        return json.dumps({"model_name": res["model_name"], "model_version": res["model_version"], "stage": res["stage"],
+                           "prediction": p["prediction"], "explains": {"measure": e["measure"], "class": e["class"]},
+                           "base_value": e["base_value"], "contributions": e["contributions"]},
+                          default=lambda v: float(v) if isinstance(v, decimal.Decimal) else str(v))
     return _pick(res, p, ["risk_tier", "alert_level", "score", "prediction"], "prediction")         # ai_query
 
 
@@ -116,7 +121,7 @@ def apply(function: str, calls: List[Tuple[Any, Any]]) -> List[Any]:
             from web.serving import resolve_model_and_version
             if not resolve_model_and_version(name)[0]:
                 raise ValueError(f"Model '{name[:100]}' not found. ai_query() only uses registered models; it does not call an LLM.")
-        res = _score_many(name, [calls[i][1] for i in rows])
+        res = _score_many(name, [calls[i][1] for i in rows], explain=function == "ai_explain")
         for i, p in zip(rows, res["predictions"]):
             out[i] = _value(function, res, p)
     return out
@@ -149,7 +154,8 @@ def ai_classify_scalar(model_name: str, features_input: Any) -> str:
 
 
 def ai_explain_scalar(model_name: str, features_input: Any) -> str:
-    """ai_explain(model, features): the recommendation text. It does not explain the model."""
+    """ai_explain(model, features): JSON with the model's prediction and each input's SHAP contribution, largest first; base_value +
+    the contributions = the model's output in `explains.measure`. Tree models only; anything else fails the query with the reason."""
     return apply("ai_explain", [(model_name, features_input)])[0]
 
 

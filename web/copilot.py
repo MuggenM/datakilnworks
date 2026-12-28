@@ -65,7 +65,7 @@ DUCKDB_FUNCTIONS = [
     {"name": "ai_predict", "signature": "ai_predict('model_name', json_object(...))", "detail": "MLflow Inference: Runs model prediction and returns JSON result with metadata", "snippet": "ai_predict('${1:model_name}', json_object('${2:key}', ${3:val}))"},
     {"name": "ai_score", "signature": "ai_score('model_name', json_object(...))", "detail": "MLflow Inference: Returns primary continuous probability/score as DOUBLE", "snippet": "ai_score('${1:model_name}', json_object('${2:key}', ${3:val}))"},
     {"name": "ai_classify", "signature": "ai_classify('model_name', json_object(...))", "detail": "MLflow Inference: Returns predicted category or risk tier as VARCHAR", "snippet": "ai_classify('${1:model_name}', json_object('${2:key}', ${3:val}))"},
-    {"name": "ai_explain", "signature": "ai_explain('model_name', json_object(...))", "detail": "Recommendation text; does not explain the model", "snippet": "ai_explain('${1:model_name}', json_object('${2:key}', ${3:val}))"},
+    {"name": "ai_explain", "signature": "ai_explain('model_name', json_object(...))", "detail": "JSON: the prediction and each input's contribution (tree models only)", "snippet": "ai_explain('${1:model_name}', json_object('${2:key}', ${3:val}))"},
     {"name": "ai_query", "signature": "ai_query('model_or_endpoint', json_object(...))", "detail": "A registered model's result; does not call an LLM", "snippet": "ai_query('${1:model_name}', json_object('${2:key}', ${3:val}))"}
 ]
 

@@ -36,7 +36,7 @@ Checked against the code on 2026-12-23: none of these existed yet. Items 1 to 3 
 | 8 | Self-refreshing views (**done**) | large | Databricks materialized views, Snowflake dynamic tables | Valuable, but touches governance, jobs and the catalog |
 | 9 | SQL write-back from dashboards (**dropped**, user decision 2026-12-27) | large | Databricks Apps forms | Dashboards stay read-only; inserting or changing records belongs in an app form (`proposals/app-write-back.md`), not in a dashboard |
 | 10 | Vector search (**done**) | large | Databricks Vector Search, Snowflake Cortex Search | Lets Ask Data find relevant rows and documents; new storage and extension |
-| 11 | Explaining predictions | large | Databricks model explanations (SHAP) | Mainly helps users of the model functions; heavy for the model runner |
+| 11 | Explaining predictions (**done** 2026-12-29: `ai_explain`, SHAP of tree models in the model runner) | large | Databricks model explanations (SHAP) | Mainly helps users of the model functions; heavy for the model runner |
 
 Recommended order: 1 to 3 as one batch (one gate run, one deployment), then 4 and 5, then the rest by need.
 
@@ -122,6 +122,8 @@ Editable table blocks on app pages only.
   with DuckDB's `vss` extension; the source table's access rules, masks and row filters apply to every result.
 
 ### 3.11 Explaining predictions (large)
+
+**Done 2026-12-29** (design `docs/superpowers/specs/2026-12-29-explaining-predictions-design.md`): tree models only; other kinds refused.
 
 - **What the user gets:** `ai_explain(model, features)` returns the inputs that moved the prediction most, with their contribution.
 - **How:** SHAP values in the model runner's worker (the model's own process, its memory limit), returned next to the prediction;

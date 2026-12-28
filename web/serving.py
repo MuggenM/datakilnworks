@@ -917,16 +917,18 @@ def _plain(value: Any) -> Any:
     return value
 
 
-def _score_with_trained_model(opened: Any, records: List[Dict[str, Any]], selected_version: Dict[str, Any]) -> List[Dict[str, Any]]:
+def _score_with_trained_model(opened: Any, records: List[Dict[str, Any]], selected_version: Dict[str, Any],
+                              explain: bool = False) -> List[Dict[str, Any]]:
     """The model's own predictions from the model runner, or PredictionError. Only what the model itself returns: a probability comes
-    from predict_proba (a decision value is none), and without one there is no confidence and no alert level."""
+    from predict_proba (a decision value is none), and without one there is no confidence and no alert level. With `explain` each
+    prediction also carries its SHAP explanation (computed in the runner's worker; refused there with a fixed text)."""
     from web import model_runner_client
 
     names = None
     if isinstance(selected_version.get("signature"), dict):
         inputs = selected_version["signature"].get("inputs")
         names = [i["name"] for i in inputs if isinstance(i, dict) and "name" in i] if isinstance(inputs, list) else None
-    answer = model_runner_client.predict(opened, records, names or None)
+    answer = model_runner_client.predict(opened, records, names or None, explain=explain)
     _require_inputs(records, answer["features"] or names or list(dict.fromkeys(k for rec in records for k in rec)))
     preds, probs = answer["predictions"], answer["probabilities"]
 
@@ -952,6 +954,13 @@ def _score_with_trained_model(opened: Any, records: List[Dict[str, Any]], select
             "recommendation": f"Model prediction: {value}" + (f" (probability {prob})" if prob is not None else ""),
             "input_features": rec
         })
+        if explain:
+            e = answer["explanations"][idx]
+            contributions = [{"input": name, "value": rec.get(name), "contribution": float(c)}
+                             for name, c in zip(answer["explain_inputs"], e["values"])]
+            contributions.sort(key=lambda c: abs(c["contribution"]), reverse=True)
+            results[-1]["explanation"] = {"base_value": float(e["base"]), "measure": e["measure"], "class": e["class"],
+                                          "contributions": contributions}
     return results
 
 
@@ -987,7 +996,8 @@ def _demo_predictions(name: str, records: List[Dict[str, Any]]) -> List[Dict[str
 def score_model(
     model_name: str,
     payload: Dict[str, Any],
-    version: Optional[int] = None
+    version: Optional[int] = None,
+    explain: bool = False
 ) -> Dict[str, Any]:
     """Scores records (MLflow's split / records, `inputs`, `instances`) with the registered model. The model's own prediction for every
     record or an error: ValueError = no such model, PredictionError = it gave none. Only the sample models are formulas ("demo")."""
@@ -1017,13 +1027,15 @@ def score_model(
 
     opened = _open_model_artifact(selected_version, clean_model_name)
     demo = opened is None and (clean_model_name, selected_version.get("run_id")) in DEMO_VERSIONS
+    if demo and explain:
+        raise PredictionError(f"{clean_model_name} is a demo formula, not a trained model: there is nothing to explain")
     if demo:
         predictions = _demo_predictions(clean_model_name, records)
     elif opened is None:
         raise PredictionError("no model file was found for this version")
     else:
         with opened:
-            predictions = _score_with_trained_model(opened, records, selected_version)
+            predictions = _score_with_trained_model(opened, records, selected_version, explain)
 
     elapsed_ms = round((time.perf_counter() - start_time) * 1000, 2)
     now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
