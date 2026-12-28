@@ -301,7 +301,21 @@ def get_cached_result(cache_key: str) -> Optional[Dict[str, Any]]:
             del QUERY_CACHE[cache_key]
     return None
 
-def cache_result(cache_key: str, result: Dict[str, Any], ttl: int = CACHE_TTL_SECONDS):
+def drop_cached_for(table_ref: str) -> int:
+    """Drops every cached result whose query names this table (an app form just wrote to it). Matches the table's own name as a
+    word, so `finance.budget` drops `... FROM warehouse.finance.budget` and keeps `... other_budget_table`."""
+    import re as _re
+    name = (table_ref or "").split(".")[-1].lower()
+    if not name:
+        return 0
+    pat = _re.compile(r"(?<![A-Za-z0-9_])" + _re.escape(name) + r"(?![A-Za-z0-9_])")
+    gone = [k for k, v in list(QUERY_CACHE.items()) if pat.search((v.get("query") or "").lower())]
+    for k in gone:
+        QUERY_CACHE.pop(k, None)
+    return len(gone)
+
+
+def cache_result(cache_key: str, result: Dict[str, Any], ttl: int = CACHE_TTL_SECONDS, query: Optional[str] = None):
     """Store query result in cache with TTL."""
     # Evict oldest entries if cache is full
     if len(QUERY_CACHE) >= MAX_CACHE_SIZE:
@@ -312,7 +326,8 @@ def cache_result(cache_key: str, result: Dict[str, Any], ttl: int = CACHE_TTL_SE
     QUERY_CACHE[cache_key] = {
         'result': result,
         'timestamp': time.time(),
-        'ttl': ttl
+        'ttl': ttl,
+        'query': query or "",
     }
     logger.info(f"Cache STORED key {cache_key[:8]}... (entries: {len(QUERY_CACHE)})")
 
@@ -418,7 +433,8 @@ def list_dashboard_shares(dashboard_id: Optional[str] = None) -> List[Dict[str, 
 
     return sorted(shares, key=lambda x: x["created_at"], reverse=True)
 
-def execute_widget_query(conn, query: str, params: Optional[Dict[str, Any]] = None, principal=None, bound: bool = False) -> Dict[str, Any]:
+def execute_widget_query(conn, query: str, params: Optional[Dict[str, Any]] = None, principal=None, bound: bool = False,
+                         use_cache: bool = True) -> Dict[str, Any]:
     """
     Runs a widget query for `principal` (a user dict or Principal). A missing principal means least privilege, never
     admin. The result cache is keyed by the set of masks the query ran under, so a result computed for an exempt
@@ -447,7 +463,7 @@ def execute_widget_query(conn, query: str, params: Optional[Dict[str, Any]] = No
         return {"success": False, "query_id": None, "query_executed": resolved_query, "columns": [], "rows": [], "row_count": 0,
                 "elapsed_ms": 0, "error": gov.blocked, "governance_blocked": gov.blocked_by_policy, "from_cache": False, "masked_columns": []}
     cache_key = get_cache_key(query, params, gateway.fingerprint(gov))
-    cached = get_cached_result(cache_key)
+    cached = get_cached_result(cache_key) if use_cache else None
     if cached:
         cached['from_cache'] = True
         return cached
@@ -474,8 +490,9 @@ def execute_widget_query(conn, query: str, params: Optional[Dict[str, Any]] = No
             "masked_columns": gateway.masked_columns_payload(gov)
         }
 
-        # Cache the result
-        cache_result(cache_key, result)
+        # Cache the result (an editable table never is: a stale row would make the next edit a false conflict)
+        if use_cache:
+            cache_result(cache_key, result, query=resolved_query)
         return result
     except Exception as e:
         elapsed_ms = round((time.perf_counter() - start) * 1000, 2)

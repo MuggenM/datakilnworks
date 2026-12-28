@@ -354,6 +354,133 @@ def rights():
     check("...deleting a row the viewer cannot see is refused", go(dl, users["carol"], {"key": {"id": 2}, "before": {}}).get("status") == 403)
     row_filters.delete_row_policy(rp["id"], "admin")
 
+    routes(users)
+
+
+def routes(users):
+    import json, uuid
+    from fastapi.testclient import TestClient
+    from web import auth, groups
+    import web.app as app_module
+    print("5. routes and app rules")
+    with auth.get_db_connection() as c:
+        c.execute("UPDATE users SET must_change_password = 0")
+    tok = lambda u: {"Authorization": "Bearer " + auth.create_access_token(auth.get_user_by_username(u))}
+    C = TestClient(app_module.app, client=("203.0.113.9", 50000))
+    C.cookies.set(auth.COOKIE_NAME, auth.create_access_token(auth.get_user_by_username("admin")))
+    U = TestClient(app_module.app, client=("203.0.113.10", 50000))      # no cookie: the bearer token decides who calls
+    plain = C.post("/api/dashboards", json={"name": "Plain", "description": ""}).json()
+    pid = (plain.get("dashboard") or plain)["id"]
+    fdef = {"target": "warehouse.finance.budget", "mode": "insert",
+            "fields": [{"column": "line_id", "type": "integer", "required": True}, {"column": "reason", "type": "text"}],
+            "fixed": {"submitted_by": "$user"}}
+    r = C.post(f"/api/dashboards/{pid}/widgets", json={"title": "F", "type": "form", "query": "", "form": fdef})
+    check("a form on a dashboard without pages is refused", r.status_code == 400 and "page" in r.text, (r.status_code, r.text[:200]))
+    app = C.post("/api/dashboard-apps", json={"name": "Budget app"}).json()
+    aid = (app.get("dashboard") or app)["id"]
+    r = C.post(f"/api/dashboards/{aid}/widgets", json={"title": "Add line", "type": "form", "query": "", "form": fdef})
+    check("a form on an app page is saved", r.status_code == 200 and r.json().get("form", {}).get("mode") == "insert", (r.status_code, r.text[:300]))
+    fid = r.json().get("id")
+    r = C.post(f"/api/dashboards/{aid}/widgets", json={"title": "Bad", "type": "form", "query": "", "form": dict(fdef, target="warehouse.finance.nope")})
+    check("a form on a missing table is refused", r.status_code == 400, (r.status_code, r.text[:200]))
+    from web.dashboard_permissions import grant_permission
+    grant_permission(aid, user="dave", level="editor", granted_by="admin")
+    grant_permission(aid, user="carol", level="viewer", granted_by="admin")
+    grant_permission(aid, user="erin", level="viewer", granted_by="admin")
+    sales = dict(fdef, target="sales.dbo.orders", fields=[{"column": "id", "type": "integer", "required": True}], fixed={})
+    r = U.put(f"/api/dashboards/{aid}/widgets/{fid}", headers=tok("dave"), json={"title": "Renamed"})
+    check("an editor can change other parts of a form they could not have made", r.status_code == 200, (r.status_code, r.text[:200]))
+    r = U.post(f"/api/dashboards/{aid}/widgets", headers=tok("dave"), json={"title": "Sales", "type": "form", "query": "", "form": sales})
+    check("an author without WRITE on the target cannot add a form for it", r.status_code == 403, (r.status_code, r.text[:200]))
+    r = U.put(f"/api/dashboards/{aid}/widgets/{fid}", headers=tok("dave"), json={"form": dict(fdef, allow_subject_writes=True)})
+    check("a non-admin cannot switch on writes from limited access", r.status_code == 403, (r.status_code, r.text[:200]))
+    r = C.put(f"/api/dashboards/{aid}/widgets/{fid}", json={"form": dict(fdef, allow_subject_writes=True)})
+    check("...an admin can", r.status_code == 200 and r.json()["form"]["allow_subject_writes"] is True, (r.status_code, r.text[:200]))
+    r = U.put(f"/api/dashboards/{aid}/widgets/{fid}", headers=tok("dave"), json={"title": "Renamed again"})
+    check("...and it survives an editor's later save", r.status_code == 200 and r.json()["form"]["allow_subject_writes"] is True, r.text[:200])
+    r = C.put(f"/api/dashboards/{aid}/widgets/{fid}", json={"form": fdef})
+
+    upd = {"target": "warehouse.finance.budget", "mode": "update", "key": ["line_id"], "fields": [{"column": "reason", "type": "text"}]}
+    ru = C.post(f"/api/dashboards/{aid}/widgets", json={"title": "Edit line", "type": "form", "query": "", "form": upd})
+    uid_ = ru.json().get("id")
+    rt = C.post(f"/api/dashboards/{aid}/widgets", json={"title": "Lines", "type": "editable_table",
+                "query": "SELECT line_id, reason FROM warehouse.finance.budget", "edit_form": uid_})
+    check("an editable table naming its update form is saved", rt.status_code == 200 and rt.json().get("edit_form") == uid_, (rt.status_code, rt.text[:300]))
+    tid = rt.json().get("id")
+    r = C.post(f"/api/dashboards/{aid}/widgets", json={"title": "Bad table", "type": "editable_table", "query": "SELECT 1", "edit_form": fid})
+    check("...one that edits with an insert form is refused", r.status_code == 400, (r.status_code, r.text[:200]))
+    r = C.delete(f"/api/dashboards/{aid}/widgets/{uid_}")
+    check("a form that an editable table uses cannot be deleted", r.status_code == 409, (r.status_code, r.text[:200]))
+    r = C.put(f"/api/dashboards/{aid}/spec", json={"pages": []})
+    check("removing the app's pages is refused while it has forms", r.status_code == 400, (r.status_code, r.text[:200]))
+
+    g = U.get(f"/api/dashboard-apps/{aid}/forms/{fid}", headers=tok("carol"))
+    gj = g.json()
+    check("the form's description for a viewer has the fields, not the fixed columns", g.status_code == 200
+          and [f["column"] for f in gj.get("fields", [])] == ["line_id", "reason"] and "fixed" not in gj and "submitted_by" not in g.text, g.text[:300])
+    check("...a viewer who may write the default catalog can submit", gj.get("can_submit") is True, gj)
+    gs = C.post(f"/api/dashboards/{aid}/widgets", json={"title": "Sales", "type": "form", "query": "", "form": sales}).json()
+    g2 = U.get(f"/api/dashboard-apps/{aid}/forms/{gs['id']}", headers=tok("dave")).json()
+    check("...one without WRITE gets the reason", g2.get("can_submit") is False and "may not write" in (g2.get("reason") or ""), g2)
+    check("the description of a form on an app the caller cannot see is 404",
+          U.get(f"/api/dashboard-apps/{aid}/forms/{fid}", headers=tok("frank")).status_code == 404)
+
+    def sub(u, body, wid=None, **kw):
+        return U.post(f"/api/dashboard-apps/{aid}/forms/{wid or fid}/submit", headers=tok(u), json=body, **kw)
+    r = sub("carol", {"request_id": str(uuid.uuid4()), "values": {"line_id": 500, "reason": "via route"}})
+    check("a viewer submits through the route", r.status_code == 200 and r.json().get("rows") == 1, (r.status_code, r.text[:200]))
+    r = sub("dave", {"request_id": str(uuid.uuid4()), "values": {"id": 501}}, wid=gs["id"])
+    check("...a form on a table the viewer may not write is 403", r.status_code == 403, (r.status_code, r.text[:200]))
+    r = U.post(f"/api/dashboard-apps/{aid}/forms/{fid}/submit?dry_run=1", headers=tok("carol"),
+               json={"request_id": str(uuid.uuid4()), "values": {"line_id": 502}})
+    check("Test as me (dry run) writes nothing", r.status_code == 200 and r.json().get("dry_run")
+          and not any(x["line_id"] == 502 for x in rows()), r.text[:200])
+    r = U.post(f"/api/dashboard-apps/{aid}/forms/{fid}/submit", headers=dict(tok("carol"), **{"Content-Type": "text/plain"}),
+               content=json.dumps({"request_id": str(uuid.uuid4()), "values": {"line_id": 503}}))
+    check("a body that is not JSON is 415", r.status_code == 415, (r.status_code, r.text[:200]))
+    r = U.post(f"/api/dashboard-apps/{aid}/forms/{fid}/submit", headers=dict(tok("carol"), **{"Content-Type": "application/json"}),
+               content=json.dumps({"request_id": str(uuid.uuid4()), "values": {"line_id": 504, "reason": "x" * 300000}}))
+    check("a body over 256 KB is 413", r.status_code == 413, (r.status_code, r.text[:200]))
+    r = C.post(f"/api/dashboard-apps/{aid}/forms/{fid}/submit", headers={"Origin": "https://evil.example"},
+               json={"request_id": str(uuid.uuid4()), "values": {"line_id": 505}})
+    check("a cross-site POST with the session cookie is refused", r.status_code == 403 and not any(x["line_id"] == 505 for x in rows()),
+          (r.status_code, r.text[:200]))
+    r = U.post(f"/api/dashboard-apps/{pid}/forms/{fid}/submit", headers=tok("carol"), json={"request_id": str(uuid.uuid4()), "values": {}})
+    check("submitting to a form of another dashboard is 404", r.status_code == 404, (r.status_code, r.text[:200]))
+
+    from web import dashboards as dmod
+    dmod.cache_result("k-budget", {"rows": []}, query="SELECT * FROM warehouse.finance.budget")
+    dmod.cache_result("k-other", {"rows": []}, query="SELECT * FROM warehouse.finance.other_budget_table")
+    sub("carol", {"request_id": str(uuid.uuid4()), "values": {"line_id": 506}})
+    check("a write drops cached results that read the table", dmod.get_cached_result("k-budget") is None, list(dmod.QUERY_CACHE)[:5])
+    check("...and keeps the others", dmod.get_cached_result("k-other") is not None)
+    rt2 = C.get(f"/api/dashboards/{aid}").json()
+    tab = next((w for w in rt2.get("widgets", []) if w["id"] == tid), {})
+    check("an editable table gets its rows", tab.get("result", {}).get("rows") is not None, str(tab)[:300])
+    check("...and is never served from the cache", C.get(f"/api/dashboards/{aid}").json() and
+          not next((w for w in C.get(f"/api/dashboards/{aid}").json()["widgets"] if w["id"] == tid), {}).get("result", {}).get("from_cache"))
+
+    lim_ok = True
+    for i in range(31):
+        r = sub("erin", {"request_id": str(uuid.uuid4()), "values": {"line_id": 700 + i}}, wid=None)
+        if i < 30 and r.status_code != 200:
+            lim_ok = False
+    check("the 31st submit in a minute is 429", lim_ok and r.status_code == 429, (r.status_code, r.text[:200]))
+
+    cl = U.post(f"/api/dashboard-apps/{aid}/clone", headers=tok("dave"), json={"name": "Dave's copy"})
+    cj = cl.json()
+    new = (cj.get("dashboard") or cj)
+    kinds = [w["type"] for w in new.get("widgets", [])]
+    check("a clone leaves out the forms the cloner cannot write, and says so", cl.status_code == 200 and "Sales" in (cj.get("left_out") or [])
+          and kinds.count("form") == 2, (cl.status_code, cj.get("left_out"), kinds))
+
+    from web.portal_apps import validate_portal_app
+    try:
+        validate_portal_app(next(d for d in dmod.load_dashboards_store() if d["id"] == aid))
+        check("an app with a form cannot be released on the portal", False)
+    except ValueError:
+        check("an app with a form cannot be released on the portal", True)
+
 
 def json_dump(x):
     import json

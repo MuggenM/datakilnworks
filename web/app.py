@@ -5607,6 +5607,9 @@ class WidgetPayload(BaseModel):
     page: Optional[str] = None               # page id, for a dashboard with pages (an app)
     markdown: Optional[str] = None           # body of a `text` widget
     filter_dimension: Optional[str] = None   # clicking a chart sets this parameter / filter
+    form: Optional[Dict[str, Any]] = None    # a Form block's definition (web/app_forms.py; apps only)
+    edit_form: Optional[str] = None          # an Editable table's update / upsert form
+    delete_form: Optional[str] = None        # ... and its delete form
 
 @app.post("/api/dashboards/{dashboard_id}/widgets")
 async def add_widget(dashboard_id: str, payload: WidgetPayload, request: Request):
@@ -5640,7 +5643,10 @@ async def add_widget(dashboard_id: str, payload: WidgetPayload, request: Request
         new_widget["markdown"] = payload.markdown
     if payload.filter_dimension:
         new_widget["filter_dimension"] = payload.filter_dimension
-    if target.get("pages") or target.get("parameters") or payload.type == "text":
+    for k in ("form", "edit_form", "delete_form"):
+        if getattr(payload, k) is not None:
+            new_widget[k] = getattr(payload, k)
+    if target.get("pages") or target.get("parameters") or payload.type in ("text",) + da.FORM_TYPES:
         # An app's widgets are validated like a saved spec (page exists, parameters declared, one read-only query).
         if target.get("pages") and not new_widget.get("page"):
             new_widget["page"] = target["pages"][0]["id"]
@@ -5650,6 +5656,7 @@ async def add_widget(dashboard_id: str, payload: WidgetPayload, request: Request
             raise HTTPException(status_code=400, detail=str(e))
         if len(target.get("widgets", [])) >= da.MAX_WIDGETS:
             raise HTTPException(status_code=400, detail=f"An app can have at most {da.MAX_WIDGETS} widgets.")
+        da.form_rules(target.get("widgets", []), target.get("widgets", []) + [new_widget], target.get("pages"), current_user)
 
     if "widgets" not in target:
         target["widgets"] = []
@@ -5671,6 +5678,9 @@ async def delete_widget(dashboard_id: str, widget_id: str, request: Request):
     if not target:
         raise HTTPException(status_code=404, detail="Dashboard not found")
 
+    users = da.form_users(target.get("widgets", []), widget_id)
+    if users:
+        raise HTTPException(status_code=409, detail=f"The editable table '{users[0]}' uses this form: change or delete that table first.")
     target["widgets"] = [w for w in target.get("widgets", []) if w["id"] != widget_id]
     save_dashboards_store(dashboards)
     return {"success": True, "deleted_widget_id": widget_id}
@@ -5908,6 +5918,8 @@ async def restore_dashboard_version(
     if "portal" in current:
         dashboard_config["portal"] = current["portal"]
     da._portal_rule(dashboard_config)
+    old = next((d for d in load_dashboards_store() if d["id"] == dashboard_id), {}) or {}
+    da.form_rules(old.get("widgets", []), dashboard_config.get("widgets", []), dashboard_config.get("pages"), current_user)
 
     dashboards = load_dashboards_store()
     for i, d in enumerate(dashboards):

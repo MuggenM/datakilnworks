@@ -835,3 +835,42 @@ def _submit(dash_id: str, wid: str, widget: Dict[str, Any], user: Dict[str, Any]
     version = int((DeltaTable(location, storage_options=opts) if opts else DeltaTable(location)).version())
     return {"success": True, "mode": mode, "rows": rows, "version": version,
             "message": f"Saved: 1 row {verb}. The table is now at version {version}."}
+
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Rules at save time and the submit rate
+# --------------------------------------------------------------------------------------------------------------------
+
+RATE_PER_MINUTE = 30
+_RATE: Dict[Tuple[str, str, str], List[float]] = {}
+_RATE_GUARD = threading.Lock()
+
+
+def allow_rate(username: str, dash_id: str, wid: str) -> bool:
+    now = time.time()
+    key = (username, dash_id, wid)
+    with _RATE_GUARD:
+        hits = [t for t in _RATE.get(key, []) if now - t < 60]
+        if len(hits) >= RATE_PER_MINUTE:
+            _RATE[key] = hits
+            return False
+        hits.append(now)
+        _RATE[key] = hits
+        return True
+
+
+def check_forms(before: List[Dict[str, Any]], after: List[Dict[str, Any]], user: Dict[str, Any]) -> None:
+    """Every NEW or CHANGED form must point at a table the saving user may write; only an admin switches on writes from limited
+    access (a non-admin's save keeps an existing switch, never sets it). FormError / FormRefused."""
+    prev = {w.get("id"): w for w in before or []}
+    for w in after:
+        if w.get("type") != "form":
+            continue
+        p = prev.get(w.get("id"))
+        p_form = (p or {}).get("form") if (p or {}).get("type") == "form" else None
+        if p_form != w.get("form"):
+            clean_form(w, user)
+        if (w.get("form") or {}).get("allow_subject_writes") and user.get("role") != "admin" \
+                and not (p_form or {}).get("allow_subject_writes"):
+            raise FormRefused("Only an administrator can let users with limited access (masked columns, row filters) write through a form.")
