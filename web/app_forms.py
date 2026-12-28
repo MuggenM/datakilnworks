@@ -255,8 +255,11 @@ def literal(delta_type: str, value: Any) -> str:
     if kind == "date":
         return f"CAST('{value.isoformat()}' AS DATE)"
     if kind == "timestamp":
-        v = value.astimezone(datetime.timezone.utc).replace(tzinfo=None) if value.tzinfo else value
-        return f"CAST('{v.isoformat(sep=' ')}' AS TIMESTAMP)"
+        # delta-rs cannot compare a CAST(... AS TIMESTAMP) with a time-zone column; an ISO text literal it casts itself
+        if delta_type == "timestamp":
+            v = value.astimezone(datetime.timezone.utc) if value.tzinfo else value.replace(tzinfo=datetime.timezone.utc)
+            return "'" + v.replace(tzinfo=None).isoformat() + "Z'"
+        return "'" + (value.replace(tzinfo=None) if value.tzinfo else value).isoformat() + "'"
     raise FormError("This column type cannot be compared.")
 
 
@@ -456,3 +459,289 @@ def clean_editable(w: Dict[str, Any], form_ids: Dict[str, str]) -> Dict[str, Any
             raise FormError("The editable table's delete form must be a delete form.")
         out["delete_form"] = delete
     return out
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Request ids (a double click or a retry writes once)
+# --------------------------------------------------------------------------------------------------------------------
+
+import json
+import os
+import sqlite3
+import threading
+import time
+import uuid
+
+REQUEST_DAYS = 7
+_UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+_FORM_LOCKS: Dict[Tuple[str, str], threading.Lock] = {}
+_FORM_LOCKS_GUARD = threading.Lock()
+
+
+def _db_path() -> str:
+    wh = os.getenv("WAREHOUSE_DIR", "/workspace/warehouse")
+    return os.path.join(wh, ".metadata", "app_forms.db")
+
+
+def _conn() -> sqlite3.Connection:
+    os.makedirs(os.path.dirname(_db_path()), exist_ok=True)
+    c = sqlite3.connect(_db_path(), timeout=30)
+    c.execute("""CREATE TABLE IF NOT EXISTS form_requests (
+        dashboard_id TEXT NOT NULL, widget_id TEXT NOT NULL, username TEXT NOT NULL, request_id TEXT NOT NULL,
+        answer TEXT NOT NULL, created_at REAL NOT NULL,
+        PRIMARY KEY (dashboard_id, widget_id, username, request_id))""")
+    return c
+
+
+def init_db() -> None:
+    _conn().close()
+
+
+def prune() -> int:
+    """Drops request ids older than REQUEST_DAYS (called from the cron loop)."""
+    if not os.path.exists(_db_path()):
+        return 0
+    with _conn() as c:
+        return c.execute("DELETE FROM form_requests WHERE created_at < ?", (time.time() - REQUEST_DAYS * 86400,)).rowcount
+
+
+def _stored_answer(dash_id: str, wid: str, username: str, rid: str) -> Optional[Dict[str, Any]]:
+    if not os.path.exists(_db_path()):
+        return None
+    with _conn() as c:
+        row = c.execute("SELECT answer FROM form_requests WHERE dashboard_id = ? AND widget_id = ? AND username = ? AND request_id = ?",
+                        (dash_id, wid, username, rid)).fetchone()
+    return json.loads(row[0]) if row else None
+
+
+def _store_answer(dash_id: str, wid: str, username: str, rid: str, answer: Dict[str, Any]) -> None:
+    with _conn() as c:
+        c.execute("INSERT OR REPLACE INTO form_requests VALUES (?, ?, ?, ?, ?, ?)",
+                  (dash_id, wid, username, rid, json.dumps(answer), time.time()))
+
+
+def _lock_for(dash_id: str, wid: str) -> threading.Lock:
+    with _FORM_LOCKS_GUARD:
+        return _FORM_LOCKS.setdefault((dash_id, wid), threading.Lock())
+
+
+def _audit(user: Dict[str, Any], action: str, detail: Dict[str, Any]) -> None:
+    try:
+        from web.governance import store
+        c = store.get_db()
+        try:
+            store.write_audit(c, user.get("username") or "?", action, detail.get("table"), detail)
+            c.commit()
+        finally:
+            c.close()
+    except Exception as exc:
+        logger.warning("app form audit not written: %s", type(exc).__name__)
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# The write
+# --------------------------------------------------------------------------------------------------------------------
+
+def _natural(name: str, dtype: str, required: bool) -> Dict[str, Any]:
+    return {"column": name, "label": name, "type": _field_type_for(dtype) or "text", "required": required, "max_length": MAX_TEXT}
+
+
+def _fixed_value(var: Any, dtype: str, dash_id: str, wid: str, user: Dict[str, Any], name: str) -> Any:
+    if var == "$user":
+        return user.get("username") or ""
+    if var == "$app":
+        return dash_id
+    if var == "$form":
+        return wid
+    if var == "$now":
+        now = datetime.datetime.now(datetime.timezone.utc)
+        return now.date() if _kind(dtype) == "date" else (now if dtype == "timestamp" else now.replace(tzinfo=None))
+    return parse_value(_natural(name, dtype, False), dtype, var)
+
+
+def _expr(dtype: str, col: str, value: Any):
+    import pyarrow as pa
+    import pyarrow.dataset as ds
+    if value is None:
+        return ds.field(col).is_null()
+    if _kind(dtype) == "timestamp" and getattr(value, "tzinfo", None) is None and dtype == "timestamp":
+        value = value.replace(tzinfo=datetime.timezone.utc)
+    return ds.field(col) == pa.scalar(value)
+
+
+def _count(dt, conditions: List[Tuple[str, str, Any]]) -> int:
+    expr = None
+    for col, dtype, value in conditions:
+        e = _expr(dtype, col, value)
+        expr = e if expr is None else (expr & e)
+    return dt.to_pyarrow_dataset().count_rows(filter=expr) if expr is not None else dt.to_pyarrow_dataset().count_rows()
+
+
+def _is_conflict(exc: Exception) -> bool:
+    text = f"{type(exc).__name__} {exc}".lower()
+    return "commitfailed" in text or "conflict" in text or "concurrent" in text
+
+
+def _governance(user: Dict[str, Any], form: Dict[str, Any], cols, mode: str, key_vals: Dict[str, Any],
+                new_row: Dict[str, Any]) -> None:
+    """Rights and governance for this write (filled in by the governance step)."""
+    return None
+
+
+def submit(dashboard: Dict[str, Any], widget: Dict[str, Any], user: Dict[str, Any], body: Any, dry_run: bool = False) -> Dict[str, Any]:
+    """One submit of a Form block as `user`: checks, then one Delta commit (or nothing, `dry_run`). FormError on refusal."""
+    dash_id, wid = str(dashboard.get("id")), str(widget.get("id"))
+    username = user.get("username") or ""
+    target = str((widget.get("form") or {}).get("target") or "")
+    try:
+        if not isinstance(body, dict) or set(body) - {"values", "key", "before", "request_id"}:
+            raise FormError("The request is not a form submission.")
+        rid = str(body.get("request_id") or "")
+        if not _UUID_RE.fullmatch(rid):
+            raise FormError("The request needs a request id.")
+        if not dry_run:
+            stored = _stored_answer(dash_id, wid, username, rid)
+            if stored is not None:
+                return stored
+        with _lock_for(dash_id, wid):
+            if not dry_run:
+                stored = _stored_answer(dash_id, wid, username, rid)
+                if stored is not None:
+                    return stored
+            answer = _submit(dash_id, wid, widget, user, body, rid, dry_run)
+            if not dry_run:
+                _store_answer(dash_id, wid, username, rid, answer)
+        _audit(user, "APP_WRITE_DRY_RUN" if dry_run else "APP_WRITE",
+               {"app": dash_id, "form": wid, "mode": answer.get("mode"), "table": target, "rows": answer.get("rows"),
+                "version": answer.get("version"), "request_id": rid})
+        return answer
+    except FormError as exc:
+        _audit(user, "APP_WRITE_REFUSED", {"app": dash_id, "form": wid, "table": target, "reason": type(exc).__name__,
+                                           "status": exc.status})
+        raise
+
+
+def _submit(dash_id: str, wid: str, widget: Dict[str, Any], user: Dict[str, Any], body: Dict[str, Any], rid: str,
+            dry_run: bool) -> Dict[str, Any]:
+    from deltalake import CommitProperties, DeltaTable, write_deltalake
+    try:
+        form = clean_form(widget, None)          # the table as it is NOW
+    except FormError as exc:
+        raise FormError(f"The form no longer fits its table: {exc}") from None
+    mode, target = form["mode"], form["target"]
+    location, opts, cols = table_schema(target)
+    by_name = {v[0]: v for v in cols.values()}
+    values = body.get("values") or {}
+    if not isinstance(values, dict):
+        raise FormError("The values must be an object.")
+    fixed_cols = {c.lower() for c in form["fixed"]}
+    field_by = {f["column"].lower(): f for f in form["fields"]}
+    for k in values:
+        if str(k).lower() in fixed_cols:
+            raise FormError(f"'{str(k)[:64]}' is filled in by the server, not by the form.")
+        if str(k).lower() not in field_by:
+            raise FormError(f"The form has no field '{str(k)[:64]}'.")
+    given = {str(k).lower(): v for k, v in values.items()}
+    new: Dict[str, Any] = {}
+    for f in form["fields"]:
+        new[f["column"]] = parse_value(f, by_name[f["column"]][1], given.get(f["column"].lower()))
+    for col, var in form["fixed"].items():
+        new[col] = _fixed_value(var, by_name[col][1], dash_id, wid, user, col)
+
+    key_vals: Dict[str, Any] = {}
+    if mode != "insert":
+        raw_key = body.get("key") or {}
+        if not isinstance(raw_key, dict) or {str(k).lower() for k in raw_key} != {k.lower() for k in form["key"]}:
+            raise FormError("The row's key is missing.")
+        rk = {str(k).lower(): v for k, v in raw_key.items()}
+        for k in form["key"]:
+            key_vals[k] = parse_value(_natural(k, by_name[k][1], True), by_name[k][1], rk[k.lower()])
+    before = body.get("before")
+    if mode in ("update", "delete") and not isinstance(before, dict):
+        raise FormError("This form changes an existing row: open it from its table.")
+    before_vals: Optional[Dict[str, Any]] = None
+    if isinstance(before, dict) and mode != "insert":
+        bl = {str(k).lower(): v for k, v in before.items()}
+        before_vals = {}
+        for f in form["fields"]:
+            if f["column"].lower() not in bl:
+                raise FormError("This form changes an existing row: open it from its table.")
+            dtype = by_name[f["column"]][1]
+            raw = bl[f["column"].lower()]
+            before_vals[f["column"]] = None if raw is None else parse_value(_natural(f["column"], dtype, False), dtype, raw)
+
+    _governance(user, form, cols, mode, key_vals, new)
+
+    dt = DeltaTable(location, storage_options=opts) if opts else DeltaTable(location)
+    key_cond = [(k, by_name[k][1], v) for k, v in key_vals.items()]
+    existing = 0
+    if mode != "insert":
+        existing = _count(dt, key_cond)
+        if existing > 1:
+            raise FormError("The key matches several rows of the table, so the form cannot tell which one to change.")
+        if existing == 0 and mode in ("update", "delete"):
+            raise FormConflict("The row no longer exists. Reload the table.")
+        own = form.get("own_rows_column")
+        if own and existing == 1 and _count(dt, key_cond + [(own, by_name[own][1], user.get("username") or "")]) != 1:
+            raise FormRefused("You may only change your own rows.")
+    if dry_run:
+        n = 1
+        verb = {"insert": "add", "update": "change", "delete": "delete", "upsert": "change" if existing else "add"}[mode]
+        return {"success": True, "dry_run": True, "mode": mode, "rows": n, "message": f"Checked: this would {verb} 1 row. Nothing was written."}
+
+    cp = CommitProperties(custom_metadata={"dkw.app": dash_id, "dkw.form": wid, "dkw.user": user.get("username") or "",
+                                           "dkw.request": rid})
+    # every condition in parentheses: delta-rs's parser binds IS NOT DISTINCT FROM looser than AND
+    pred = [f"({ident(k)} = {literal(by_name[k][1], v)})" for k, v in key_vals.items()]
+    own = form.get("own_rows_column")
+    if own:
+        pred.append(f"({ident(own)} = {literal('string', user.get('username') or '')})")
+    stale = [f"({ident(c)} IS NOT DISTINCT FROM {literal(by_name[c][1], v)})" for c, v in (before_vals or {}).items()]
+    try:
+        if mode == "insert":
+            import pyarrow as pa
+            schema = dt.to_pyarrow_dataset().schema
+            row = {f.name: None for f in schema}
+            row.update(new)
+            write_deltalake(location, pa.Table.from_pylist([row], schema=schema), mode="append",
+                            storage_options=opts, commit_properties=cp)
+            rows, verb = 1, "added"
+        elif mode == "update":
+            updates = {c: literal(by_name[c][1], v) for c, v in new.items()}
+            m = dt.update(updates=updates, predicate=" AND ".join(pred + stale), commit_properties=cp)
+            rows, verb = int(m.get("num_updated_rows") or 0), "changed"
+            if rows == 0:
+                raise FormConflict("Someone else changed this row meanwhile. Reload the table and try again.")
+        elif mode == "delete":
+            m = dt.delete(predicate=" AND ".join(pred + stale), commit_properties=cp)
+            rows, verb = int(m.get("num_deleted_rows") or 0), "deleted"
+            if rows == 0:
+                raise FormConflict("Someone else changed this row meanwhile. Reload the table and try again.")
+        else:   # upsert: one MERGE on the key
+            import pyarrow as pa
+            schema = dt.to_pyarrow_dataset().schema
+            row = {f.name: None for f in schema}
+            row.update(key_vals)
+            row.update(new)
+            src = pa.Table.from_pylist([row], schema=schema)
+            on = " AND ".join(f"(t.{ident(k)} = s.{ident(k)})" for k in key_vals)
+            matched_parts = [f"(t.{ident(own)} = {literal('string', user.get('username') or '')})"] if own else []
+            matched_parts += [f"(t.{ident(c)} IS NOT DISTINCT FROM {literal(by_name[c][1], v)})" for c, v in (before_vals or {}).items()]
+            matched = " AND ".join(matched_parts)
+            merger = dt.merge(source=src, predicate=on, source_alias="s", target_alias="t", commit_properties=cp)
+            merger = merger.when_matched_update(updates={c: f"s.{ident(c)}" for c in new}, predicate=matched or None)
+            m = merger.when_not_matched_insert_all().execute()
+            upd, ins = int(m.get("num_target_rows_updated") or 0), int(m.get("num_target_rows_inserted") or 0)
+            rows, verb = upd + ins, ("changed" if upd else "added")
+            if rows == 0:
+                raise FormConflict("Someone else changed this row meanwhile. Reload the table and try again.")
+    except FormError:
+        raise
+    except Exception as exc:
+        if _is_conflict(exc):
+            raise FormConflict("Someone else changed the table at the same time. Try again.") from None
+        logger.warning("app form write failed: %s: %s", type(exc).__name__, str(exc)[:300])
+        raise FormError("The row could not be written.") from None
+    version = int((DeltaTable(location, storage_options=opts) if opts else DeltaTable(location)).version())
+    return {"success": True, "mode": mode, "rows": rows, "version": version,
+            "message": f"Saved: 1 row {verb}. The table is now at version {version}."}

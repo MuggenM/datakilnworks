@@ -144,6 +144,134 @@ def main():
     check("a boolean literal", af.literal("boolean", True) == "true")
     check("NULL", af.literal("string", None) == "NULL")
     check("an identifier is double-quoted", af.ident('we"ird') == '"we""ird"')
+    check("a timestamp literal is UTC ISO text", af.literal("timestamp", datetime.datetime(2026, 3, 1, 12, 0, tzinfo=datetime.timezone.utc))
+          == "'2026-03-01T12:00:00Z'")
+
+    writer()
+
+
+def rows(path=None):
+    return sorted(DeltaTable(path or BUDGET).to_pyarrow_table().to_pylist(), key=lambda r: (r.get("line_id") or 0, str(r.get("reason"))))
+
+
+def audit(action):
+    import json, sqlite3
+    c = sqlite3.connect(os.path.join(WH, ".metadata", "governance.db"))
+    try:
+        return [json.loads(r[0] or "{}") for r in c.execute("SELECT detail FROM governance_audit WHERE action = ?", (action,))]
+    finally:
+        c.close()
+
+
+def writer():
+    import uuid
+    from web.governance import store
+    store.init_governance_db()
+    from web import app_forms as af, auth
+    admin = auth.get_user_by_username("admin")
+    dash = {"id": "dash_forms", "pages": [{"id": "p1", "title": "P1"}]}
+
+    def w(**over):
+        x = form(**over)
+        x["form"] = af.clean_form(x, None)
+        return x
+
+    def go(widget, body, user=admin, dry_run=False):
+        b = {"request_id": str(uuid.uuid4())}
+        b.update(body)
+        try:
+            return af.submit(dash, widget, user, b, dry_run=dry_run)
+        except af.FormError as exc:
+            return {"error": str(exc), "status": exc.status}
+
+    print("3. the writer")
+    ins = w(fields=[{"column": "line_id", "type": "integer", "required": True},
+                    {"column": "cost_center", "type": "select", "options": ["CC10", "CC20"], "required": True},
+                    {"column": "amount", "type": "number"}, {"column": "reason", "type": "text"}])
+    v0 = DeltaTable(BUDGET).version()
+    marker = "unique-reason-" + uuid.uuid4().hex[:6]
+    rid = str(uuid.uuid4())
+    r = go(ins, {"request_id": rid, "values": {"line_id": "3", "cost_center": "CC20", "amount": "7.25", "reason": marker}})
+    new = [x for x in rows() if x["line_id"] == 3]
+    check("insert adds one row", r.get("success") and r.get("rows") == 1 and len(new) == 1, (r, new))
+    check("...with the typed values", new and new[0]["amount"] == decimal.Decimal("7.25") and new[0]["reason"] == marker, new)
+    check("...and the fixed columns filled by the server", new and new[0]["submitted_by"] == "admin" and new[0]["submitted_at"] is not None, new)
+    check("...columns not in the form are empty", new and new[0]["approved"] is None and new[0]["tags"] is None, new)
+    h = DeltaTable(BUDGET).history(1)[0]
+    check("the commit carries app, form, user and request", h.get("dkw.app") == "dash_forms" and h.get("dkw.form") == "w_form1"
+          and h.get("dkw.user") == "admin" and h.get("dkw.request") == rid, h)
+    v1 = DeltaTable(BUDGET).version()
+    r2 = go(ins, {"request_id": rid, "values": {"line_id": "3", "cost_center": "CC20", "amount": "7.25", "reason": marker}})
+    check("the same request id again writes nothing and gives the same answer", DeltaTable(BUDGET).version() == v1 and r2 == r and v1 == v0 + 1, (r2, r))
+    check("a bad request id is refused", go(ins, {"request_id": "x", "values": {"line_id": "4", "cost_center": "CC10"}}).get("status") == 400)
+    check("a client value for a fixed column is refused", "filled in" in (go(ins, {"values": {"line_id": "4", "cost_center": "CC10",
+          "submitted_by": "mallory"}}).get("error") or ""))
+    check("an unknown field is refused", go(ins, {"values": {"line_id": "4", "cost_center": "CC10", "nope": 1}}).get("status") == 400)
+    check("a select value outside the options is refused, nothing written",
+          go(ins, {"values": {"line_id": "4", "cost_center": "CC99"}}).get("status") == 400 and DeltaTable(BUDGET).version() == v1)
+    hostile = "'); DROP TABLE finance.budget; --"
+    r = go(ins, {"values": {"line_id": "5", "cost_center": "CC10", "reason": hostile}})
+    check("a hostile text is stored exactly as typed", r.get("success") and any(x["reason"] == hostile for x in rows()), r)
+    r = go(ins, {"values": {"line_id": "6", "cost_center": "CC10"}}, dry_run=True)
+    check("a dry run writes nothing", r.get("dry_run") and r.get("rows") == 1 and not any(x["line_id"] == 6 for x in rows()), r)
+
+    up = w(mode="update", key=["line_id"], fields=[{"column": "reason", "type": "text"}, {"column": "approved", "type": "boolean"}], fixed={})
+    r = go(up, {"key": {"line_id": 1}, "values": {"reason": "changed", "approved": True}, "before": {"reason": "a", "approved": False}})
+    one = [x for x in rows() if x["line_id"] == 1][0]
+    check("update changes the row by its key", r.get("success") and r.get("rows") == 1 and one["reason"] == "changed" and one["approved"] is True, (r, one))
+    v = DeltaTable(BUDGET).version()
+    r = go(up, {"key": {"line_id": 1}, "values": {"reason": "again"}, "before": {"reason": "a", "approved": False}})
+    check("a stale before is a conflict and changes nothing", r.get("status") == 409 and DeltaTable(BUDGET).version() == v
+          and [x for x in rows() if x["line_id"] == 1][0]["reason"] == "changed", r)
+    check("update without before (not from its table) is refused", go(up, {"key": {"line_id": 1}, "values": {"reason": "x"}}).get("status") == 400)
+    check("a missing row is a conflict", go(up, {"key": {"line_id": 99}, "values": {"reason": "x"}, "before": {"reason": "a", "approved": None}}).get("status") == 409)
+    check("a key typed as text is parsed for the integer column", go(up, {"key": {"line_id": "1"}, "values": {"reason": "typed"},
+          "before": {"reason": "changed", "approved": True}}).get("success"))
+    check("a key that is not a number is refused", go(up, {"key": {"line_id": "one"}, "values": {"reason": "x"}, "before": {}}).get("status") == 400)
+    write_deltalake(BUDGET, pa.table({"line_id": pa.array([2], pa.int64()), "reason": pa.array(["dup"])}), mode="append", schema_mode="merge")
+    v = DeltaTable(BUDGET).version()
+    r = go(up, {"key": {"line_id": 2}, "values": {"reason": "x"}, "before": {"reason": "b", "approved": True}})
+    check("a key that matches several rows is refused, nothing written", r.get("status") == 400 and "several" in (r.get("error") or "")
+          and DeltaTable(BUDGET).version() == v, r)
+
+    ups = w(mode="upsert", key=["line_id"], fields=[{"column": "reason", "type": "text"}], fixed={"submitted_by": "$user"})
+    r = go(ups, {"key": {"line_id": 7}, "values": {"reason": "first"}})
+    check("upsert of a new key inserts", r.get("success") and [x["reason"] for x in rows() if x["line_id"] == 7] == ["first"], r)
+    r = go(ups, {"key": {"line_id": 7}, "values": {"reason": "second"}})
+    check("upsert of an existing key updates", r.get("success") and [x["reason"] for x in rows() if x["line_id"] == 7] == ["second"], r)
+    r = go(ups, {"key": {"line_id": 7}, "values": {"reason": "third"}, "before": {"reason": "first"}})
+    check("upsert from its table with a stale before is a conflict", r.get("status") == 409
+          and [x["reason"] for x in rows() if x["line_id"] == 7] == ["second"], r)
+
+    dl = w(mode="delete", key=["line_id"], fields=[], fixed={}, allow_delete=True)
+    r = go(dl, {"key": {"line_id": 7}, "before": {}})
+    check("delete removes the row", r.get("success") and r.get("rows") == 1 and not any(x["line_id"] == 7 for x in rows()), r)
+    check("deleting it again is a conflict", go(dl, {"key": {"line_id": 7}, "before": {}}).get("status") == 409)
+
+    own = w(mode="update", key=["line_id"], fields=[{"column": "reason", "type": "text"}], fixed={}, own_rows_column="submitted_by")
+    r = go(own, {"key": {"line_id": 1}, "values": {"reason": "mine?"}, "before": {"reason": "typed"}})
+    check("own rows only: a row submitted by someone else is refused", r.get("status") == 403, r)
+    r = go(own, {"key": {"line_id": 3}, "values": {"reason": "mine"}, "before": {"reason": marker}})
+    check("...the viewer's own row is changed", r.get("success"), r)
+
+    write_deltalake(f"{WH}/finance/gone", pa.table({"a": pa.array([1], pa.int64()), "b": pa.array(["x"])}))
+    g = form(target="warehouse.finance.gone", fields=[{"column": "b", "type": "text"}], fixed={})
+    g["form"] = af.clean_form(g, None)
+    import shutil
+    shutil.rmtree(f"{WH}/finance/gone")
+    write_deltalake(f"{WH}/finance/gone", pa.table({"a": pa.array([1], pa.int64())}))
+    check("a table recreated without the form's column is refused cleanly", "no longer fits" in (go(g, {"values": {"b": "y"}}).get("error") or ""))
+
+    a = audit("APP_WRITE")
+    check("each write is audited", len(a) >= 6 and all(x.get("app") == "dash_forms" for x in a), len(a))
+    check("...without the values", not any(marker in json_dump(x) or hostile in json_dump(x) for x in a))
+    check("refusals are audited too, without values", audit("APP_WRITE_REFUSED") and not any("CC99" in json_dump(x) for x in audit("APP_WRITE_REFUSED")))
+    check("dry runs are audited", audit("APP_WRITE_DRY_RUN"))
+
+
+def json_dump(x):
+    import json
+    return json.dumps(x)
 
 
 if __name__ == "__main__":
