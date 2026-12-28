@@ -7094,8 +7094,19 @@
           <template x-if="fDlg.kind === 'form'">
             <div class="space-y-3">
               <div class="grid grid-cols-3 gap-2 items-end">
-                <label class="col-span-2 space-y-1"><span class="font-semibold text-slate-600 dark:text-slate-300">Table (catalog.schema.table)</span>
-                  <input type="text" x-model="fDlg.form.target" data-testid="fdlg-target" placeholder="warehouse.finance.budget" class="w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded-lg px-3 py-2 text-slate-900 dark:text-white font-mono"></label>
+                <div class="col-span-2 space-y-1 relative" @click.outside="tablePick.open = false"><span class="block font-semibold text-slate-600 dark:text-slate-300">Table (catalog.schema.table)</span>
+                  <input type="text" x-model="fDlg.form.target" data-testid="fdlg-target" placeholder="Search a table you may write" autocomplete="off" role="combobox" :aria-expanded="tablePick.open"
+                         @focus="tablePickSearch()" @input="tablePickSearch()" @keydown.arrow-down.prevent="tablePickMove(1)" @keydown.arrow-up.prevent="tablePickMove(-1)"
+                         @keydown.enter.prevent="tablePickEnter()" @keydown.escape.stop="tablePick.open = false"
+                         class="w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded-lg px-3 py-2 text-slate-900 dark:text-white font-mono">
+                  <div x-show="tablePick.open" x-cloak data-testid="fdlg-target-list" role="listbox" class="absolute z-50 left-0 right-0 mt-1 max-h-56 overflow-y-auto bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded-lg shadow-lg text-xs">
+                    <template x-for="(t, i) in tablePick.items" :key="t.name">
+                      <button type="button" role="option" data-testid="fdlg-target-option" @mousedown.prevent="tablePickChoose(t)" @mouseenter="tablePick.idx = i"
+                              :class="i === tablePick.idx ? 'bg-indigo-50 dark:bg-indigo-900/30' : ''" class="w-full text-left px-3 py-1.5 font-mono text-slate-800 dark:text-slate-200" x-text="t.name"></button>
+                    </template>
+                    <div x-show="!tablePick.items.length" class="px-3 py-2 text-slate-500" x-text="tablePick.loading ? 'Searching…' : (tablePick.hint || 'No table you may write matches')"></div>
+                  </div>
+                </div>
                 <button type="button" data-testid="fdlg-load" @click="loadFormColumns()" :disabled="fDlg.loading" class="px-3 py-2 rounded-lg border border-slate-300 dark:border-dbx-border text-slate-700 dark:text-slate-200 font-semibold" x-text="fDlg.loading ? 'Loading...' : 'Load columns'"></button>
               </div>
               <div class="grid grid-cols-3 gap-2">
@@ -20063,7 +20074,8 @@
         catalogPermsList: [],
         isLoadingCatalogPerms: false,
         newGrantUser: '',
-        grantPick: { open: false, items: [], idx: -1, seq: 0, loading: false, hint: '', field: 'cat' },   // the user dropdown of the grant forms ('cat' = catalog / table grant field, 'dash' = dashboard permissions)
+        grantPick: { open: false, items: [], idx: -1, seq: 0, loading: false, hint: '', field: 'cat' },
+        tablePick: { open: false, items: [], idx: -1, seq: 0, loading: false, hint: '' },   // the form dialog's table list (tables you may write)   // the user dropdown of the grant forms ('cat' = catalog / table grant field, 'dash' = dashboard permissions)
         newGrantKind: 'user',
         newGrantGroup: '',
         newGrantPermission: 'READ',
@@ -22838,6 +22850,7 @@
         },
 
         openFormDlg(kind, w = null) {
+          this.tablePick.open = false; this.tablePick.items = [];
           const f = w?.form || {};
           this.fDlg = { open: true, kind, id: w?.id || '', cols: [], busy: false, loading: false, error: '',
             form: { title: w?.title || '', page: w?.page || this.currentDashPage || (this.currentDashboard?.pages || [])[0]?.id || '',
@@ -22937,6 +22950,48 @@
             this.appForms[w.id] = { dash: dash.id, sig, info: null, values: {}, key: {}, rid: this.newUuid(), busy: false, msg: '', ok: false };
             this.refreshAppFormInfo(w.id, dash.id, epoch);
           }
+        },
+
+        // The form dialog's table field: tables the user may write, from /api/dashboard-apps/form-targets while typing
+        tablePickSearch() {
+          clearTimeout(this._tablePickTimer);
+          const seq = ++this.tablePick.seq;
+          this.tablePick.open = true;
+          this.tablePick.loading = true;
+          const epoch = this.authEpoch;
+          this._tablePickTimer = setTimeout(async () => {
+            try {
+              const res = await fetch('/api/dashboard-apps/form-targets?q=' + encodeURIComponent((this.fDlg.form.target || '').trim()));
+              if (!res.ok) throw new Error('HTTP ' + res.status);
+              const data = await res.json();
+              if (seq !== this.tablePick.seq || epoch !== this.authEpoch) return;     // a later keystroke owns the list
+              this.tablePick.items = data.tables || [];
+              this.tablePick.idx = this.tablePick.items.length ? 0 : -1;
+              this.tablePick.hint = '';
+            } catch (e) {
+              if (seq === this.tablePick.seq) { this.tablePick.items = []; this.tablePick.idx = -1; this.tablePick.hint = 'Could not load the tables. Type to try again.'; }
+            } finally {
+              if (seq === this.tablePick.seq) this.tablePick.loading = false;
+            }
+          }, 150);
+        },
+
+        tablePickMove(step) {
+          if (!this.tablePick.open) { this.tablePickSearch(); return; }
+          const n = this.tablePick.items.length;
+          if (n) this.tablePick.idx = (this.tablePick.idx + step + n) % n;
+        },
+
+        tablePickEnter() {
+          const t = this.tablePick.open ? this.tablePick.items[this.tablePick.idx] : null;
+          if (t) this.tablePickChoose(t);
+          else this.tablePick.open = false;
+        },
+
+        tablePickChoose(t) {
+          this.fDlg.form.target = t.name;
+          this.tablePick.open = false;
+          this.tablePick.seq++;                                               // drop an answer still on its way
         },
 
         // An editable table's Edit / Delete: usable only once its form says this viewer may submit (greyed out with the reason)

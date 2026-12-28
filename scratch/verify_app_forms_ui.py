@@ -46,6 +46,7 @@ BASE, STUDIO = _ui_studio.self_started("afui", 8156, SETUP)
 FAIL = []
 XSS = "<img src=x onerror=window.__xss=1>"
 TYPES = []      # the column types the form dialog showed
+PICKED = []     # what the table field's list offered, and the field's value after a click
 
 
 def check(n, c, d=""):
@@ -118,7 +119,16 @@ def build_form(page, title, mode, roles, key=()):
     dlg = page.locator("[data-testid=form-dlg]")
     dlg.wait_for(state="visible")
     dlg.locator("[data-testid=fdlg-title]").fill(title)
-    dlg.locator("[data-testid=fdlg-target]").fill("warehouse.finance.budget")
+    dlg.locator("[data-testid=fdlg-target]").fill("budg")
+    opt = dlg.locator("[data-testid=fdlg-target-option]:visible", has_text="warehouse.finance.budget")
+    try:
+        opt.first.wait_for(timeout=15000)
+        PICKED.append(dlg.locator("[data-testid=fdlg-target-option]:visible").all_inner_texts())
+        opt.first.click()
+    except Exception:
+        PICKED.append(None)
+        dlg.locator("[data-testid=fdlg-target]").fill("warehouse.finance.budget")
+    PICKED.append(dlg.locator("[data-testid=fdlg-target]").input_value())
     dlg.locator("[data-testid=fdlg-load]").click()
     page.wait_for_selector("[data-testid=fdlg-col]", timeout=20000)
     TYPES.extend(dlg.locator("[data-testid=fdlg-type]").all_inner_texts())
@@ -182,6 +192,8 @@ with sync_playwright() as p:
     page.evaluate("() => { const d = Alpine.$data(document.body); if (d.isDarkMode) d.toggleTheme(); }")
     err = build_form(page, "Add line", "insert", {"line_id": "required", "reason": "field", "amount": "field", "submitted_by": "$user"})
     check("the insert form is saved from the dialog", not err and form(page, "Add line").count() == 1, err)
+    check("typing in the table field lists matching tables to pick", len(PICKED) >= 2 and PICKED[0]
+          and all("budg" in t for t in PICKED[0]) and PICKED[1] == "warehouse.finance.budget", PICKED[:2])
     check("the dialog shows plain column types", TYPES and "long" in TYPES and "string" in TYPES and not any("Type(" in t for t in TYPES), TYPES)
     err = build_form(page, "Edit line", "update", {"reason": "field", "amount": "field", "noted_at": "field"}, key=("line_id",))
     check("the update form is saved from the dialog", not err, err)
