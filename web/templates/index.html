@@ -6544,7 +6544,7 @@
                 </template>
 
                 <!-- Editable table: the rows of its query, changed through one of the app's forms -->
-                <div x-show="widget.type === 'editable_table' && widget.result && widget.result.success" data-testid="editable-table" class="mt-2 overflow-x-auto overflow-y-auto max-h-72 border border-slate-200 dark:border-dbx-border/80 rounded">
+                <div x-show="widget.type === 'editable_table' && widget.result && widget.result.success" data-testid="editable-table" :data-table-title="widget.title" class="mt-2 overflow-x-auto overflow-y-auto max-h-72 border border-slate-200 dark:border-dbx-border/80 rounded">
                   <table class="w-full text-left text-xs border-collapse">
                     <thead class="bg-slate-100 dark:bg-slate-900/90 text-slate-600 dark:text-slate-400 text-[10px] uppercase font-mono sticky top-0 border-b border-slate-200 dark:border-dbx-border">
                       <tr>
@@ -6559,14 +6559,16 @@
                             <td class="px-2.5 py-1 text-slate-800 dark:text-slate-300 whitespace-nowrap" x-text="row[col.name] !== null && row[col.name] !== undefined ? row[col.name] : 'NULL'"></td>
                           </template>
                           <td class="px-2.5 py-1 whitespace-nowrap text-right">
-                            <button x-show="widget.edit_form" type="button" data-testid="row-edit" @click="openRowDlg(widget, row, 'edit')" class="px-2 py-0.5 rounded border border-slate-300 dark:border-dbx-border text-slate-700 dark:text-slate-200">Edit</button>
-                            <button x-show="widget.delete_form" type="button" data-testid="row-delete" @click="deleteAppRow(widget, row)" class="px-2 py-0.5 rounded border border-red-300 dark:border-red-800 text-red-700 dark:text-red-300">Delete</button>
+                            <button x-show="widget.edit_form" type="button" data-testid="row-edit" @click="openRowDlg(widget, row, 'edit')" :disabled="!rowFormReady(widget.edit_form)" :title="rowFormReason(widget.edit_form)" class="px-2 py-0.5 rounded border border-slate-300 dark:border-dbx-border text-slate-700 dark:text-slate-200 disabled:opacity-50 disabled:cursor-not-allowed">Edit</button>
+                            <button x-show="widget.delete_form" type="button" data-testid="row-delete" @click="deleteAppRow(widget, row)" :disabled="!rowFormReady(widget.delete_form)" :title="rowFormReason(widget.delete_form)" class="px-2 py-0.5 rounded border border-red-300 dark:border-red-800 text-red-700 dark:text-red-300 disabled:opacity-50 disabled:cursor-not-allowed">Delete</button>
                           </td>
                         </tr>
                       </template>
                     </tbody>
                   </table>
                 </div>
+                <div x-show="widget.type === 'editable_table' && widget.result && widget.result.success && tableFormReason(widget)" data-testid="table-reason"
+                     class="mt-1 text-[11px] text-amber-800 dark:text-amber-300" x-text="tableFormReason(widget)"></div>
 
                 <!-- Query Error Banner -->
                 <div x-show="widget.result && !widget.result.success" class="p-3 bg-red-950/40 border border-red-800/80 rounded text-[11px] text-red-300 font-mono break-all my-auto">
@@ -22935,6 +22937,20 @@
             this.appForms[w.id] = { dash: dash.id, sig, info: null, values: {}, key: {}, rid: this.newUuid(), busy: false, msg: '', ok: false };
             this.refreshAppFormInfo(w.id, dash.id, epoch);
           }
+        },
+
+        // An editable table's Edit / Delete: usable only once its form says this viewer may submit (greyed out with the reason)
+        rowFormReady(formId) {
+          return !!formId && this.appForms[formId]?.info?.can_submit === true;
+        },
+
+        rowFormReason(formId) {
+          const info = formId ? this.appForms[formId]?.info : null;
+          return info && !info.can_submit ? (info.reason || 'You cannot change these rows.') : '';
+        },
+
+        tableFormReason(widget) {
+          return this.rowFormReason(widget.edit_form) || this.rowFormReason(widget.delete_form);
         },
 
         async refreshAppFormInfo(wid, dashId, epoch) {

@@ -32,6 +32,12 @@ aid = (a.get("dashboard") or a)["id"]
 w = api("POST", f"/api/dashboards/{aid}/widgets", {"title": "Ops order", "type": "form", "query": "",
         "form": {"target": "ops.dbo.orders", "mode": "insert", "fields": [{"column": "id", "type": "integer", "required": True}]}})
 assert w.get("id"), w
+uo = api("POST", f"/api/dashboards/{aid}/widgets", {"title": "Ops edit", "type": "form", "query": "",
+         "form": {"target": "ops.dbo.orders", "mode": "update", "key": ["id"], "fields": [{"column": "note", "type": "text"}]}})
+assert uo.get("id"), uo
+t = api("POST", f"/api/dashboards/{aid}/widgets", {"title": "Ops orders", "type": "editable_table", "query": "SELECT id, note FROM ops.dbo.orders",
+        "edit_form": uo["id"]})
+assert t.get("id"), t
 for u in ("carol", "bob"):
     grant_permission(aid, user=u, level="viewer", granted_by="admin")
 print("APP=" + aid)
@@ -188,8 +194,8 @@ with sync_playwright() as p:
     dlg.locator("[data-testid=fdlg-edit-form]").select_option(label="Edit line")
     dlg.locator("[data-testid=fdlg-save]").click()
     page.wait_for_selector("[data-testid=form-dlg]", state="hidden", timeout=20000)
-    page.wait_for_selector("[data-testid=editable-table] tbody tr", timeout=20000)
-    check("the editable table shows the table's rows", page.locator("[data-testid=editable-table] tbody tr").count() == 2)
+    page.wait_for_selector("[data-testid=editable-table][data-table-title=Lines] tbody tr", timeout=20000)
+    check("the editable table shows the table's rows", page.locator("[data-testid=editable-table][data-table-title=Lines] tbody tr").count() == 2)
 
     print("Test as me")
     f = form(page, "Add line")
@@ -209,18 +215,18 @@ with sync_playwright() as p:
     f.locator("[data-field='reason']").fill(XSS)
     f.locator("[data-field='amount']").fill("7")
     f.locator("[data-testid=form-submit]").dblclick()
-    cpage.wait_for_function("() => [...document.querySelectorAll('[data-testid=editable-table] tbody tr')].length === 3", timeout=30000)
+    cpage.wait_for_function("() => [...document.querySelectorAll('[data-testid=editable-table][data-table-title=Lines] tbody tr')].length === 3", timeout=30000)
     rows = [r for r in lines(page) if r["line_id"] == 10]
     check("a double click makes one row", len(rows) == 1, rows)
     check("the XSS string is stored as typed", rows and rows[0]["reason"] == XSS, rows)
-    cell = cpage.locator("[data-testid=editable-table] tbody tr").filter(has_text="onerror")
+    cell = cpage.locator("[data-testid=editable-table][data-table-title=Lines] tbody tr").filter(has_text="onerror")
     check("...and shown as text", cell.count() == 1 and cpage.evaluate("() => window.__xss === undefined"))
     check("the fixed column holds the viewer's name",
           (sql(page, "SELECT submitted_by FROM warehouse.finance.budget WHERE line_id = 10").get("rows") or [{}])[0].get("submitted_by") == "carol")
     check("the form is empty again after the save", form(cpage, "Add line").locator("[data-field='line_id']").input_value() == "")
 
     print("edit")
-    row = cpage.locator("[data-testid=editable-table] tbody tr").filter(has_text="onerror")
+    row = cpage.locator("[data-testid=editable-table][data-table-title=Lines] tbody tr").filter(has_text="onerror")
     row.locator("[data-testid=row-edit]").click()
     rd = cpage.locator("[data-testid=row-dlg]")
     rd.wait_for(state="visible")
@@ -230,11 +236,11 @@ with sync_playwright() as p:
     check("the row's values are filled in", rd.locator("[data-field='amount']").input_value() == "7")
     rd.locator("[data-field='amount']").fill("8")
     save_row(cpage, rd)
-    cpage.wait_for_function("() => [...document.querySelectorAll('[data-testid=editable-table] tbody tr')].some(r => r.innerText.includes('onerror') && /\\b8\\b/.test(r.innerText))", timeout=20000)
+    cpage.wait_for_function("() => [...document.querySelectorAll('[data-testid=editable-table][data-table-title=Lines] tbody tr')].some(r => r.innerText.includes('onerror') && /\\b8\\b/.test(r.innerText))", timeout=20000)
     check("Edit changed the row", [r["amount"] for r in lines(page) if r["line_id"] == 10] == [8], lines(page))
 
     print("an edit keeps what was not changed")
-    row = cpage.locator("[data-testid=editable-table] tbody tr").filter(has_text="rent")
+    row = cpage.locator("[data-testid=editable-table][data-table-title=Lines] tbody tr").filter(has_text="rent")
     row.locator("[data-testid=row-edit]").click()
     rd.wait_for(state="visible")
     cpage.wait_for_function("() => (document.querySelector('[data-testid=row-key]')?.innerText || '').trim().length > 0", timeout=20000)
@@ -245,7 +251,7 @@ with sync_playwright() as p:
     check("an unchanged timestamp keeps its seconds", got.get("amount") == 101 and str(got.get("t")).startswith("2026-12-28 10:00:07.123456"), got)
 
     print("a stale edit")
-    row = cpage.locator("[data-testid=editable-table] tbody tr").filter(has_text="onerror")
+    row = cpage.locator("[data-testid=editable-table][data-table-title=Lines] tbody tr").filter(has_text="onerror")
     row.locator("[data-testid=row-edit]").click()
     rd.wait_for(state="visible")
     cpage.wait_for_function("() => (document.querySelector('[data-testid=row-key]')?.innerText || '').trim().length > 0", timeout=20000)
@@ -260,7 +266,7 @@ with sync_playwright() as p:
     check("the stale edit says reload and changes nothing", [r["amount"] for r in lines(page) if r["line_id"] == 10] == [9], lines(page))
     rd.locator("[data-testid=row-reload]").click()
     cpage.wait_for_selector("[data-testid=row-dlg]", state="hidden", timeout=20000)
-    cpage.wait_for_function("() => [...document.querySelectorAll('[data-testid=editable-table] tbody tr')].some(r => r.innerText.includes('onerror') && /\\b9\\b/.test(r.innerText))", timeout=20000)
+    cpage.wait_for_function("() => [...document.querySelectorAll('[data-testid=editable-table][data-table-title=Lines] tbody tr')].some(r => r.innerText.includes('onerror') && /\\b9\\b/.test(r.innerText))", timeout=20000)
     check("Reload shows the other change", True)
 
     print("readable in both modes")
@@ -278,6 +284,16 @@ with sync_playwright() as p:
     of = form(bpage, "Ops order")
     check("the form is disabled with the reason", of.locator("[data-testid=form-submit]").is_disabled()
           and "may not write" in of.locator("[data-testid=form-reason]").inner_text(), of.inner_text()[:300])
+    ot = bpage.locator("[data-testid=editable-table][data-table-title='Ops orders']")
+    try:
+        bpage.wait_for_function("() => (document.querySelector(\"[data-table-title='Ops orders']\")?.parentElement?.querySelector('[data-testid=table-reason]')?.innerText || '').includes('may not write')", timeout=20000)
+    except Exception:
+        pass
+    reason = ot.locator("xpath=..").locator("[data-testid=table-reason]")
+    check("an editable table whose form the viewer cannot use has Edit greyed out", ot.locator("[data-testid=row-edit]").count() == 1
+          and ot.locator("[data-testid=row-edit]").is_disabled(), ot.inner_text()[:200] if ot.count() else "no table")
+    check("...and says why before anyone clicks", reason.count() == 1 and "may not write" in reason.inner_text(),
+          reason.inner_text() if reason.count() else "no reason shown")
 
     print("embed")
     page.goto(f"{BASE}/embed/dashboard/{aid}")

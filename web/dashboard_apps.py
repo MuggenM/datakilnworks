@@ -331,8 +331,8 @@ def hydrate_widget(conn, widget: Dict[str, Any], params: Optional[Dict[str, Any]
         except Exception as e:
             logger.warning("parameter resolution failed: %s", e)
             return _failed("The parameters could not be resolved.", query)
-        return execute_widget_query(conn, bind_sql(query, lits), None, principal, bound=True, use_cache=use_cache)
-    return execute_widget_query(conn, query, params or {}, principal, use_cache=use_cache)
+        return execute_widget_query(conn, bind_sql(query, lits), None, principal, bound=True, use_cache=use_cache, exact=not use_cache)
+    return execute_widget_query(conn, query, params or {}, principal, use_cache=use_cache, exact=not use_cache)
 
 
 async def portal_previews(dashboard: Dict[str, Any], widgets: List[Dict[str, Any]], params: Optional[Dict[str, Any]], principal,
@@ -1053,21 +1053,41 @@ async def form_info(dashboard_id: str, widget_id: str, user: Dict[str, Any] = De
     d, w = _form_widget(dashboard_id, widget_id, user)
     f = w.get("form") or {}
 
-    def check() -> Optional[str]:
+    def check():
+        cleaned = None
         try:
-            form = app_forms.clean_form(w, None)
+            form = app_forms.clean_form(w, None)      # as the table is NOW (a column that became NOT NULL is required)
+            cleaned = form["fields"]
             _loc, _opts, cols = app_forms.table_schema(form["target"])
             app_forms.access(user, form, cols)
-            return None
+            return None, cleaned
         except app_forms.FormError as e:
-            return str(e)
+            return str(e), cleaned
 
-    reason = await asyncio.to_thread(check)
+    reason, cleaned = await asyncio.to_thread(check)
     fields = [{k: x.get(k) for k in ("column", "label", "type", "required", "min", "max", "max_length", "options") if k in x}
-              for x in f.get("fields", [])]
+              for x in (cleaned if cleaned is not None else f.get("fields", []))]
     return {"id": widget_id, "mode": f.get("mode"), "key": f.get("key", []), "fields": fields,
             "submit_label": f.get("submit_label") or "Save", "table": f.get("target"),
             "standalone": f.get("mode") in ("insert", "upsert"), "can_submit": reason is None, "reason": reason}
+
+
+async def read_form_body(request: Request) -> bytes:
+    """The request body, refused with 413 as soon as it passes MAX_FORM_BODY: by its Content-Length, or while it streams in
+    (a body sent in pieces has none, and used to be read whole first)."""
+    try:
+        declared = int(request.headers.get("content-length") or 0)
+    except ValueError:
+        declared = 0
+    if declared > MAX_FORM_BODY:
+        raise HTTPException(status_code=413, detail="The form is too large.")
+    parts, size = [], 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > MAX_FORM_BODY:
+            raise HTTPException(status_code=413, detail="The form is too large.")
+        parts.append(chunk)
+    return b"".join(parts)
 
 
 @router.post("/api/dashboard-apps/{dashboard_id}/forms/{widget_id}/submit")
@@ -1079,23 +1099,24 @@ async def form_submit(dashboard_id: str, widget_id: str, request: Request, dry_r
     from web import app_forms
     ctype = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
     if ctype != "application/json":
+        app_forms.audit_refusal(user, dashboard_id, widget_id, 415, "not JSON")
         raise HTTPException(status_code=415, detail="Send the form as JSON.")
     try:
-        declared = int(request.headers.get("content-length") or 0)
-    except ValueError:
-        declared = 0
-    if declared > MAX_FORM_BODY:
-        raise HTTPException(status_code=413, detail="The form is too large.")
-    raw = await request.body()
-    if len(raw) > MAX_FORM_BODY:
-        raise HTTPException(status_code=413, detail="The form is too large.")
+        raw = await read_form_body(request)
+    except HTTPException as e:
+        app_forms.audit_refusal(user, dashboard_id, widget_id, e.status_code, "too large")
+        raise
     try:
         body = _json.loads(raw or b"{}")
     except ValueError:
         raise HTTPException(status_code=400, detail="The form could not be read.")
     d, w = _form_widget(dashboard_id, widget_id, user)
-    if not dry_run and not app_forms.allow_rate(user.get("username") or "", dashboard_id, widget_id):
-        raise HTTPException(status_code=429, detail="Too many submissions of this form; wait a minute.")
+    target = (w.get("form") or {}).get("target") or ""
+    # Test as me counts on its own, so testing never uses up the submits
+    if not app_forms.allow_rate(user.get("username") or "", dashboard_id, widget_id + (":test" if dry_run else "")):
+        app_forms.audit_refusal(user, dashboard_id, widget_id, 429, "too many", target)
+        raise HTTPException(status_code=429, detail=("Too many tests of this form; wait a minute." if dry_run
+                                                     else "Too many submissions of this form; wait a minute."))
     try:
         answer = await asyncio.to_thread(app_forms.submit, d, w, user, body, dry_run)
     except app_forms.FormError as e:

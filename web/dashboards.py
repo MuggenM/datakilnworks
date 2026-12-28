@@ -285,6 +285,36 @@ def json_serializable_row(row: Dict[str, Any]) -> Dict[str, Any]:
             new_row[k] = v
     return new_row
 
+_JS_SAFE_INT = 2 ** 53 - 1
+
+
+def exact_value(v: Any) -> Any:
+    """A query value as JSON that a browser reads back EXACTLY (an editable table sends its rows back as `before`): a whole number
+    beyond 2^53 - 1 and a decimal as text, NaN / Infinity as those texts (JSON has neither), times as ISO text."""
+    import datetime as _dt, decimal as _dec, math as _math
+    if v is None or isinstance(v, (bool, str)):
+        return v
+    if isinstance(v, int):
+        return v if abs(v) <= _JS_SAFE_INT else str(v)
+    if isinstance(v, _dec.Decimal):
+        return format(v, "f") if v.is_finite() else str(v)
+    if isinstance(v, float):
+        if v != v:
+            return "NaN"
+        if _math.isinf(v):
+            return "Infinity" if v > 0 else "-Infinity"
+        return v
+    if isinstance(v, (_dt.datetime, _dt.date, _dt.time)):
+        return v.isoformat()
+    if isinstance(v, (list, tuple)):
+        return [exact_value(x) for x in v]
+    if isinstance(v, dict):
+        return {str(k): exact_value(x) for k, x in v.items()}
+    if isinstance(v, (bytes, bytearray, memoryview)):
+        return bytes(v).hex()
+    return str(v)
+
+
 def get_cache_key(query: str, params: Optional[Dict[str, Any]] = None, mask_fingerprint: str = "") -> str:
     """Generate a unique cache key from query, parameters and the masks the result was computed under."""
     cache_str = query + json.dumps(params or {}, sort_keys=True) + "|masks:" + mask_fingerprint
@@ -436,7 +466,7 @@ def list_dashboard_shares(dashboard_id: Optional[str] = None) -> List[Dict[str, 
     return sorted(shares, key=lambda x: x["created_at"], reverse=True)
 
 def execute_widget_query(conn, query: str, params: Optional[Dict[str, Any]] = None, principal=None, bound: bool = False,
-                         use_cache: bool = True) -> Dict[str, Any]:
+                         use_cache: bool = True, exact: bool = False) -> Dict[str, Any]:
     """
     Runs a widget query for `principal` (a user dict or Principal). A missing principal means least privilege, never
     admin. The result cache is keyed by the set of masks the query ran under, so a result computed for an exempt
@@ -473,10 +503,15 @@ def execute_widget_query(conn, query: str, params: Optional[Dict[str, Any]] = No
     start = time.perf_counter()
     try:
         res = conn.sql(gov.sql)
-        df = res.df()
+        if exact:      # an editable table: values as DuckDB gives them (pandas makes a decimal a float, a big integer with NULLs a float)
+            names = list(res.columns)
+            columns = [{"name": n, "type": str(t)} for n, t in zip(names, res.types)]
+            rows = [{n: exact_value(v) for n, v in zip(names, r)} for r in res.fetchall()]
+        else:
+            df = res.df()
+            columns = [{"name": col, "type": str(df[col].dtype)} for col in df.columns]
+            rows = [json_serializable_row(r) for r in df.to_dict(orient="records")]
         elapsed_ms = round((time.perf_counter() - start) * 1000, 2)
-        columns = [{"name": col, "type": str(df[col].dtype)} for col in df.columns]
-        rows = [json_serializable_row(r) for r in df.to_dict(orient="records")]
         qid = log_query(query_text=resolved_query, duration_ms=elapsed_ms, rows_produced=len(rows), status="SUCCESS", client="DASHBOARD")
 
         result = {
