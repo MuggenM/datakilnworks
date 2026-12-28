@@ -55,6 +55,8 @@ reason it does not need to. `file.py::*` covers every function in a file.
 | mviews.py::delete | sqlite | Self-refreshing view store (mviews.db): deletes a definition and its refreshes; no warehouse data (the view's query runs governed as its owner in `_read_result`) |
 | mviews.py::record_refresh | sqlite | Self-refreshing view store (mviews.db): records a refresh's status (no values); no warehouse data (the view's query runs governed as its owner in `_read_result`) |
 | mviews.py::refreshes | sqlite | Self-refreshing view store (mviews.db): reads the recorded refreshes; no warehouse data (the view's query runs governed as its owner in `_read_result`) |
+| mviews.py::reset_stale | sqlite | Self-refreshing view store (mviews.db): marks a refresh cut off by a restart as failed; no warehouse data |
+| mviews.py::_check_shape | metadata | `Table.sql(dialect=...)` renders a table name for an error message (sqlglot); nothing is executed |
 | quality_load.py::__init__ | volume-files | A private in-memory DuckDB per loaded file, for checking that file's own batches; attaches no catalog |
 | quality_load.py::_failing_rows | volume-files | Evaluates a rule's per-row expression on the registered batch of the file being loaded (not a table read: the loader's own input, before it is written) |
 | quality_load.py::check | volume-files | Describes the registered batch's columns on the same private connection; no table, no catalog |

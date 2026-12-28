@@ -108,7 +108,29 @@ def _check_query(query: str) -> str:
         else (exp.Insert, exp.Update, exp.Delete, exp.Merge, exp.Create, exp.Drop, exp.Alter)
     if len(trees) != 1 or not isinstance(trees[0], query_types) or any(trees[0].find_all(*writes)):
         raise MviewError("The view's query must be one SELECT that reads tables (no writes, no second statement).")
+    _check_shape(trees[0])
     return q
+
+
+BY_NAME = "A view reads tables by name only: no file scans or table functions (delta_scan, read_parquet, table_changes, ...)."
+
+
+def _check_shape(tree) -> None:
+    """Every FROM / JOIN reads a table by name (or a subquery, a CTE, VALUES), and every table is named in full: what the view reads is
+    then exactly what its rights check, its sources, its tags and its triggers know about (a file scan would carry no tags)."""
+    from sqlglot import exp
+    ctes = {c.alias_or_name.lower() for c in tree.find_all(exp.CTE)}
+    for node in tree.find_all(exp.From, exp.Join):
+        src = node.this
+        if isinstance(src, (exp.Subquery, exp.Values)):
+            continue
+        if not isinstance(src, exp.Table) or not isinstance(src.this, exp.Identifier):
+            raise MviewError(BY_NAME)
+    for t in tree.find_all(exp.Table):
+        if not isinstance(t.this, exp.Identifier):
+            raise MviewError(BY_NAME)
+        if not (t.catalog and t.db) and not (not t.db and t.name.lower() in ctes):
+            raise MviewError(f"Name every table of the view's query in full: catalog.schema.table ('{t.sql(dialect='duckdb')}' is not).")
 
 
 def parse(sql: str) -> Optional[Dict[str, Any]]:
@@ -337,6 +359,8 @@ import time
 logger = logging.getLogger("localspark.mviews")
 
 _RUNNING: set = set()
+REFRESH_TIMEOUT = int(os.getenv("MVIEW_REFRESH_TIMEOUT", "1800") or 1800)
+WATCH_SECONDS = int(os.getenv("MVIEW_WATCH_SECONDS", "60") or 60)
 _RUN_LOCK = threading.Lock()
 _WRITING = threading.local()
 OWNER_GONE = "the owner's account is not active"
@@ -424,23 +448,38 @@ def _read_result(view: Dict[str, Any], owner: Dict[str, Any], con):
     from web.governance import gateway
     query, ref = view["query"], ref_of(view)
     try:
-        enforce_sql_permissions(query, owner, action="READ")
+        enforce_sql_permissions(query, owner, action="READ", default_catalog=view["catalog"])
         with writing(ref):
-            enforce_sql_permissions(f"CREATE OR REPLACE TABLE {ref} AS {query}", owner, action="WRITE")
+            enforce_sql_permissions(f"CREATE OR REPLACE TABLE {ref} AS {query}", owner, action="WRITE", default_catalog=view["catalog"])
     except HTTPException as exc:
         raise _Refused(str(exc.detail)) from None
-    governed = gateway.govern_sql(query, owner, client="materialized_view", con=_cursor(con))
+    governed = gateway.govern_sql(query, owner, catalog=view["catalog"], client="materialized_view", con=_cursor(con))
     if governed.blocked:
         raise _Refused(f"blocked by governance: {governed.blocked}")
+    out_of_time = threading.Event()
+
+    def stop():
+        out_of_time.set()
+        try:
+            getattr(con, "con", con).interrupt()
+        except Exception:
+            pass
+    timer = threading.Timer(REFRESH_TIMEOUT, stop)
+    timer.daemon = True
+    timer.start()
     try:
         rel = con.sql(governed.sql)
         return rel.to_arrow_table() if hasattr(rel, "to_arrow_table") else rel.arrow()
     except Exception as exc:
+        if out_of_time.is_set():
+            raise RuntimeError(f"the refresh ran out of time after {REFRESH_TIMEOUT} s") from None
         import duckdb
         if isinstance(exc, duckdb.CatalogException) and "does not exist" in str(exc):
             raise _Refused("a source table no longer exists") from None
         from web import scan_pins
         raise RuntimeError(scan_pins.public_text(str(exc))) from None
+    finally:
+        timer.cancel()
 
 
 _NO_STATS = {"delta.dataSkippingNumIndexedCols": "0"}      # no column statistics: an emptied view's old values stay out of its log
@@ -480,15 +519,25 @@ def carry_tags(view: Dict[str, Any], raw_con, columns: List[str]) -> None:
     """The sources' rules follow the result: every column tag of each source column a view column derives from, and every table-level
     or inherited tag of every source, set on the view where they differ (the carry-over only adds)."""
     import sqlglot
+    from sqlglot import exp
     from web.governance import enforce, propagate, tags
     from web.governance.policies import Principal
     cat, sch, name = view["catalog"], view["schema"], view["name"]
     stmt = sqlglot.parse_one(view["query"], read="duckdb")
     ctx = enforce._Ctx(raw_con, Principal.system(), False, False, False, cat, "dbo")
     plan = propagate._projection_plan(stmt, ctx)
+    tagged = _sources_with_column_tags(view)
+    if tagged and any(stmt.find_all(exp.Union, exp.Intersect, exp.Except)):
+        raise _Refused("a view over tagged columns cannot use UNION, INTERSECT or EXCEPT: their tags could not follow "
+                       f"(tagged columns in {', '.join(tagged)})")
+    selects = {p.alias_or_name.lower(): p for p in getattr(stmt, "selects", [])}
     want_cols: Dict[tuple, str] = {}
     for col in columns:
         sources, _direct = plan.get(col) or next((v for k, v in plan.items() if k.lower() == col.lower()), ([], False))
+        if tagged and not sources:
+            proj = selects.get(col.lower())
+            if proj is None or isinstance(proj, exp.Star) or any(proj.find_all(exp.Column)):    # count(*) is fine, SELECT * is not
+                raise _Refused(f"the view's column '{col}' could not be traced to its sources, so their tags could not follow")
         for ident, src_col in sources:
             for key, v in tags.effective_tags(ident[0], ident[1], ident[2], [src_col]).get(src_col, {}).items():
                 if v.get("level") == "column":
@@ -510,6 +559,17 @@ def carry_tags(view: Dict[str, Any], raw_con, columns: List[str]) -> None:
         if have.get((col, key)) != value:
             tags.set_tag(catalog=cat, schema_name=sch, table_name=name, column_name=col, tag_key=key, tag_value=value,
                          actor="materialized-view", source="propagated")
+
+
+def _sources_with_column_tags(view: Dict[str, Any]) -> List[str]:
+    from web.governance import tags
+    out = []
+    for src in view.get("sources") or []:
+        c, s, t = src.split(".")
+        if any(a.get("schema_name") == s and a.get("table_name") == t and a.get("column_name")
+               for a in tags.list_assignments(catalog=c, limit=100000)):
+            out.append(src)
+    return out
 
 
 def _audit(actor: str, action: str, view: Dict[str, Any], detail: Optional[Dict[str, Any]] = None) -> None:
@@ -544,15 +604,32 @@ def _lineage(view: Dict[str, Any]) -> None:
         logger.warning("materialized view lineage not recorded: %s", type(exc).__name__)
 
 
+@contextlib.contextmanager
+def _slot(vid: str):
+    """A refresh, a replace and a drop of one view exclude each other."""
+    with _RUN_LOCK:
+        if vid in _RUNNING:
+            raise MviewConflict("This view is refreshing already: try again when it is done.")
+        _RUNNING.add(vid)
+    try:
+        yield
+    finally:
+        with _RUN_LOCK:
+            _RUNNING.discard(vid)
+
+
 def refresh(vid: str, actor: str = "system") -> Dict[str, Any]:
     """One refresh as the view's owner. A failure is recorded, never raised; MviewConflict while one runs, MviewMissing."""
+    if not get_by_id(vid):
+        raise MviewMissing("No such self-refreshing view.")
+    with _slot(vid):
+        return _refresh_locked(vid, actor)
+
+
+def _refresh_locked(vid: str, actor: str) -> Dict[str, Any]:
     view = get_by_id(vid)
     if not view:
         raise MviewMissing("No such self-refreshing view.")
-    with _RUN_LOCK:
-        if vid in _RUNNING:
-            raise MviewConflict("This view is refreshing already.")
-        _RUNNING.add(vid)
     t0 = time.perf_counter()
     rows, ok, message, cls = 0, False, "", ""
     try:
@@ -563,13 +640,14 @@ def refresh(vid: str, actor: str = "system") -> Dict[str, Any]:
             con = _open_connection()
             try:
                 table = _read_result(view, owner, con)
+                try:                               # the rules first, then the rows: never a moment without them
+                    carry_tags(view, _cursor(con), list(table.column_names))
+                except _Refused:
+                    raise
+                except Exception as exc:
+                    raise _Refused(f"the sources' tags could not be carried over ({type(exc).__name__})") from None
                 _write(view, table)
                 rows = table.num_rows
-                try:
-                    carry_tags(view, _cursor(con), list(table.column_names))
-                except Exception as exc:          # never leave a result without its sources' rules
-                    empty(view)
-                    raise _Refused(f"the sources' tags could not be carried over ({type(exc).__name__})") from None
             finally:
                 try:
                     con.close()
@@ -596,8 +674,8 @@ def refresh(vid: str, actor: str = "system") -> Dict[str, Any]:
         _history(view, ms, rows, ok, message)
         return {"ok": ok, "rows": rows, "state": state, "message": message}
     finally:
-        with _RUN_LOCK:
-            _RUNNING.discard(vid)
+        if (get_by_id(vid) or {}).get("state") == "refreshing":
+            set_state(vid, state="failed", message="The refresh stopped unexpectedly.")
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -754,20 +832,22 @@ def _create(stmt: Dict[str, Any], user: Dict[str, Any], default_catalog: str) ->
                              f"REFRESH EVERY '<interval>' or REFRESH CRON '<cron>' instead.")
     _check_rights(user, ref, query, cat)
     owner_changed = bool(existing) and existing["owner"] != actor
-    view = {**(existing or {}), "id": (existing or {}).get("id") or new_id(), "catalog": cat, "schema": sch, "name": name,
-            "query": query, "owner": actor, "refresh": stmt["refresh"], "paused": False, "state": "new", "sources": sources,
-            "message": ""}
-    save(view)
-    sync_job(view)
-    r = refresh(view["id"], actor=actor)
-    if not r["ok"] and not existing:
-        delete_job(view["id"])
-        delete(view["id"])
-        if os.path.exists(path):
-            _purge_table(view, actor)
-        raise MviewError(f"The view was not created: its first refresh failed: {r['message']}")
-    if owner_changed:
-        (remove_history if r["ok"] else empty)(view)
+    vid = (existing or {}).get("id") or new_id()
+    with _slot(vid):
+        if existing and get_by_id(vid) != existing:
+            raise MviewConflict(f"The view {ref} changed meanwhile: try again.")
+        view = {**(existing or {}), "id": vid, "catalog": cat, "schema": sch, "name": name, "query": query, "owner": actor,
+                "refresh": stmt["refresh"], "paused": False, "state": "new", "sources": sources, "message": ""}
+        save(view)
+        sync_job(view)
+        r = _refresh_locked(vid, actor)
+        if not r["ok"] and not existing:
+            delete_job(vid)
+            delete(vid)
+            _purge_table(view, actor)              # its folder if one was written, and the tags set before the rows
+            raise MviewError(f"The view was not created: its first refresh failed: {r['message']}")
+        if owner_changed:
+            (remove_history if r["ok"] else empty)(view)
     _audit(actor, "MVIEW_REPLACE" if existing else "MVIEW_CREATE", view, {"refresh": view["refresh"]["mode"]})
     if not r["ok"]:
         raise MviewError(f"The view's query was changed, but its refresh failed: {r['message']}")
@@ -804,9 +884,10 @@ def execute_statement(stmt: Dict[str, Any], user: Dict[str, Any], default_catalo
         return {"success": True, "message": f"The view {ref} was refreshed: {r['rows']} row{'' if r['rows'] == 1 else 's'}.",
                 "row_count": r["rows"]}
     if stmt["action"] == "drop":
-        delete_job(view["id"])
-        delete(view["id"])
-        _purge_table(view, actor)
+        with _slot(view["id"]):
+            delete_job(view["id"])
+            delete(view["id"])
+            _purge_table(view, actor)
         _audit(actor, "MVIEW_DROP", view)
         return {"success": True, "message": f"The self-refreshing view {ref} was dropped."}
     paused = stmt["action"] == "pause"
@@ -817,3 +898,79 @@ def execute_statement(stmt: Dict[str, Any], user: Dict[str, Any], default_catalo
     sync_job({**view, "paused": paused})
     _audit(actor, "MVIEW_PAUSE" if paused else "MVIEW_RESUME", view)
     return {"success": True, "message": f"The view {ref} {'is paused' if paused else 'refreshes again'}."}
+
+
+def guard_unreadable(sql: str) -> None:
+    """A statement that changes something and whose targets cannot be told: refused when it names a view (fail closed)."""
+    if not os.path.exists(_db_path()):
+        return
+    text = (sql or "").lower()
+    for v in list_all():
+        if refreshing(ref_of(v)):
+            continue
+        if re.search(rf"(?<![a-z0-9_]){re.escape(v['name'])}(?![a-z0-9_])", text):
+            raise MviewRefused(GUARD_TEXT + ".")
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Watching what no table trigger sees: a dropped source, an owner who left or lost rights, a changed rule
+# --------------------------------------------------------------------------------------------------------------------
+
+_WATCH: Dict[str, int] = {}
+
+
+def reset_stale() -> None:
+    """At studio start: a refresh that was running when the studio stopped never finished."""
+    if not os.path.exists(_db_path()):
+        return
+    with _DB_LOCK:
+        c = _conn()
+        try:
+            c.execute("UPDATE mviews SET state='failed', message='A refresh was cut off by a restart of the studio.' WHERE state='refreshing'")
+            c.commit()
+        finally:
+            c.close()
+
+
+def watch_tick() -> List[str]:
+    """Refreshes (and so empties or re-tags) every view whose owner or sources became a problem, or whose governance rules moved."""
+    if not os.path.exists(_db_path()):
+        return []
+    from web.governance import store
+    done = []
+    for v in list_all():
+        vid = v["id"]
+        if v.get("paused") or vid in _RUNNING:
+            continue
+        try:
+            problem = None
+            try:
+                _check_sources(v, _owner(v))
+            except _Refused as exc:
+                problem = str(exc)
+            version = store.source_rules_version()
+            last = _WATCH.get(vid)
+            due = (problem and v["state"] != "failed") or (not problem and last is not None and last != version)
+            if due:
+                refresh(vid)
+                done.append(vid)
+            _WATCH[vid] = store.source_rules_version()
+        except MviewError:
+            continue
+        except Exception as exc:
+            logger.warning("watching the view %s failed: %s", ref_of(v), type(exc).__name__)
+    return done
+
+
+async def watch_loop() -> None:
+    import asyncio
+    try:
+        reset_stale()
+    except Exception as exc:
+        logger.warning("could not reset interrupted view refreshes: %s", type(exc).__name__)
+    while True:
+        try:
+            await asyncio.to_thread(watch_tick)
+        except Exception as exc:
+            logger.warning("self-refreshing view watch failed: %s", type(exc).__name__)
+        await asyncio.sleep(WATCH_SECONDS)

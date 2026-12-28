@@ -188,6 +188,12 @@ async def startup_event():
         asyncio.create_task(_vx.refresh_loop())            # search indexes: refreshed when their table or owner's access changes
     except Exception as e_vx:
         logger.warning(f"Search indexes are not refreshed: {e_vx}")
+    try:
+        from web import mviews as _mv
+        _mv.init_db()
+        asyncio.create_task(_mv.watch_loop())              # self-refreshing views: what no table trigger sees (web/mviews.py)
+    except Exception as e_mv:
+        logger.warning(f"Self-refreshing views are not watched: {e_mv}")
     from web.experiments import init_experiments_db
     init_experiments_db()
     from web.playground import init_playground_db
@@ -3062,9 +3068,19 @@ def _copy_table_tags(src: tuple, dst: tuple, actor: str) -> set:
     return desired
 
 
+def _refuse_view_write(catalog: str, schema: str, table: str) -> None:
+    """403 for a write to a self-refreshing view's table (only its own refresh writes it: web/mviews.py)."""
+    from web import mviews
+    try:
+        mviews.guard_write(catalog, schema, table)
+    except mviews.MviewRefused as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from None
+
+
 def _do_shallow_clone(user: Dict[str, Any], src: tuple, dst: tuple, *, version=None, timestamp=None, replace=False,
                       if_not_exists=False) -> Dict[str, Any]:
     """Synchronous; run in a thread. src/dst are (catalog, schema, table). Raises HTTPException."""
+    _refuse_view_write(*dst)
     from web import table_clone
     from web.governance import tags as gov_tags
     actor = user.get("username", "admin")
@@ -3443,6 +3459,7 @@ async def drop_table_api(schema_name: str, table_name: str, request: Request, ca
     table_clean = sanitize_identifier(table_name)
     target_catalog = catalog or "warehouse"
     drop_user = await resolve_principal(request)
+    _refuse_view_write(target_catalog, schema_clean, table_clean)
     if not can_user_access_catalog(drop_user, target_catalog, action="WRITE"):
         raise HTTPException(status_code=403, detail=f"Access denied: you cannot modify catalog '{target_catalog}'.")
 
@@ -9501,6 +9518,8 @@ def _versioned_table(user: Dict[str, Any], schema_name: str, table_name: str, ca
     from web.time_travel import resolve_table_path
     cat_id = catalog or "warehouse"
     _check_table_names(schema_name, table_name)
+    if action == "WRITE":
+        _refuse_view_write(cat_id, schema_name, table_name)
     if not table_access.can_access_table(user, cat_id, schema_name, table_name, action):
         verb = "change" if action == "WRITE" else "view"
         raise HTTPException(status_code=403, detail=f"Access denied: you cannot {verb} '{cat_id}.{schema_name}.{table_name}'.")

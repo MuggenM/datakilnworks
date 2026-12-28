@@ -554,7 +554,8 @@ spec:
   EVERY '1 hour' | REFRESH CRON '0 6 * * *'] AS SELECT ...` keeps the query's result as a Delta table that its owner's query writes again
   when a source changes or on the schedule (a managed job per view). Each refresh runs as the owner and the sources' tags follow the
   result, so readers get their own masks and row filters; a refresh the owner's rights refuse, or a dropped source, empties the view.
-  `REFRESH`, `ALTER ... PAUSE | RESUME` and `DROP MATERIALIZED VIEW`; nobody else writes the view's table.
+  `REFRESH`, `ALTER ... PAUSE | RESUME` and `DROP MATERIALIZED VIEW`; nobody else writes the view's table (SQL, Restore, Clone, Drop
+  Table, pipelines, app forms). Tables are named in full and read by name (no file scans); a view over tagged columns may not use UNION.
 * **Vector search** (`web/vector_index.py`, `web/vector_search_sql.py`, a table's *Search index* tab): a search index on a text column
   turns each text into a vector with an embedding model of the local model server (allowed by an administrator in Platform Settings >
   AI) and is refreshed after writes, embedding only new texts. `SELECT * FROM vector_search('catalog.schema.table', 'column', 'what you

@@ -448,11 +448,18 @@ def _write_targets(sql_query: str, default_catalog: str, all_catalogs: Set[str])
         stmts = [s for s in sqlglot.parse(sql_query, read="duckdb") if s is not None]
     except Exception:
         return None
-    current, out = default_catalog, []
+    current, current_schema, out = default_catalog, "", []
     for stmt in stmts:
         if isinstance(stmt, exp.Use):
             names = [i.name.lower() for i in stmt.find_all(exp.Identifier, exp.Var)]
             current = next((n for n in names if n in all_catalogs), current)
+            t = stmt.this if isinstance(stmt.this, exp.Table) else None
+            if t is not None and t.db and t.db.lower() in all_catalogs:            # USE catalog.schema
+                current_schema = t.name.lower()
+            elif t is not None and t.name.lower() not in all_catalogs:            # USE schema
+                current_schema = t.name.lower()
+            elif t is not None:
+                current_schema = ""
             continue
         if isinstance(stmt, (exp.Query, exp.Describe, exp.Show, exp.Summarize, exp.Set, exp.Pragma, exp.Transaction, exp.Commit, exp.Rollback)):
             if any(isinstance(n, (exp.Insert, exp.Update, exp.Delete, exp.Merge, exp.Create, exp.Drop, exp.Command)) for n in stmt.walk()):
@@ -471,7 +478,7 @@ def _write_targets(sql_query: str, default_catalog: str, all_catalogs: Set[str])
         for t in tables:
             cat, schema = t.catalog.lower(), t.db.lower()
             if not cat:
-                cat, schema = (schema, "") if schema in all_catalogs else (current, schema)
+                cat, schema = (schema, "") if schema in all_catalogs else (current, schema or current_schema)
             out.append((cat, schema, t.name.lower()))
     return out
 
@@ -488,7 +495,14 @@ def is_reserved_schema(catalog: str, schema: str) -> bool:
 
 
 def refuse_reserved_targets(sql_query: str, default_catalog: str = "warehouse") -> None:
-    targets = _write_targets(sql_query, default_catalog, get_all_catalog_ids()) or []
+    targets = _write_targets(sql_query, default_catalog, get_all_catalog_ids())
+    if targets is None:                          # cannot be told: refused when it names a self-refreshing view
+        from web import mviews
+        try:
+            mviews.guard_unreadable(sql_query)
+        except mviews.MviewRefused as exc:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from None
+        targets = []
     for cat, schema, _table in targets:
         if is_reserved_schema(cat, schema):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,

@@ -312,10 +312,11 @@ def section3():
           and mv.get("warehouse", "sales", "mvb") is None and not os.path.exists(f"{WH}/sales/mvb")
           and workflow.get_job(f"mview_{vb['id']}") is None and not groups.list_grants("table", "warehouse.sales.mvb"), r)
     check("DROP ... IF EXISTS of a missing view is fine", sql(A, "DROP MATERIALIZED VIEW IF EXISTS warehouse.sales.mvb").get("success"))
-    sql(A, "CREATE SCHEMA warehouse.only")
-    sql(A, "CREATE MATERIALIZED VIEW warehouse.only.v AS SELECT 1 AS x")
-    r = sql(A, "DROP SCHEMA warehouse.only")
-    check("DROP SCHEMA of a schema holding a view is refused", not r.get("success") and os.path.isdir(f"{WH}/only/v"), r)
+    sql(A, "CREATE SCHEMA warehouse.lonely")
+    r = sql(A, "CREATE MATERIALIZED VIEW warehouse.lonely.v AS SELECT 1 AS x")
+    check("a view without sources is made", r.get("success"), r)
+    r = sql(A, "DROP SCHEMA warehouse.lonely")
+    check("DROP SCHEMA of a schema holding a view is refused", not r.get("success") and os.path.isdir(f"{WH}/lonely/v"), r)
 
     write_deltalake(f"{WH}/sales/trig", pa.table({"a": pa.array([1], pa.int64())}))
     sql(A, "CREATE MATERIALIZED VIEW warehouse.sales.mvt AS SELECT a FROM warehouse.sales.trig")
@@ -369,11 +370,133 @@ def section4():
           and not tables.get("orders", {}).get("materialized"), {k: v.get("materialized") for k, v in tables.items()})
 
 
+def section5():
+    import shutil, time
+    from fastapi.testclient import TestClient
+    from web import auth, mviews as mv
+    from web.governance import tags
+    import web.app as app_module
+    print("5. the review's findings")
+
+    def client(u):
+        C = TestClient(app_module.app, client=("203.0.113.7", 50000), raise_server_exceptions=False)
+        C.cookies.set(auth.COOKIE_NAME, auth.create_access_token(auth.get_user_by_username(u)))
+        return C
+    A = client("admin")
+
+    def sql(q):
+        r = A.post("/api/sql/execute", json={"query": q})
+        try:
+            return r.json()
+        except Exception:
+            return {"status": r.status_code, "text": r.text}
+
+    def err(r):
+        return str(r.get("error") or r.get("detail") or r.get("text") or "")
+
+    def col_tags(view, col):
+        return tags.effective_tags("warehouse", "sales", view, [col]).get(col, {})
+
+    print(" C1: tags that could not follow")
+    r = sql("CREATE MATERIALIZED VIEW warehouse.sales.u1 AS SELECT email AS e FROM warehouse.sales.orders UNION ALL SELECT email FROM warehouse.sales.orders")
+    check("a UNION over a source with tagged columns is refused", not r.get("success") and "UNION" in err(r)
+          and mv.get("warehouse", "sales", "u1") is None, r)
+    for q in (f"SELECT * FROM delta_scan('{WH}/sales/orders')", f"SELECT * FROM read_parquet('{WH}/sales/orders/*.parquet')",
+              "SELECT * FROM table_changes('warehouse.sales.orders', 0)"):
+        r = sql(f"CREATE MATERIALIZED VIEW warehouse.sales.f1 AS {q}")
+        check(f"a file scan or table function is refused: {q.split('FROM ')[1][:14]}", not r.get("success") and "by name" in err(r), r)
+    r = sql("CREATE MATERIALIZED VIEW warehouse.sales.n1 AS SELECT id FROM sales.orders")
+    check("a table not named in full is refused", not r.get("success") and "catalog.schema.table" in err(r), r)
+    r = sql("CREATE MATERIALIZED VIEW warehouse.sales.agg AS SELECT count(*) AS n, max(email) AS m FROM warehouse.sales.orders")
+    check("an aggregate keeps the tag of the column it reads", r.get("success") and col_tags("agg", "m").get("pii", {}).get("value") == "email", r)
+    r = sql("CREATE MATERIALIZED VIEW warehouse.sales.nest AS SELECT x.e FROM (SELECT email AS e FROM warehouse.sales.orders) x")
+    check("a column read through a subquery keeps its tag", r.get("success") and "pii" in col_tags("nest", "e"), r)
+
+    print(" I1: tags before rows")
+    seen, real = {}, mv._write
+
+    def spy(view, table):
+        seen.setdefault("tags", col_tags(view["name"], "email"))
+        return real(view, table)
+    mv._write = spy
+    sql("CREATE MATERIALIZED VIEW warehouse.sales.early AS SELECT id, email FROM warehouse.sales.orders")
+    mv._write = real
+    check("a view's tags are set before its rows are written", "pii" in seen.get("tags", {}), seen)
+
+    print(" I3: other writers")
+    for q in ("RESTORE TABLE warehouse.sales.mva TO VERSION AS OF 0",
+              "CREATE OR REPLACE TABLE warehouse.sales.mva SHALLOW CLONE warehouse.sales.orders",
+              "USE warehouse.sales; INSERT INTO mva VALUES (9, 'EU')",
+              "INSERT INTO warehouse.sales.mva BY NAME garbage ((("):
+        r = sql(q)
+        check(f"refused: {q[:40]}", not r.get("success") and "self-refreshing view" in err(r), r)
+    r = A.post("/api/table/sales/mva/restore", json={"target_version": 0, "catalog": "warehouse"})
+    check("the Restore button is refused", r.status_code == 403 and "self-refreshing view" in r.text, (r.status_code, r.text[:200]))
+    r = A.delete("/api/table/sales/mva?catalog=warehouse")
+    check("the Drop Table button is refused and the table stays", r.status_code == 403 and os.path.isdir(f"{WH}/sales/mva/_delta_log"),
+          (r.status_code, r.text[:200]))
+
+    print(" I4: changes no trigger sees")
+    write_deltalake(f"{WH}/sales/temp2", pa.table({"a": pa.array([1, 2], pa.int64())}))
+    w1 = make_view("w1", "SELECT a FROM warehouse.sales.temp2", "admin")
+    mv.refresh(w1)
+    mv.watch_tick()
+    shutil.rmtree(f"{WH}/sales/temp2")
+    mv.watch_tick()
+    check("a dropped source empties the view without a refresh by hand", DeltaTable(f"{WH}/sales/w1").to_pyarrow_table().num_rows == 0
+          and mv.get_by_id(w1)["state"] == "failed")
+    ver = DeltaTable(f"{WH}/sales/w1").version()
+    mv.watch_tick()
+    check("...and is not written again at every look", DeltaTable(f"{WH}/sales/w1").version() == ver)
+    auth.create_user("ola", "userpass1234", "Ola", role="user")
+    w2 = make_view("w2", "SELECT id FROM warehouse.sales.orders", "ola")
+    mv.refresh(w2)
+    mv.watch_tick()
+    auth.update_user(auth.get_user_by_username("ola")["id"], is_active=False)
+    mv.watch_tick()
+    check("a deactivated owner empties the view", DeltaTable(f"{WH}/sales/w2").to_pyarrow_table().num_rows == 0)
+    w3 = make_view("w3", "SELECT id, amount FROM warehouse.sales.orders", "admin")
+    mv.refresh(w3)
+    mv.watch_tick()
+    try:
+        tags.create_definition("money", "money")
+    except ValueError:
+        pass
+    tags.set_tag(catalog="warehouse", schema_name="sales", table_name="orders", column_name="amount", tag_key="money", tag_value="eur")
+    mv.watch_tick()
+    check("a new tag on a source column reaches the view", "money" in col_tags("w3", "amount"), col_tags("w3", "amount"))
+
+    print(" I5: one change at a time")
+    va = mv.get("warehouse", "sales", "mva")
+    mv._RUNNING.add(va["id"])
+    r1 = sql("DROP MATERIALIZED VIEW warehouse.sales.mva")
+    r2 = sql("CREATE OR REPLACE MATERIALIZED VIEW warehouse.sales.mva AS SELECT id FROM warehouse.sales.orders")
+    mv._RUNNING.discard(va["id"])
+    check("DROP while a refresh runs is refused and changes nothing", not r1.get("success") and mv.get("warehouse", "sales", "mva"), r1)
+    check("OR REPLACE while a refresh runs is refused and changes nothing", not r2.get("success")
+          and mv.get("warehouse", "sales", "mva")["query"] == va["query"], r2)
+
+    print(" I6: time limit")
+    keep = mv.REFRESH_TIMEOUT
+    mv.REFRESH_TIMEOUT = 2
+    joins = ", ".join(f"warehouse.sales.orders t{i}" for i in range(16))
+    slow = make_view("slow", f"SELECT sum(t0.id * t15.id) AS s FROM {joins}", "admin")
+    t0 = time.time()
+    r = mv.refresh(slow)
+    mv.REFRESH_TIMEOUT = keep
+    check("a refresh that runs too long is stopped", not r["ok"] and "ran out of time" in r["message"] and time.time() - t0 < 60, r)
+    mv.set_state(slow, state="refreshing")
+    mv.reset_stale()
+    st = mv.get_by_id(slow)
+    check("a refresh cut off by a restart is marked failed at the next start", st["state"] == "failed" and "restart" in st["message"], st)
+
+
 def main():
     section1()
     section2()
     section3()
     section4()
+    section5()
 
 
 if __name__ == "__main__":
