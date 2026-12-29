@@ -1,6 +1,6 @@
 # Notebook assistant: Ask AI and Fix with AI (design)
 
-Date: 2026-12-29. Status: approved approach, design for review.
+Date: 2026-12-29. Status: approved approach; builder check done; for the user's review.
 
 ## Intent
 
@@ -62,8 +62,8 @@ message "No LLM is set up for the notebook assistant ..." (the copilot's NO_LLM 
 dropdown the SQL copilot has (`GET /api/sql/copilot/providers`, same answer).
 
 **Endpoint.** `POST /api/notebooks/assistant` with JSON `{path, mode: "write"|"fix", cell_index, request?, provider?, model?}`:
-- The server reads the notebook FILE itself (the user's current saved version, through the same access check as opening it) for the code
-  cells; the page sends only the index. For `fix` the page also sends the error text it shows (`error: {ename, evalue, traceback: [str]}`),
+- The server reads the notebook FILE itself (the user's current saved version, through the same access check as opening it) for the
+  earlier code cells; the page sends the cell's id (see the calls below). For `fix` the page also sends the error text it shows (`error: {ename, evalue, traceback: [str]}`),
   capped; the server does not read outputs from the file.
 - `write`: code cells with index < `cell_index` (or all when `cell_index` = number of cells), newest first until the context cap.
   `fix`: the cell at `cell_index` (must be a code cell) plus the cells above it, same cap.
@@ -104,6 +104,22 @@ traceback kept), request at most 2,000 characters. One LLM call per click; the L
 
 **Audit / logs.** Each call is logged (`localspark.notebook_assistant`: user, mode, provider, model, sizes, success), never the request,
 code or error text. No history row (it runs no SQL).
+
+## Calls made after the builder check (mine, 2026-12-29)
+
+- **`%sql` cells.** Ask AI may write a Python cell or a `%sql` cell (whichever the request needs). Fix with AI keeps the kind of the
+  failing cell: a `%sql` cell gets SQL back, and its first line `%sql` is put back when the model leaves it out. The answer parser accepts
+  a JSON `code` field or a fenced `python`, `py`, `sql` or unlabelled block.
+- **Sandbox or local.** One prompt for everyone, written for what works in BOTH: tables only by name (`spark.sql`, `spark.table`,
+  `%sql`), files only under `/Volumes` through `kiln.fs` / `spark.read`, writes only `saveAsTable` / `insertInto` or SQL; never a table's
+  files directly. A cell that follows it runs for an admin and in the sandbox alike. A user who cannot run notebook code at all
+  (`notebook_access.execution_route(user)` is None: a masked user under `GOVERNANCE_NOTEBOOK_EXECUTION=sandbox`, or a role that never runs
+  code) gets no assistant: the endpoint refuses with "You cannot run notebook code, so the notebook assistant is off" and the page hides
+  the buttons (the route is decided in a worker thread, as for running a cell).
+- **Which code Fix fixes, and where the answer lands.** The page sends the failing cell's **id** and its **current editor text** (unsaved
+  edits included: it is the user's own text) with the error; the earlier cells come from the saved file. The answer is put on the cell
+  with that id when it arrives (as `runNotebookCell` does); a cell deleted meanwhile gets nothing. Ask AI likewise sends the id of the
+  cell it was asked on, and the new cell goes below that cell wherever it is by then (or at the end).
 
 ## Constraints
 
