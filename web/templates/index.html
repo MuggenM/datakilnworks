@@ -4855,7 +4855,7 @@
                               <template x-if="cell.last_duration_ms">
                                 <span class="text-[10px] text-emerald-400 font-mono" x-text="cell.last_duration_ms + 'ms'"></span>
                               </template>
-                              <span x-show="!!cell.ai" data-testid="nb-ai-mark" class="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-200 text-[10px] font-semibold uppercase tracking-wide" title="Written by the notebook assistant and not changed or run since: read it before you run it">AI-written</span>
+                              <span x-show="nbAiMarked(cell)" data-testid="nb-ai-mark" class="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-200 text-[10px] font-semibold uppercase tracking-wide" title="Written by the notebook assistant and not changed or run since: read it before you run it">AI-written</span>
                             </div>
 
                             <!-- Cell Actions (Insert below, delete, copy) -->
@@ -4947,7 +4947,7 @@
                             </div>
                           </div>
 
-                          <template x-if="!!cell.ai">
+                          <template x-if="nbAiMarked(cell)">
                             <div data-testid="nb-ai-note" class="px-3 py-1.5 border-t border-amber-300/60 dark:border-amber-700/40 bg-amber-50 dark:bg-amber-950/20 text-[11px] text-amber-900 dark:text-amber-200 flex items-center gap-2 flex-wrap">
                               <i class="ph ph-sparkle"></i>
                               <span x-show="!!cell.ai?.explanation" x-text="cell.ai?.explanation || ''"></span>
@@ -26483,6 +26483,11 @@
           Object.assign(this.nbAi, { open: false, busy: false, error: '', cellId: null });
         },
 
+        // the badge: only while the cell's text is still exactly what the assistant wrote (the first keystroke takes it away)
+        nbAiMarked(cell) {
+          return !!cell?.ai && (cell.ai.source === undefined || cell.ai.source === cell.source);
+        },
+
         nbAiCellById(id) {
           return (this.workspaceFileDetail?.cells || []).find(c => c.id === id) || null;
         },
@@ -26503,6 +26508,11 @@
             const data = await res.json().catch(() => ({}));
             // Cancel, a newer request, a sign-out or another notebook since: this answer is not wanted any more
             if (seq !== this.nbAi.seq || epoch !== this.authEpoch || this.selectedWorkspaceItem?.rel_path !== path) return null;
+            if (res.status === 404 && data.detail === 'Not Found') {
+              // the route itself is missing: the studio runs older code than this page
+              this.nbAi.error = 'The notebook assistant is not available on this studio yet: reload the page. If that does not help, an administrator has to restart the studio.';
+              return null;
+            }
             if (!res.ok) { this.nbAi.error = typeof data.detail === 'string' ? data.detail : 'The notebook assistant could not answer.'; return null; }
             if (!data.success) { this.nbAi.error = data.error || 'The notebook assistant could not answer.'; return null; }
             return data;
@@ -26520,11 +26530,19 @@
           const data = await this.nbAiCall({ mode: 'write', cell_id: cellId, request: this.nbAi.request });
           if (!data) return;
           // below the cell it was asked on, wherever that is now (cells may have been added meanwhile); at the end otherwise
+          const path = this.selectedWorkspaceItem?.rel_path;
           const anchor = cellId ? this.nbAiCellById(cellId) : null;
+          if (cellId && !anchor) this.showToast('The cell you asked on was deleted meanwhile: the new cell is at the end.', 'info');
           const after = anchor ? anchor.index : (this.workspaceFileDetail?.cells || []).length;
           const idx = await this.addNotebookCell(after, 'code');
-          const added = (this.workspaceFileDetail?.cells || []).find(c => c.index === idx);
-          if (!added) { this.nbAi.error = 'The new cell could not be added.'; return; }
+          if (!idx) { this.nbAi.error = 'The new cell could not be added.'; return; }
+          let added = (this.workspaceFileDetail?.cells || []).find(c => c.index === idx);
+          if (!added && this.selectedWorkspaceItem?.rel_path === path) {
+            // the list was replaced meanwhile: the cell exists on the server (empty), so load the notebook again and fill it
+            await this.fetchWorkspaceFileDetail(path);
+            added = (this.workspaceFileDetail?.cells || []).find(c => c.index === idx && c.type === 'code' && !c.source);
+          }
+          if (!added) { this.nbAi.error = 'The new cell could not be filled: the notebook changed meanwhile.'; return; }
           added.source = data.code;
           added.ai = { provider: data.provider, model: data.model, explanation: data.explanation || '', source: data.code };
           await this.saveNotebookCell(added);

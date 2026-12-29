@@ -132,6 +132,8 @@ try:
         check("after a reload the mark is still there", cellbox(page, 2).locator("[data-testid=nb-ai-mark]").is_visible(), cells(page))
         mon = cellbox(page, 2).locator("[data-testid=nb-cell-monaco]")
         mon.click(); page.keyboard.press("End"); page.keyboard.type("  # mine")
+        page.wait_for_timeout(300)
+        check("follow-up 9: the badge goes on the first change, before leaving the cell", not cellbox(page, 2).locator("[data-testid=nb-ai-mark]").is_visible())
         cellbox(page, 1).locator("[data-testid=nb-cell-monaco]").click()       # leave the cell
         page.wait_for_function("() => !(Alpine.$data(document.body).workspaceFileDetail?.cells || [])[1]?.ai", timeout=10000)
         check("typing in it and leaving the cell removes the mark", not cellbox(page, 2).locator("[data-testid=nb-ai-mark]").is_visible())
@@ -178,6 +180,38 @@ try:
         check("the box says the model did not return code", err.is_visible() and "the model did not return code" in err.inner_text(), err.inner_text() if err.count() else "")
         check("...and no cell was added", len(cells(page)) == n, len(cells(page)))
         page.locator("[data-testid=nb-ai-cancel]").click()
+
+        print("follow-ups 1, 5, 6")
+        page.route("**/api/notebooks/assistant", lambda route: route.fulfill(status=404, content_type="application/json", body='{"detail": "Not Found"}'))
+        ask_ai(page, 1, "old studio")
+        idle(page)
+        err = page.locator("[data-testid=nb-ai-error]")
+        check("follow-up 1: a studio without the assistant says so (reload / restart), not a bare 'Not Found'",
+              err.is_visible() and "reload" in err.inner_text().lower() and err.inner_text().strip() != "Not Found", err.inner_text() if err.count() else "")
+        page.unroute("**/api/notebooks/assistant")
+        page.locator("[data-testid=nb-ai-cancel]").click()
+        answer(json.dumps({"code": "after_delete = 1"}), delay=3)
+        page.evaluate("() => { window.__toasts = []; const d = Alpine.$data(document.body); const orig = d.showToast.bind(d); d.showToast = (m, t) => { window.__toasts.push(String(m)); return orig(m, t); }; }")
+        last = len(cells(page))
+        ask_ai(page, last, "on a cell that goes away")
+        page.evaluate("(i) => { window.confirm = () => true; return Alpine.$data(document.body).deleteNotebookCell(i); }", last)
+        idle(page)
+        page.wait_for_function("() => (Alpine.$data(document.body).workspaceFileDetail?.cells || []).some(c => c.source === 'after_delete = 1')", timeout=20000)
+        toasts = page.evaluate("() => window.__toasts")
+        check("follow-up 6: the cell asked on was deleted meanwhile: the new cell is at the end and the user is told",
+              cells(page)[-1]["source"] == "after_delete = 1" and any("end" in t and "deleted" in t for t in toasts), (cells(page)[-1], toasts))
+        answer(json.dumps({"code": "refetched = 1"}))
+        page.evaluate("""() => { const d = Alpine.$data(document.body); const orig = d.addNotebookCell.bind(d);
+            d.addNotebookCell = async (after, type) => { const i = await orig(after, type); d.addNotebookCell = orig;
+              d.workspaceFileDetail.cells = d.workspaceFileDetail.cells.filter(c => c.index !== i); return i; }; }""")
+        empty_before = saved(page).count("")          # the Markdown cell added above everything earlier is empty
+        ask_ai(page, 1, "the list changes under the add")
+        idle(page)
+        page.wait_for_function("() => (Alpine.$data(document.body).workspaceFileDetail?.cells || []).some(c => c.source === 'refetched = 1')", timeout=20000)
+        page.wait_for_timeout(800)
+        check("follow-up 5: the answer still lands when the list changed under the add, and no empty cell is left",
+              saved(page).count("") == empty_before and "refetched = 1" in saved(page),
+              saved(page))
 
         print("admin: + AI cell at the end")
         answer(json.dumps({"code": "end = 1"}))

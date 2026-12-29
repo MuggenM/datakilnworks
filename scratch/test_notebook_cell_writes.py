@@ -138,6 +138,18 @@ try:
     r = nr.execute_all_cells(REL, owner="admin")
     check("ai_mark_cleared_by_run_all: Run All clears the mark (final review I1)", nr._parse_cell_for_ui(read().cells[0], 1).get("ai") is None
           and all(c.get("ai") is None for c in r.get("cells", [])), (read().cells[0].metadata, r.get("cells")))
+    nr.save_cell_source(REL, 1, "print('ai crash')", ai={"provider": "local", "model": "m"})
+    real_session = nr._session_and_move
+    def _boom(*a, **k):
+        raise RuntimeError("the kernel could not start")
+    nr._session_and_move = _boom
+    try:
+        nr.execute_single_cell(REL, 1, None, owner="admin")
+    except RuntimeError:
+        pass
+    nr._session_and_move = real_session
+    check("follow-up 8: a run that fails to start still clears the mark (the user ran it)", nr._parse_cell_for_ui(read().cells[0], 1).get("ai") is None,
+          read().cells[0].metadata)
 except BaseException:                     # an exception used to end in os._exit(0) below: the test "passed" after a crash
     import traceback
     traceback.print_exc()
