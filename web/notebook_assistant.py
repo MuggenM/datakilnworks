@@ -112,7 +112,13 @@ def parse_answer(text: str, sql_cell: bool) -> Dict[str, str]:
     text = text or ""
     if len(text.encode("utf-8", "replace")) > MAX_ANSWER:
         raise ValueError(TOO_LONG)
-    text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL | re.IGNORECASE).strip()
+    # thinking: complete <think>...</think> pairs, and everything up to the LAST </think> (chat templates such as Qwen3's leave out
+    # the opening tag): a draft in the thinking must never become the cell
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL | re.IGNORECASE)
+    end = text.lower().rfind("</think>")
+    if end != -1:
+        text = text[end + len("</think>"):]
+    text = text.strip()
     found = _json_code(text)
     if found:
         found["code"] = _with_magic(found["code"].strip("\n"), sql_cell)

@@ -134,6 +134,10 @@ try:
     r = nr.execute_single_cell(REL, 1, None, owner="admin")
     check("ai_mark_cleared_by_run: a run clears the mark", nr._parse_cell_for_ui(read().cells[0], 1).get("ai") is None and r.get("cell", {}).get("ai") is None,
           (read().cells[0].metadata, r.get("cell")))
+    nr.save_cell_source(REL, 1, "print('ai run all')", ai={"provider": "local", "model": "m"})
+    r = nr.execute_all_cells(REL, owner="admin")
+    check("ai_mark_cleared_by_run_all: Run All clears the mark (final review I1)", nr._parse_cell_for_ui(read().cells[0], 1).get("ai") is None
+          and all(c.get("ai") is None for c in r.get("cells", [])), (read().cells[0].metadata, r.get("cells")))
 except BaseException:                     # an exception used to end in os._exit(0) below: the test "passed" after a crash
     import traceback
     traceback.print_exc()

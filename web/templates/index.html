@@ -22465,6 +22465,11 @@
         },
 
         async onUserChanged() {
+          // the notebook assistant's model list and choice belong to the previous session (an admin's local server, for one)
+          this.nbAi.seq++;
+          Object.assign(this.nbAi, { open: false, mode: 'write', cellId: null, request: '', choice: '', busy: false, error: '' });
+          this.nbAiProviders = [];
+          this.nbAiProvidersLoaded = false;
           const epoch = ++this.authEpoch;   // loads started for the previous session drop their answers
           Object.assign(this, { alerts: [], selectedAlert: null, alertHistory: [], alertToDelete: null, showAlertModal: false, showAlertHistoryModal: false,
             jobs: [], selectedJob: null, jobRuns: [], runView: null, graphDraft: [], graphOrig: '[]', graphSel: null,
@@ -26289,6 +26294,7 @@
               data.cells.forEach(c => {
                 if (c.type === 'markdown') c.is_rendered = true;
               });
+              this.initNotebookCells(data.cells);
               this.workspaceFileDetail.cells = data.cells;
             }
             this.kernelStatus = 'idle';
@@ -26337,6 +26343,7 @@
                   c.is_rendered = prevRenderStates[c.index] !== undefined ? prevRenderStates[c.index] : Boolean(c.source && c.source.trim().length > 0);
                 }
               });
+              this.initNotebookCells(data.cells);
               this.workspaceFileDetail.cells = data.cells;
             }
           } catch (e) {
@@ -26388,6 +26395,7 @@
                   }
                 });
               }
+              this.initNotebookCells(cells);
               this.workspaceFileDetail.cells = cells;
               this.workspaceFileDetail.cell_count = cells.length;
               if (type === 'markdown' && data.new_cell_index) {
@@ -26424,6 +26432,7 @@
                   c.is_rendered = prevRenderStates[c.index] !== undefined ? prevRenderStates[c.index] : Boolean(c.source && c.source.trim().length > 0);
                 }
               });
+              this.initNotebookCells(data.cells);
               this.workspaceFileDetail.cells = data.cells;
               this.workspaceFileDetail.cell_count = data.cells.length;
               this.$nextTick(() => this.sweepCellEditors());
@@ -26438,16 +26447,19 @@
         async nbAiLoadProviders() {
           if (this.nbAiProvidersLoaded) return;
           try {
+            const epoch = this.authEpoch;
             const res = await fetch('/api/sql/copilot/providers');
-            const data = res.ok ? await res.json() : {};
+            if (epoch !== this.authEpoch) return;          // an answer for an earlier session
+            if (!res.ok) throw new Error('providers ' + res.status);
+            const data = await res.json();
             this.nbAiProviders = (data.providers || []).filter(p => p.available !== false && (p.models || []).length);
             const def = data.default_provider && data.default_model ? `${data.default_provider}|${data.default_model}` : '';
             const all = this.nbAiChoices().map(o => o.value);
             if (!this.nbAi.choice || !all.includes(this.nbAi.choice)) this.nbAi.choice = all.includes(def) ? def : (all[0] || '');
+            this.nbAiProvidersLoaded = true;                // only a successful load is kept: a failed one is asked again next time
           } catch (e) {
             this.nbAiProviders = [];
-          } finally {
-            this.nbAiProvidersLoaded = true;
+            this.nbAi.error = 'The list of models could not be loaded: try again.';
           }
         },
 
@@ -26532,8 +26544,9 @@
           const target = this.nbAiCellById(cell.id);           // the same cell, even when cells were added or deleted meanwhile
           if (!target) return;
           this.nbAiReplaceText(target, data.code);
+          // not saved here (the design): leaving the cell saves the text with its mark, running it saves the text; a reload
+          // before that keeps the user's own code in the file
           target.ai = { provider: data.provider, model: data.model, explanation: data.explanation || '', source: target.source };
-          await this.saveNotebookCell(target);
           this.nbAi.cellId = null;
         },
 

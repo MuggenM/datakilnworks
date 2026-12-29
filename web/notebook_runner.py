@@ -621,6 +621,7 @@ def execute_all_cells(notebook_rel_path: str, owner: str = "anonymous", sandboxe
         result = session.execute_code(cell.source)
         cell.execution_count = result["execution_count"]
         cell.outputs = _convert_raw_outputs_to_nb_outputs(result["outputs"])
+        _clear_ai_mark(cell)                   # once run, the cell is the user's
         executed_count += 1
         if result["status"] == "error":
             errors_encountered += 1

@@ -150,6 +150,7 @@ try:
         page.wait_for_function("() => (Alpine.$data(document.body).workspaceFileDetail?.cells || [])[2]?.source === '1/1'", timeout=20000)
         ed3 = lambda expr: page.evaluate(f"() => {{ const b = document.querySelector(\"[data-testid=nb-cell-monaco][data-cell='3']\"); const e = b && b.__dkwEditor; return e ? {expr} : null; }}")
         check("the cell's text is the model's fix", ed3("e.getValue()") == "1/1", ed3("e.getValue()"))
+        check("...and it is not saved until the user leaves the cell or runs it (final review I4)", saved(page)[2] == "1/0", saved(page))
         sent = in_studio("print(open('/tmp/fake_posts.log').read().splitlines()[-1])").stdout
         check("...the model got the error", "ZeroDivisionError" in sent, sent[-300:])
         check("...nothing ran (the old error is still shown, no new output)", cells(page)[2]["outputs"] == 1, cells(page)[2])
@@ -200,6 +201,15 @@ try:
         page2.wait_for_function("(n) => (Alpine.$data(document.body).workspaceFileDetail?.cells || []).length === n + 1", arg=n, timeout=20000)
         check("with the plain text areas Ask AI still adds the cell", any(c["source"] == "plain = 1" for c in cells(page2)), cells(page2))
         check("no JavaScript errors (no Monaco)", not errs2, errs2)
+
+        print("the model list belongs to the session (final review I3)")
+        page.evaluate("() => Alpine.$data(document.body).logout()")
+        page.wait_for_function("() => !Alpine.$data(document.body).isAuthenticated", timeout=30000)
+        page.wait_for_selector("input[x-ref=loginUsernameInput]", state="visible", timeout=30000)
+        page.fill("input[x-ref=loginUsernameInput]", "uma"); page.fill("input[type=password]:visible", "userpass1234"); page.keyboard.press("Enter")
+        page.wait_for_function("() => { const d = Alpine.$data(document.body); return d.isAuthenticated && d.currentUser?.username === 'uma'; }", timeout=60000)
+        st = page.evaluate("() => { const d = Alpine.$data(document.body); return {loaded: d.nbAiProvidersLoaded, choice: d.nbAi.choice, n: d.nbAiProviders.length}; }")
+        check("after another user signs in, the admin's model list and choice are gone", st == {"loaded": False, "choice": "", "n": 0}, st)
 
         print("plain user without a notebook route")
         upage, uerrs, _ = session("uma", "userpass1234")

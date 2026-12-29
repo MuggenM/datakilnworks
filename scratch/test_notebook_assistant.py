@@ -127,6 +127,9 @@ from web import notebook_assistant  # noqa: E402
 pa_ = notebook_assistant.parse_answer
 check("parse_answer: JSON code", pa_(json.dumps({"code": "x = 1", "explanation": "e"}), False) == {"code": "x = 1", "explanation": "e"})
 check("parse_answer: a python block inside prose", pa_("Sure.\n```python\nx = 2\n```\nDone.", False)["code"] == "x = 2")
+check("parse_answer: thinking without its opening tag is removed too, its draft never becomes the cell (final review I2)",
+      pa_("Let me draft: ```python\ndraft = 1\n``` hmm {not json}</think>\n" + json.dumps({"code": "final = 2"}), False)["code"] == "final = 2")
+check("parse_answer: ...also when the final answer is a fence", pa_("```python\ndraft = 1\n```</think>\n```python\nfinal = 3\n```", False)["code"] == "final = 3")
 check("parse_answer: thinking removed", pa_("<think>maybe x = 9</think>" + json.dumps({"code": "x = 3"}), False)["code"] == "x = 3")
 for bad in ("I cannot help with that.", "", json.dumps({"code": "  "})):
     try: pa_(bad, False); got = "no error"
