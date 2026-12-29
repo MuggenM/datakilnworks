@@ -139,6 +139,30 @@ try: pa_(json.dumps({"code": "x" * 70000}), False); got = "no error"
 except ValueError as e: got = str(e)
 check("parse_answer: an answer over 64 KB = 'the answer is too long'", got == "the answer is too long", got)
 
+print("follow-ups")
+check("follow-up 2: a %sql fix answered as a python block stays Python (no %sql in front of Python)",
+      pa_("```python\nspark.sql('SELECT 1').show()\n```", True)["code"] == "spark.sql('SELECT 1').show()")
+check("follow-up 2: ...a JSON answer in Python for a %sql cell stays Python",
+      pa_(json.dumps({"code": "df = spark.sql('SELECT 1')"}), True)["code"] == "df = spark.sql('SELECT 1')")
+check("follow-up 2: ...a JSON answer in SQL for a %sql cell gets %sql back", pa_(json.dumps({"code": "SELECT 1"}), True)["code"] == "%sql\nSELECT 1")
+check("follow-up 2: ...%%sql is kept as it is", pa_(json.dumps({"code": "%%sql\nSELECT 1"}), True)["code"] == "%%sql\nSELECT 1")
+with open(os.path.join(TMP, "nb", "Users/admin/half.ipynb"), "w") as f:
+    f.write('{"nbformat": 4, "cells": [')                    # a notebook caught while it is being written
+r = ask(ADMIN, path="Users/admin/half.ipynb", mode="write", cell_id=None, request="x")
+check("follow-up 4: a notebook that cannot be read right now = 409 with a reason, not a 500", r.status_code == 409 and "try again" in r.json().get("detail", ""),
+      (r.status_code, r.text[:200]))
+import requests as _rq  # noqa: E402
+from web import notebook_assistant as _na  # noqa: E402
+real_call = _na._call
+def _refuse(*a, **k):
+    raise _rq.ConnectionError("HTTPConnectionPool(host='10.1.2.3', port=1234): Max retries exceeded")
+_na._call = _refuse
+r = ask(ADMIN, path=NB, mode="write", cell_id=ids[0], request="x").json()
+_na._call = real_call
+check("follow-up 7: a connection error never names the LLM server's address", r.get("success") is False and "10.1.2.3" not in json.dumps(r)
+      and "did not answer" in (r.get("error") or ""), r)
+reset_limit()
+
 print("who and which LLM")
 os.environ["GOVERNANCE_NOTEBOOK_EXECUTION"] = "admin_local"
 uids = notebook("Users/uma/u.ipynb", [new_code_cell("x = 1")])

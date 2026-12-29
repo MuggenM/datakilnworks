@@ -545,8 +545,13 @@ def execute_single_cell(
             raise IndexError(f"Cell index {cell_index} out of range (1..{len(nb.cells)})")
 
         cell = nb.cells[zero_idx]
-        if source_override is not None and cell.source != source_override:
+        changed = source_override is not None and cell.source != source_override
+        if changed:
             cell.source = source_override
+        if ai_mark(cell) is not None and cell.cell_type == "code":
+            _clear_ai_mark(cell)                # the user runs it: from now on the cell is theirs, also if the run fails to start
+            changed = True
+        if changed:
             with open(full_path, "w", encoding="utf-8") as f:
                 nbformat.write(nb, f)
 

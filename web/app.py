@@ -8233,7 +8233,7 @@ async def get_workspace_file_endpoint(path: str, request: Request):
     if path.lower().endswith(".ipynb") and can_access_workspace_path(path, current_user, write=True):
         from web.notebook_runner import ensure_cell_ids
         try:
-            ensure_cell_ids(path)          # an older notebook's cells get ids (the notebook assistant finds cells by id)
+            await asyncio.to_thread(ensure_cell_ids, path)   # an older notebook's cells get ids (the assistant finds cells by id)
         except Exception as e:
             logger.warning(f"Could not give the notebook's cells ids: {type(e).__name__}")
     try:

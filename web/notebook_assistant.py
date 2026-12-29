@@ -80,8 +80,16 @@ def _is_sql(source: str) -> bool:
     return (source or "").lstrip().startswith("%sql")
 
 
+_SQL_START = re.compile(r"^\s*(select|with|insert|update|delete|create|drop|alter|merge|describe|show|explain|values|from|refresh|"
+                        r"restore|grant|revoke|copy|pivot|unpivot|table)\b", re.IGNORECASE)
+
+
 def _with_magic(code: str, sql: bool) -> str:
-    return code if not sql or _is_sql(code) else "%sql\n" + code
+    """`%sql` put back in front of SQL meant for a %sql cell. Code that starts with a magic (`%sql`, `%%sql`) or is not SQL (a
+    model that answered a %sql cell with Python) is left as it is: `%sql` in front of Python is a broken cell."""
+    if not sql or code.lstrip().startswith("%") or not _SQL_START.match(code):
+        return code
+    return "%sql\n" + code
 
 
 _FENCE = re.compile(r"```([A-Za-z0-9_+-]*)[ \t]*\r?\n(.*?)```", re.DOTALL)
@@ -126,14 +134,30 @@ def parse_answer(text: str, sql_cell: bool) -> Dict[str, str]:
     for lang, body in _FENCE.findall(text):
         lang = lang.lower()
         if lang in _CODE_LANGS and body.strip():
-            return {"code": _with_magic(body.strip("\n"), sql_cell or lang == "sql"), "explanation": ""}
+            body = body.strip("\n")
+            if lang == "sql":
+                code = body if body.lstrip().startswith("%") else "%sql\n" + body
+            elif lang:                       # python / py / ipython: Python, whatever cell it replaces
+                code = body
+            else:
+                code = _with_magic(body, sql_cell)
+            return {"code": code, "explanation": ""}
     raise ValueError(NO_CODE)
 
 
 def _read_cells(path: str) -> List[Any]:
+    """The notebook's cells, read under the lock every notebook write of this process holds. A file that cannot be read right now
+    (caught half-written, or not a notebook) is a 409 with a reason, never a 500."""
     import nbformat
-    from web.notebook_runner import get_safe_path
-    return nbformat.read(get_safe_path(path), as_version=4).cells
+    from web.notebook_runner import _NB_FILE_LOCK, get_safe_path
+    full = get_safe_path(path)
+    with _NB_FILE_LOCK:
+        try:
+            return nbformat.read(full, as_version=4).cells
+        except FileNotFoundError:
+            raise
+        except Exception:
+            raise AssistantError(409, "The notebook could not be read right now (it may be being saved): try again.")
 
 
 def _earlier_cells(cells: List[Any], budget: int) -> List[str]:
@@ -252,7 +276,10 @@ def generate(user: Dict[str, Any], path: str, mode: str, cell_id: Optional[str],
             answer = parse_answer(_call(chosen, chosen_model, system, user_message), sql_cell)
         except Exception as e:
             logger.warning(f"notebook assistant: the LLM call failed ({type(e).__name__})")
-            return fail(f"The notebook assistant could not get code from {chosen} / {chosen_model}: {e}")
+            import requests
+            # a connection error's text names the server (host and port): say only that it did not answer
+            reason = f"the LLM server did not answer ({type(e).__name__})" if isinstance(e, requests.RequestException) else str(e)
+            return fail(f"The notebook assistant could not get code from {chosen} / {chosen_model}: {reason}")
         ok = True
         return {"success": True, "code": answer["code"], "explanation": answer["explanation"], "provider": chosen,
                 "model": chosen_model, "cell_id": cell_id}
