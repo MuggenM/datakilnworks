@@ -4763,6 +4763,10 @@
                             <i class="ph ph-plus-circle text-xs text-blue-600 dark:text-blue-400"></i>
                             <span>+ Text</span>
                           </button>
+                          <button x-show="notebookExecutionAllowed" data-testid="nb-ai-add" @click="nbAiOpen(null)" title="Describe a step; the assistant writes a new code cell at the end (not run)" class="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-700 rounded text-xs font-medium flex items-center space-x-1 transition">
+                            <i class="ph ph-sparkle text-xs text-amber-600 dark:text-amber-400"></i>
+                            <span>+ AI cell</span>
+                          </button>
                           <button @click="restartNotebookKernel()" class="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-300 border border-slate-300 dark:border-slate-700 rounded text-xs flex items-center space-x-1 transition" title="Restart Kernel">
                             <i class="ph ph-arrows-clockwise text-xs"></i>
                             <span>Restart Kernel</span>
@@ -4851,10 +4855,15 @@
                               <template x-if="cell.last_duration_ms">
                                 <span class="text-[10px] text-emerald-400 font-mono" x-text="cell.last_duration_ms + 'ms'"></span>
                               </template>
+                              <span x-show="!!cell.ai" data-testid="nb-ai-mark" class="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-200 text-[10px] font-semibold uppercase tracking-wide" title="Written by the notebook assistant and not changed or run since: read it before you run it">AI-written</span>
                             </div>
 
                             <!-- Cell Actions (Insert below, delete, copy) -->
                             <div class="flex items-center space-x-1 text-slate-400">
+                              <button x-show="notebookExecutionAllowed && !!cell.id" data-testid="nb-ai-ask" @click="nbAiOpen(cell)" title="Describe a step; the assistant writes a new code cell below this one (not run)" class="hover:text-white p-1 rounded hover:bg-slate-800 text-[11px] flex items-center space-x-0.5">
+                                <i class="ph ph-sparkle text-xs"></i>
+                                <span class="text-[10px]">Ask AI</span>
+                              </button>
                               <button @click="addNotebookCell(cell.index, 'code')" title="Insert code cell below" class="hover:text-white p-1 rounded hover:bg-slate-800 text-[11px] flex items-center space-x-0.5">
                                 <i class="ph ph-plus text-xs"></i>
                                 <span class="text-[10px]">Code</span>
@@ -4872,6 +4881,34 @@
                             </div>
                           </div>
 
+                          <template x-if="nbAi.open && nbAi.mode === 'write' && !!nbAi.cellId && nbAi.cellId === cell.id">
+                            <div data-testid="nb-ai-box" class="nb-ai-box p-3 border-b border-amber-300 dark:border-amber-700/60 bg-amber-50 dark:bg-amber-950/30 space-y-2 text-xs">
+                              <div class="flex items-center justify-between gap-2 flex-wrap">
+                                <span class="font-semibold text-amber-900 dark:text-amber-200 flex items-center space-x-1"><i class="ph ph-sparkle"></i><span>Ask AI for a new cell</span></span>
+                                <span class="text-[10px] text-slate-600 dark:text-slate-400">It gets your request, the code cells above and the tables you may read. The new cell is not run.</span>
+                              </div>
+                              <textarea data-testid="nb-ai-request" x-model="nbAi.request" rows="2" maxlength="2000" :disabled="nbAi.busy"
+                                        @keydown.ctrl.enter.prevent="nbAiWrite()" @keydown.escape.prevent="nbAiCancel()"
+                                        placeholder="What should the cell do? e.g. train a gradient boosting model on warehouse.dbo.orders and register it as order_risk"
+                                        class="w-full p-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-amber-500"></textarea>
+                              <div class="flex items-center gap-2 flex-wrap">
+                                <select data-testid="nb-ai-provider" x-model="nbAi.choice" :disabled="nbAi.busy"
+                                        class="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+                                  <template x-for="opt in nbAiChoices()" :key="opt.value">
+                                    <option :value="opt.value" x-text="opt.label"></option>
+                                  </template>
+                                </select>
+                                <button data-testid="nb-ai-write" @click="nbAiWrite()" :disabled="!!(nbAi.busy || !nbAi.request.trim() || !nbAiChoices().length)"
+                                        class="px-3 py-1 bg-amber-600 hover:bg-amber-500 text-white rounded font-semibold disabled:opacity-50 flex items-center space-x-1">
+                                  <i class="ph" :class="nbAi.busy ? 'ph-spinner animate-spin' : 'ph-sparkle'"></i>
+                                  <span x-text="nbAi.busy ? 'Writing...' : 'Write cell'"></span>
+                                </button>
+                                <button data-testid="nb-ai-cancel" @click="nbAiCancel()" class="px-3 py-1 rounded border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800">Cancel</button>
+                                <span x-show="nbAiProvidersLoaded && !nbAiChoices().length" class="text-slate-700 dark:text-slate-300">No LLM is set up for the notebook assistant.</span>
+                              </div>
+                              <div x-show="!!nbAi.error" data-testid="nb-ai-error" class="text-red-700 dark:text-red-300" x-text="nbAi.error"></div>
+                            </div>
+                          </template>
                           <!-- Cell Body: Rendered Markdown or Editable Textarea -->
                           <div>
                             <!-- Rendered Markdown View (shown when markdown cell is rendered) -->
@@ -4910,6 +4947,13 @@
                             </div>
                           </div>
 
+                          <template x-if="!!cell.ai">
+                            <div data-testid="nb-ai-note" class="px-3 py-1.5 border-t border-amber-300/60 dark:border-amber-700/40 bg-amber-50 dark:bg-amber-950/20 text-[11px] text-amber-900 dark:text-amber-200 flex items-center gap-2 flex-wrap">
+                              <i class="ph ph-sparkle"></i>
+                              <span x-show="!!cell.ai?.explanation" x-text="cell.ai?.explanation || ''"></span>
+                              <span class="text-amber-800/80 dark:text-amber-300/80" x-text="'Written by ' + (cell.ai?.provider || '?') + ' / ' + (cell.ai?.model || '?') + '. Read it before you run it.'"></span>
+                            </div>
+                          </template>
                           <!-- Cell Outputs Container -->
                           <template x-if="cell.outputs && cell.outputs.length > 0">
                             <div class="border-t border-dbx-border bg-[#070a0f] p-3 space-y-2">
@@ -4947,7 +4991,22 @@
                                   <!-- 5. Error Traceback -->
                                   <template x-if="out.type === 'error'">
                                     <div data-testid="nb-error-output" class="nb-error-output p-3 border rounded text-xs font-mono space-y-1">
-                                      <div data-testid="nb-error-title" class="nb-error-title font-bold" x-text="out.ename + ': ' + out.evalue"></div>
+                                      <div class="flex items-start justify-between gap-2">
+                                        <div data-testid="nb-error-title" class="nb-error-title font-bold" x-text="out.ename + ': ' + out.evalue"></div>
+                                        <button x-show="notebookExecutionAllowed && !!cell.id && cell.type === 'code'" data-testid="nb-ai-fix" @click="nbAiFix(cell, out)"
+                                                :disabled="!!nbAi.busy" title="The assistant gets this cell, its error and the code cells above, and replaces the cell's text (Ctrl+Z undoes it). Nothing runs."
+                                                class="shrink-0 px-2 py-0.5 rounded bg-amber-600 hover:bg-amber-500 text-white font-sans font-semibold text-[11px] disabled:opacity-50 flex items-center space-x-1">
+                                          <i class="ph" :class="nbAi.busy && nbAi.mode === 'fix' && nbAi.cellId === cell.id ? 'ph-spinner animate-spin' : 'ph-sparkle'"></i>
+                                          <span>Fix with AI</span>
+                                        </button>
+                                      </div>
+                                      <template x-if="nbAi.mode === 'fix' && nbAi.cellId === cell.id && (nbAi.busy || !!nbAi.error)">
+                                        <div class="font-sans flex items-center gap-2">
+                                          <span x-show="nbAi.busy">The assistant is writing a fix...</span>
+                                          <span x-show="!!nbAi.error" data-testid="nb-ai-error" x-text="nbAi.error"></span>
+                                          <button data-testid="nb-ai-cancel" @click="nbAiCancel()" class="underline">Cancel</button>
+                                        </div>
+                                      </template>
                                       <div class="max-h-48 overflow-y-auto whitespace-pre-wrap text-[11px] leading-relaxed font-mono">
                                         <template x-for="(line, lidx) in (out.traceback || [])" :key="lidx">
                                           <div data-testid="nb-error-line" class="nb-error-line" x-text="line"></div>
@@ -4960,6 +5019,36 @@
                             </div>
                           </template>
 
+                        </div>
+                      </template>
+                      <template x-if="nbAi.open && nbAi.mode === 'write' && !nbAi.cellId">
+                        <div class="rounded-lg border border-amber-300 dark:border-amber-700/60 overflow-hidden">
+                            <div data-testid="nb-ai-box" class="nb-ai-box p-3 border-b border-amber-300 dark:border-amber-700/60 bg-amber-50 dark:bg-amber-950/30 space-y-2 text-xs">
+                              <div class="flex items-center justify-between gap-2 flex-wrap">
+                                <span class="font-semibold text-amber-900 dark:text-amber-200 flex items-center space-x-1"><i class="ph ph-sparkle"></i><span>Ask AI for a new cell</span></span>
+                                <span class="text-[10px] text-slate-600 dark:text-slate-400">It gets your request, the code cells above and the tables you may read. The new cell is not run.</span>
+                              </div>
+                              <textarea data-testid="nb-ai-request" x-model="nbAi.request" rows="2" maxlength="2000" :disabled="nbAi.busy"
+                                        @keydown.ctrl.enter.prevent="nbAiWrite()" @keydown.escape.prevent="nbAiCancel()"
+                                        placeholder="What should the cell do? e.g. train a gradient boosting model on warehouse.dbo.orders and register it as order_risk"
+                                        class="w-full p-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-amber-500"></textarea>
+                              <div class="flex items-center gap-2 flex-wrap">
+                                <select data-testid="nb-ai-provider" x-model="nbAi.choice" :disabled="nbAi.busy"
+                                        class="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+                                  <template x-for="opt in nbAiChoices()" :key="opt.value">
+                                    <option :value="opt.value" x-text="opt.label"></option>
+                                  </template>
+                                </select>
+                                <button data-testid="nb-ai-write" @click="nbAiWrite()" :disabled="!!(nbAi.busy || !nbAi.request.trim() || !nbAiChoices().length)"
+                                        class="px-3 py-1 bg-amber-600 hover:bg-amber-500 text-white rounded font-semibold disabled:opacity-50 flex items-center space-x-1">
+                                  <i class="ph" :class="nbAi.busy ? 'ph-spinner animate-spin' : 'ph-sparkle'"></i>
+                                  <span x-text="nbAi.busy ? 'Writing...' : 'Write cell'"></span>
+                                </button>
+                                <button data-testid="nb-ai-cancel" @click="nbAiCancel()" class="px-3 py-1 rounded border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800">Cancel</button>
+                                <span x-show="nbAiProvidersLoaded && !nbAiChoices().length" class="text-slate-700 dark:text-slate-300">No LLM is set up for the notebook assistant.</span>
+                              </div>
+                              <div x-show="!!nbAi.error" data-testid="nb-ai-error" class="text-red-700 dark:text-red-300" x-text="nbAi.error"></div>
+                            </div>
                         </div>
                       </template>
                     </div>
@@ -20855,6 +20944,10 @@
         // In-Studio Notebook Runner State
         notebookRunningAll: false,
         runningCellIdx: null,
+        // the notebook assistant (Ask AI / Fix with AI): one request at a time; `seq` drops an answer after Cancel or a newer request
+        nbAi: { open: false, mode: 'write', cellId: null, request: '', choice: '', busy: false, error: '', seq: 0 },
+        nbAiProviders: [],
+        nbAiProvidersLoaded: false,
         kernelStatus: 'stopped',
 
         get flattenedWorkspaceTree() {
@@ -25955,6 +26048,7 @@
         initNotebookCells(cells, forceRender = false) {
           if (!cells || !Array.isArray(cells)) return;
           cells.forEach(cell => {
+            if (cell.ai && cell.ai.source === undefined) cell.ai.source = cell.source;
             if (cell.type === 'markdown') {
               if (forceRender || cell.is_rendered === undefined) {
                 cell.is_rendered = Boolean(cell.source && cell.source.trim().length > 0);
@@ -26163,6 +26257,7 @@
             }
             target.outputs = data.cell.outputs || [];
             target.execution_count = data.cell.execution_count;
+            target.ai = null;                   // once run, the cell is the user's (the server cleared the mark)
             target.last_duration_ms = data.duration_ms;
             this.kernelStatus = 'idle';
           } catch (e) {
@@ -26277,7 +26372,7 @@
                   if (c.index === added) { if (c.type === 'markdown') c.is_rendered = false; return; }
                   const mine = local[c.index < added ? c.index - 1 : c.index - 2];
                   if (!mine || mine.type !== c.type) return;
-                  for (const k of ['source', 'outputs', 'execution_count', 'last_duration_ms', 'is_rendered']) {
+                  for (const k of ['source', 'outputs', 'execution_count', 'last_duration_ms', 'is_rendered', 'ai']) {
                     if (mine[k] !== undefined) c[k] = mine[k];
                   }
                 });
@@ -26338,8 +26433,137 @@
           }
         },
 
+        // ---------- notebook assistant (web/notebook_assistant.py): Ask AI writes ONE new cell, Fix with AI rewrites a failed one;
+        // nothing runs, every text goes through x-text / Monaco ----------
+        async nbAiLoadProviders() {
+          if (this.nbAiProvidersLoaded) return;
+          try {
+            const res = await fetch('/api/sql/copilot/providers');
+            const data = res.ok ? await res.json() : {};
+            this.nbAiProviders = (data.providers || []).filter(p => p.available !== false && (p.models || []).length);
+            const def = data.default_provider && data.default_model ? `${data.default_provider}|${data.default_model}` : '';
+            const all = this.nbAiChoices().map(o => o.value);
+            if (!this.nbAi.choice || !all.includes(this.nbAi.choice)) this.nbAi.choice = all.includes(def) ? def : (all[0] || '');
+          } catch (e) {
+            this.nbAiProviders = [];
+          } finally {
+            this.nbAiProvidersLoaded = true;
+          }
+        },
+
+        nbAiChoices() {
+          const out = [];
+          for (const p of (this.nbAiProviders || [])) {
+            for (const m of (p.models || [])) out.push({ value: `${p.id}|${m}`, label: `${m} (${p.name || p.id})` });
+          }
+          return out;
+        },
+
+        nbAiOpen(cell) {
+          this.nbAi.seq++;
+          Object.assign(this.nbAi, { open: true, mode: 'write', cellId: cell ? cell.id : null, request: '', busy: false, error: '' });
+          this.nbAiLoadProviders();
+          this.$nextTick(() => document.querySelector('[data-testid=nb-ai-request]')?.focus());
+        },
+
+        nbAiCancel() {
+          this.nbAi.seq++;                       // an answer still on its way is dropped
+          Object.assign(this.nbAi, { open: false, busy: false, error: '', cellId: null });
+        },
+
+        nbAiCellById(id) {
+          return (this.workspaceFileDetail?.cells || []).find(c => c.id === id) || null;
+        },
+
+        async nbAiCall(body) {
+          const seq = ++this.nbAi.seq;
+          const epoch = this.authEpoch;
+          const path = this.selectedWorkspaceItem?.rel_path;
+          const [provider, model] = (this.nbAi.choice || '').split('|');
+          this.nbAi.busy = true;
+          this.nbAi.error = '';
+          try {
+            const res = await fetch('/api/notebooks/assistant', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ path, ...body, ...(provider ? { provider, model } : {}) })
+            });
+            const data = await res.json().catch(() => ({}));
+            // Cancel, a newer request, a sign-out or another notebook since: this answer is not wanted any more
+            if (seq !== this.nbAi.seq || epoch !== this.authEpoch || this.selectedWorkspaceItem?.rel_path !== path) return null;
+            if (!res.ok) { this.nbAi.error = typeof data.detail === 'string' ? data.detail : 'The notebook assistant could not answer.'; return null; }
+            if (!data.success) { this.nbAi.error = data.error || 'The notebook assistant could not answer.'; return null; }
+            return data;
+          } catch (e) {
+            if (seq === this.nbAi.seq) this.nbAi.error = 'The notebook assistant could not be reached.';
+            return null;
+          } finally {
+            if (seq === this.nbAi.seq) this.nbAi.busy = false;
+          }
+        },
+
+        async nbAiWrite() {
+          if (this.nbAi.busy || !this.nbAi.request.trim()) return;
+          const cellId = this.nbAi.cellId;
+          const data = await this.nbAiCall({ mode: 'write', cell_id: cellId, request: this.nbAi.request });
+          if (!data) return;
+          // below the cell it was asked on, wherever that is now (cells may have been added meanwhile); at the end otherwise
+          const anchor = cellId ? this.nbAiCellById(cellId) : null;
+          const after = anchor ? anchor.index : (this.workspaceFileDetail?.cells || []).length;
+          const idx = await this.addNotebookCell(after, 'code');
+          const added = (this.workspaceFileDetail?.cells || []).find(c => c.index === idx);
+          if (!added) { this.nbAi.error = 'The new cell could not be added.'; return; }
+          added.source = data.code;
+          added.ai = { provider: data.provider, model: data.model, explanation: data.explanation || '', source: data.code };
+          await this.saveNotebookCell(added);
+          Object.assign(this.nbAi, { open: false, request: '', cellId: null });
+          this.$nextTick(() => document.querySelector(`[data-nb-cell="${added.index}"]`)?.scrollIntoView({ block: 'nearest' }));
+        },
+
+        async nbAiFix(cell, out) {
+          if (this.nbAi.busy || !cell?.id) return;
+          await this.nbAiLoadProviders();
+          Object.assign(this.nbAi, { open: false, mode: 'fix', cellId: cell.id, request: '' });
+          const data = await this.nbAiCall({
+            mode: 'fix', cell_id: cell.id, source: cell.source,
+            error: { ename: String(out?.ename || ''), evalue: String(out?.evalue || ''), traceback: (out?.traceback || []).map(String) }
+          });
+          if (!data) return;
+          const target = this.nbAiCellById(cell.id);           // the same cell, even when cells were added or deleted meanwhile
+          if (!target) return;
+          this.nbAiReplaceText(target, data.code);
+          target.ai = { provider: data.provider, model: data.model, explanation: data.explanation || '', source: target.source };
+          await this.saveNotebookCell(target);
+          this.nbAi.cellId = null;
+        },
+
+        // the whole text of a cell replaced as ONE undoable edit (Ctrl+Z gives the user's code back)
+        nbAiReplaceText(cell, code) {
+          const box = [...document.querySelectorAll('[data-testid=nb-cell-monaco]')].find(b => b.__dkwCell === cell);
+          const ed = box?.__dkwEditor;
+          if (ed && this.nbMonaco) {
+            const model = ed.getModel();
+            ed.pushUndoStop();
+            ed.executeEdits('dkw-notebook-assistant', [{ range: model.getFullModelRange(), text: code }]);
+            ed.pushUndoStop();
+            cell.source = ed.getValue();
+            return;
+          }
+          const ta = document.getElementById('cell-textarea-' + cell.index);
+          if (ta) {
+            ta.focus();
+            ta.select();
+            // insertText keeps the browser's undo history; setRangeText does not
+            const done = document.execCommand && document.execCommand('insertText', false, code);
+            if (!done) ta.setRangeText(code, 0, ta.value.length, 'end');
+            ta.dispatchEvent(new Event('input', { bubbles: true }));
+          }
+          cell.source = code;
+        },
+
         async saveNotebookCell(cell) {
           if (!this.selectedWorkspaceItem || this.selectedWorkspaceItem.type !== 'notebook') return;
+          if (cell.ai && cell.ai.source !== cell.source) cell.ai = null;     // edited: no longer the assistant's text
           try {
             await fetch('/api/workspace/notebook/cell/save', {
               method: 'POST',
@@ -26347,7 +26571,8 @@
               body: JSON.stringify({
                 path: this.selectedWorkspaceItem.rel_path,
                 cell_index: cell.index,
-                source: cell.source
+                source: cell.source,
+                ...(cell.ai ? { ai: { provider: cell.ai.provider || '', model: cell.ai.model || '' } } : {})
               })
             });
           } catch (e) {

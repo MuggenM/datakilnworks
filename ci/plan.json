@@ -659,6 +659,9 @@
    "name": "copilot_llm_ui"
   },
   {
+   "name": "notebook_assistant_ui"
+  },
+  {
    "name": "mobile_ui"
   },
   {
