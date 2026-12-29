@@ -8230,6 +8230,12 @@ async def get_workspace_file_endpoint(path: str, request: Request):
     current_user = await resolve_principal(request)
     if not can_access_workspace_path(path, current_user):
         raise HTTPException(status_code=403, detail="Access denied: Cannot access another user's private workspace.")
+    if path.lower().endswith(".ipynb") and can_access_workspace_path(path, current_user, write=True):
+        from web.notebook_runner import ensure_cell_ids
+        try:
+            ensure_cell_ids(path)          # an older notebook's cells get ids (the notebook assistant finds cells by id)
+        except Exception as e:
+            logger.warning(f"Could not give the notebook's cells ids: {type(e).__name__}")
     try:
         return get_file_details(path)
     except FileNotFoundError:
@@ -8434,17 +8440,23 @@ async def get_notebook_kernel_status_endpoint(path: str, request: Request):
         logger.error(f"Error checking notebook kernel status: {e}")
         raise HTTPException(status_code=400, detail=str(e))
 
+class NotebookAiMark(BaseModel):
+    provider: str = Field(max_length=100)
+    model: str = Field(max_length=100)
+
+
 class NotebookCellSavePayload(BaseModel):
     path: str
     cell_index: int
     source: str
+    ai: Optional[NotebookAiMark] = None     # the notebook assistant's text is in the cell (sent only while it is unchanged)
 
 @app.post("/api/workspace/notebook/cell/save")
 async def save_notebook_cell_endpoint(payload: NotebookCellSavePayload, request: Request):
     from web.notebook_runner import save_cell_source
     await _notebook_user(request, payload.path, write=True)
     try:
-        return save_cell_source(payload.path, payload.cell_index, payload.source)
+        return save_cell_source(payload.path, payload.cell_index, payload.source, payload.ai.model_dump() if payload.ai else None)
     except Exception as e:
         logger.error(f"Error saving notebook cell: {e}")
         raise HTTPException(status_code=400, detail=str(e))

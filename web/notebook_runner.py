@@ -477,11 +477,31 @@ def _parse_cell_for_ui(cell, index: int) -> Dict[str, Any]:
 
     return {
         "index": index,
+        "id": cell.get("id"),
         "type": cell.cell_type,
         "source": cell.source,
         "execution_count": getattr(cell, "execution_count", None),
-        "outputs": raw_outputs
+        "outputs": raw_outputs,
+        "ai": ai_mark(cell),
     }
+
+
+def ai_mark(cell) -> Optional[Dict[str, str]]:
+    """{provider, model} while the notebook assistant's text is in the cell (metadata.dkw.ai_written), else None."""
+    dkw = ((cell.get("metadata") or {}).get("dkw") or {}) if hasattr(cell, "get") else {}
+    if not isinstance(dkw, dict) or dkw.get("ai_written") is not True:
+        return None
+    return {"provider": str(dkw.get("provider") or ""), "model": str(dkw.get("model") or "")}
+
+
+def _clear_ai_mark(cell) -> None:
+    md = cell.get("metadata")
+    if isinstance(md, dict) and isinstance(md.get("dkw"), dict):
+        md["dkw"].pop("ai_written", None)
+        md["dkw"].pop("provider", None)
+        md["dkw"].pop("model", None)
+        if not md["dkw"]:
+            md.pop("dkw")
 
 
 # Every read-modify-write of a notebook file in this process holds this lock (the quick ones whole; a cell run only while
@@ -558,10 +578,12 @@ def execute_single_cell(
             if pos is not None:
                 nb.cells[pos].execution_count = result["execution_count"]
                 nb.cells[pos].outputs = outputs
+                _clear_ai_mark(nb.cells[pos])          # once run, the cell is the user's
                 with open(full_path, "w", encoding="utf-8") as f:
                     nbformat.write(nb, f)
                 index_now = pos + 1
 
+    _clear_ai_mark(cell)
     parsed_cell = _parse_cell_for_ui(cell, index_now)
 
     return {
@@ -619,10 +641,34 @@ def execute_all_cells(notebook_rel_path: str, owner: str = "anonymous", sandboxe
 
 
 @_nb_file_locked
+def ensure_cell_ids(notebook_rel_path: str) -> bool:
+    """Gives every cell without one a stored id (an older notebook, format 4.4 or below, has none; the notebook assistant finds
+    cells by id). Written back only when something changed. True when it wrote."""
+    full_path = get_safe_path(notebook_rel_path)
+    nb = nbformat.read(full_path, as_version=4)
+    missing = [c for c in nb.cells if not c.get("id")]
+    if not missing:
+        return False
+    from nbformat.v4.nbbase import random_cell_id
+    taken = {c.get("id") for c in nb.cells if c.get("id")}
+    for c in missing:
+        new = random_cell_id()
+        while new in taken:
+            new = random_cell_id()
+        c["id"] = new
+        taken.add(new)
+    nb.nbformat_minor = max(int(nb.get("nbformat_minor") or 0), 5)
+    with open(full_path, "w", encoding="utf-8") as f:
+        nbformat.write(nb, f)
+    return True
+
+
+@_nb_file_locked
 def save_cell_source(
     notebook_rel_path: str,
     cell_index: int,
-    source: str
+    source: str,
+    ai: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     """Updates the source code of a cell without executing it."""
     full_path = get_safe_path(notebook_rel_path)
@@ -635,6 +681,11 @@ def save_cell_source(
         raise IndexError(f"Cell index {cell_index} out of range")
 
     nb.cells[zero_idx].source = source
+    if ai:          # the notebook assistant's text (the page sends the mark only while the text is still the AI's)
+        nb.cells[zero_idx].setdefault("metadata", {})["dkw"] = {"ai_written": True, "provider": str(ai.get("provider") or "")[:100],
+                                                              "model": str(ai.get("model") or "")[:100]}
+    else:
+        _clear_ai_mark(nb.cells[zero_idx])
     with open(full_path, "w", encoding="utf-8") as f:
         nbformat.write(nb, f)
 

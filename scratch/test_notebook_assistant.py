@@ -223,5 +223,27 @@ line = " ".join(records)
 check("log_has_no_text: a line with mode, provider and model", "fix" in line and "local" in line and "small-model" in line, line)
 check("log_has_no_text: ...and none of the request, code, source or error", not any(s in line for s in ("SECRET_CODE_456", "SECRET_SOURCE_789", "SECRET_ERROR_000", "SECRET_REQUEST_111")), line)
 
+print("cell ids and the mark through the routes")
+with open(os.path.join(TMP, "nb", "Users/admin/old.ipynb"), "w") as f:
+    json.dump({"nbformat": 4, "nbformat_minor": 4, "metadata": {}, "cells": [{"cell_type": "code", "source": "q = 1", "metadata": {}, "outputs": [],
+                                                                          "execution_count": None}]}, f)
+d = ADMIN.get("/api/workspace/file", params={"path": "Users/admin/old.ipynb"}).json()
+oid = (d.get("cells") or [{}])[0].get("id")
+check("ui_cells_have_ids: an old notebook opened by someone who may edit it gets ids", bool(oid), d.get("cells"))
+reset_limit()
+fake.content = json.dumps({"code": "q2 = 2"})
+r = ask(ADMIN, path="Users/admin/old.ipynb", mode="write", cell_id=oid, request="x").json()
+check("ui_cells_have_ids: ...and Ask AI works on it", r.get("success") is True, r)
+r = ADMIN.post("/api/workspace/notebook/cell/save", json={"path": "Users/admin/old.ipynb", "cell_index": 1, "source": "q = 3", "ai": {"provider": 5}})
+check("ai_field_checked: a malformed ai mark = 422", r.status_code == 422, (r.status_code, r.text[:200]))
+r = ADMIN.post("/api/workspace/notebook/cell/save", json={"path": "Users/admin/old.ipynb", "cell_index": 1, "source": "q = 3",
+                                                          "ai": {"provider": "local", "model": "m" * 101}})
+check("ai_field_checked: a model name over 100 characters = 422", r.status_code == 422, (r.status_code, r.text[:200]))
+r = ADMIN.post("/api/workspace/notebook/cell/save", json={"path": "Users/admin/old.ipynb", "cell_index": 1, "source": "q = 3",
+                                                          "ai": {"provider": "local", "model": "small-model"}}).json()
+check("ai mark through the save route", (r.get("cell") or {}).get("ai") == {"provider": "local", "model": "small-model"}, r)
+d = ADMIN.get("/api/workspace/file", params={"path": "Users/admin/old.ipynb"}).json()
+check("...and the page's read shows it after a reload", (d.get("cells") or [{}])[0].get("ai") == {"provider": "local", "model": "small-model"}, d.get("cells"))
+
 print("\n" + ("FAILED: " + ", ".join(FAIL) if FAIL else "ALL PASSED"), flush=True)
 os._exit(1 if FAIL else 0)
