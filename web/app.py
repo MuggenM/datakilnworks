@@ -8230,6 +8230,12 @@ async def get_workspace_file_endpoint(path: str, request: Request):
     current_user = await resolve_principal(request)
     if not can_access_workspace_path(path, current_user):
         raise HTTPException(status_code=403, detail="Access denied: Cannot access another user's private workspace.")
+    if path.lower().endswith(".ipynb") and can_access_workspace_path(path, current_user, write=True):
+        from web.notebook_runner import ensure_cell_ids
+        try:
+            ensure_cell_ids(path)          # an older notebook's cells get ids (the notebook assistant finds cells by id)
+        except Exception as e:
+            logger.warning(f"Could not give the notebook's cells ids: {type(e).__name__}")
     try:
         return get_file_details(path)
     except FileNotFoundError:
@@ -8434,17 +8440,23 @@ async def get_notebook_kernel_status_endpoint(path: str, request: Request):
         logger.error(f"Error checking notebook kernel status: {e}")
         raise HTTPException(status_code=400, detail=str(e))
 
+class NotebookAiMark(BaseModel):
+    provider: str = Field(max_length=100)
+    model: str = Field(max_length=100)
+
+
 class NotebookCellSavePayload(BaseModel):
     path: str
     cell_index: int
     source: str
+    ai: Optional[NotebookAiMark] = None     # the notebook assistant's text is in the cell (sent only while it is unchanged)
 
 @app.post("/api/workspace/notebook/cell/save")
 async def save_notebook_cell_endpoint(payload: NotebookCellSavePayload, request: Request):
     from web.notebook_runner import save_cell_source
     await _notebook_user(request, payload.path, write=True)
     try:
-        return save_cell_source(payload.path, payload.cell_index, payload.source)
+        return save_cell_source(payload.path, payload.cell_index, payload.source, payload.ai.model_dump() if payload.ai else None)
     except Exception as e:
         logger.error(f"Error saving notebook cell: {e}")
         raise HTTPException(status_code=400, detail=str(e))
@@ -8492,6 +8504,42 @@ async def get_notebook_access(request: Request):
     user = await resolve_principal(request)
     route = await asyncio.to_thread(execution_route, user)
     return {"execution_allowed": route is not None, "mode": execution_mode(), "sandboxed": route == SANDBOX, "route": route}
+
+
+class NotebookAssistantErrorText(BaseModel):
+    ename: str = ""
+    evalue: str = ""
+    traceback: List[str] = []
+
+
+class NotebookAssistantPayload(BaseModel):
+    path: str
+    mode: str = Field(pattern="^(write|fix)$")
+    cell_id: Optional[str] = None
+    request: str = ""
+    source: Optional[str] = None
+    error: Optional[NotebookAssistantErrorText] = None
+    provider: Optional[str] = None
+    model: Optional[str] = None
+
+
+@app.post("/api/notebooks/assistant")
+async def notebook_assistant_endpoint(payload: NotebookAssistantPayload, request: Request):
+    """Ask AI (mode write: one new cell) and Fix with AI (mode fix: a corrected version of a failed cell). Returns code as text:
+    nothing is run. Only for users who may edit the notebook and run notebook code (web/notebook_assistant.py)."""
+    from web import notebook_assistant
+    from web.notebook_access import execution_route
+    user = await _notebook_user(request, payload.path, write=True)
+    if await asyncio.to_thread(execution_route, user) is None:
+        raise HTTPException(status_code=403, detail=notebook_assistant.NO_ROUTE)
+    try:
+        return await asyncio.to_thread(notebook_assistant.generate, user, payload.path, payload.mode, payload.cell_id, payload.request,
+                                       payload.source, payload.error.model_dump() if payload.error else None, payload.provider,
+                                       payload.model)
+    except notebook_assistant.AssistantError as e:
+        raise HTTPException(status_code=e.status, detail=e.detail)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="Notebook not found")
 
 
 # ==================== RECENTS APIS (MULTI-USER TRACKING) ====================

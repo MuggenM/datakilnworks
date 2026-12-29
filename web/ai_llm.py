@@ -17,6 +17,7 @@ import requests
 MAX_INPUT_CHARS = 8000
 MAX_HISTORY = 8                  # Ask Data sends its last four turns (a question and an answer each)
 MAX_SYSTEM_CHARS = 24000         # the SQL copilot's schema summary
+MAX_CHAT_INPUT_CHARS = 24000    # the most `chat(max_input=)` accepts
 MAX_ANSWER_BYTES = 32 * 1024
 CALL_TIMEOUT = 60.0
 
@@ -85,10 +86,11 @@ def new_budget(calls: Optional[int] = None) -> Budget:
 
 
 def chat(model: str, text: Optional[str], budget: Budget, system: Optional[str] = None,
-         history: Optional[list] = None) -> Optional[str]:
+         history: Optional[list] = None, max_input: int = MAX_INPUT_CHARS) -> Optional[str]:
     """The model's answer to `text`, None for a NULL text, or AiQueryError. `system` (the SQL copilot's or Ask Data's instructions and
     schema) goes first as a system message, then `history` (Ask Data's earlier turns: user / assistant messages, at most
-    MAX_HISTORY of them, each cut like `text`)."""
+    MAX_HISTORY of them, each cut like `text`). `max_input` (at most MAX_CHAT_INPUT_CHARS): the notebook assistant's message holds
+    earlier cells, a failed cell and its error, longer than one ai_query value; cutting it would lose its end, the request."""
     from web import llm_settings
 
     cfg = llm_settings.load_llm_config()
@@ -103,7 +105,7 @@ def chat(model: str, text: Optional[str], budget: Budget, system: Optional[str] 
         raise AiQueryError(f"model '{model}' is not allowed for ai_query")
     if text is None:
         return None
-    text = str(text)[:MAX_INPUT_CHARS]
+    text = str(text)[:max(1, min(int(max_input), MAX_CHAT_INPUT_CHARS))]
 
     system = str(system)[:MAX_SYSTEM_CHARS] if system else None
     turns = [{"role": m["role"], "content": str(m.get("content") or "")[:MAX_INPUT_CHARS]}

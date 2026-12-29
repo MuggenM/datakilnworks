@@ -107,6 +107,41 @@ try:
     nb = read()
     check("source and output saved", nb.cells[0].source == "print('edited')" and "edited" in text_of(nb.cells[0]), nb.cells[0])
     check("the answer carries the output", "edited" in str(r.get("cell", {}).get("outputs")), r)
+
+    print("5. cell ids and the AI-written mark (the notebook assistant)")
+    import json as _json
+    with open(FULL, "w", encoding="utf-8") as f:     # an old notebook (format 4.4): cells without ids
+        _json.dump({"nbformat": 4, "nbformat_minor": 4, "metadata": {}, "cells": [
+            {"cell_type": "code", "source": "a = 1", "metadata": {}, "outputs": [], "execution_count": None},
+            {"cell_type": "markdown", "source": "# m", "metadata": {}}]}, f)
+    nr.ensure_cell_ids(REL)
+    first = [c.get("id") for c in read().cells]
+    nr.save_cell_source(REL, 1, "a = 2")
+    second = [c.get("id") for c in read().cells]
+    check("ui_cells_have_ids: an old notebook's cells get unique ids", all(first) and len(set(first)) == 2, first)
+    check("ui_cells_have_ids: ...stable across a save", first == second, (first, second))
+    check("ui_cells_have_ids: ...and the page's cell data carries them", nr._parse_cell_for_ui(read().cells[0], 1).get("id") == first[0])
+    fresh(["x = 1"])
+    nr.save_cell_source(REL, 1, "print('ai')", ai={"provider": "local", "model": "m"})
+    check("ai_mark_set_and_kept: a save with ai marks the cell", nr._parse_cell_for_ui(read().cells[0], 1).get("ai") == {"provider": "local", "model": "m"},
+          read().cells[0].get("metadata"))
+    check("ai_mark_set_and_kept: ...stored in metadata.dkw, never the request", read().cells[0].metadata.get("dkw") == {"ai_written": True, "provider": "local", "model": "m"},
+          read().cells[0].metadata)
+    nr.save_cell_source(REL, 1, "print('edited')")
+    check("ai_mark_cleared_by_save_without_it", nr._parse_cell_for_ui(read().cells[0], 1).get("ai") is None and "dkw" not in read().cells[0].metadata,
+          read().cells[0].metadata)
+    nr.save_cell_source(REL, 1, "print('ai again')", ai={"provider": "local", "model": "m"})
+    r = nr.execute_single_cell(REL, 1, None, owner="admin")
+    check("ai_mark_cleared_by_run: a run clears the mark", nr._parse_cell_for_ui(read().cells[0], 1).get("ai") is None and r.get("cell", {}).get("ai") is None,
+          (read().cells[0].metadata, r.get("cell")))
+    nr.save_cell_source(REL, 1, "print('ai run all')", ai={"provider": "local", "model": "m"})
+    r = nr.execute_all_cells(REL, owner="admin")
+    check("ai_mark_cleared_by_run_all: Run All clears the mark (final review I1)", nr._parse_cell_for_ui(read().cells[0], 1).get("ai") is None
+          and all(c.get("ai") is None for c in r.get("cells", [])), (read().cells[0].metadata, r.get("cells")))
+except BaseException:                     # an exception used to end in os._exit(0) below: the test "passed" after a crash
+    import traceback
+    traceback.print_exc()
+    failures.append("the test raised")
 finally:
     print("ALL PASSED" if not failures else f"{len(failures)} FAILED")
     sys.stdout.flush()

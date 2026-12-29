@@ -524,6 +524,9 @@
    "name": "copilot_llm"
   },
   {
+   "name": "notebook_assistant"
+  },
+  {
    "name": "semantics"
   },
   {
@@ -654,6 +657,9 @@
   },
   {
    "name": "copilot_llm_ui"
+  },
+  {
+   "name": "notebook_assistant_ui"
   },
   {
    "name": "mobile_ui"

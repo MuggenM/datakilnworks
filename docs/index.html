@@ -99,6 +99,10 @@
           <i class="ph ph-notebook"></i>
           <span>Scratchpad Notebooks</span>
         </a>
+        <a href="#notebook-assistant" class="sidebar-nav-item">
+          <i class="ph ph-sparkle"></i>
+          <span>Notebook assistant</span>
+        </a>
         <a href="#recents-activity" class="sidebar-nav-item">
           <i class="ph ph-clock-counter-clockwise"></i>
           <span>Recents & Pinning</span>
@@ -487,6 +491,32 @@ summary_df = (
 # Output rendering
 summary_df.show()</code></pre>
         </div>
+
+        <h3 id="notebook-assistant">Ask AI and Fix with AI in a notebook</h3>
+        <p>
+          The notebook assistant writes code for you, one cell at a time, with the same LLMs and rules as the SQL copilot. It never runs
+          anything: you read the cell and run it yourself.
+        </p>
+        <ul>
+          <li><strong>Ask AI</strong> (on a cell) or <strong>+ AI cell</strong> (in the strip above the cells): say in plain words what the
+            step should do, for example <em>train a gradient boosting model on warehouse.dbo.orders and register it as order_risk</em>, pick
+            the model and choose <strong>Write cell</strong>. One new code cell appears below that cell (or at the end), not run, marked
+            <strong>AI-written</strong> with a line of explanation and the model that wrote it. The mark stays until you change or run the
+            cell, also after a reload.</li>
+          <li><strong>Fix with AI</strong> (in a failed cell's error): the cell's text is replaced by a corrected version as one edit, so
+            <kbd>Ctrl+Z</kbd> gives your code back. A <code>%sql</code> cell stays a <code>%sql</code> cell. Nothing runs.</li>
+        </ul>
+        <p>
+          <strong>What the model gets:</strong> your request, the code of the cells above (never their outputs, never the text cells), the
+          tables you may read with masked sample rows (as the SQL copilot), and for a fix also that cell's current text and its error.
+          With a cloud provider (OpenAI, Gemini, Anthropic) this code goes to that service. The local server under Settings &gt; LLM is
+          offered to administrators and power users only; users who cannot run notebook code do not get the assistant.
+          The model is told what works in every notebook, also in the sandbox: tables by their full name through <code>spark.sql</code>,
+          <code>spark.table</code> or <code>%sql</code>, files only under <code>/Volumes</code>, writes through <code>saveAsTable</code> or
+          SQL, and <code>mlflow.sklearn.log_model(..., registered_model_name=...)</code> to register a scikit-learn, xgboost or lightgbm model.
+          When the model gives no usable code you get its reason, never a made-up cell. Limits: a request of 2,000 characters, 12,000
+          characters of earlier cells (the newest whole cells), 20 requests a minute.
+        </p>
 
         <h3 id="recents-activity">Recents & Activity Tracking</h3>
         <p>
@@ -2258,6 +2288,7 @@ curl -X POST http://localhost:8891/api/models/tip_predictor/score \
         <li class="toc-item"><a href="#core-design-decisions" class="toc-link" style="padding-left: 1rem;">Core Decisions</a></li>
         <li class="toc-item"><a href="#workspace-environments" class="toc-link">Workspace & Users</a></li>
         <li class="toc-item"><a href="#scratchpad-notebooks" class="toc-link" style="padding-left: 1rem;">Scratchpads & PySpark</a></li>
+        <li class="toc-item"><a href="#notebook-assistant" class="toc-link" style="padding-left: 1rem;">Ask AI / Fix with AI</a></li>
         <li class="toc-item"><a href="#unity-catalog-namespace" class="toc-link">Catalog & Governance</a></li>
         <li class="toc-item"><a href="#delta-lake-time-travel" class="toc-link" style="padding-left: 1rem;">Delta Time Travel</a></li>
         <li class="toc-item"><a href="#materialized-views" class="toc-link" style="padding-left: 1rem;">Self-refreshing views</a></li>

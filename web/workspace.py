@@ -371,8 +371,11 @@ def get_file_details(rel_path: str) -> Dict[str, Any]:
                         elif "text/html" in data:
                             outputs_summary.append({"type": "html", "content": "HTML table / Rich visual"})
 
+                from web.notebook_runner import ai_mark
                 cells.append({
                     "index": idx + 1,
+                    "id": c.get("id"),
+                    "ai": ai_mark(c),
                     "type": ctype,
                     "source": source_str,
                     "execution_count": c.get("execution_count"),
