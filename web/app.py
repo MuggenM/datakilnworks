@@ -8494,6 +8494,42 @@ async def get_notebook_access(request: Request):
     return {"execution_allowed": route is not None, "mode": execution_mode(), "sandboxed": route == SANDBOX, "route": route}
 
 
+class NotebookAssistantErrorText(BaseModel):
+    ename: str = ""
+    evalue: str = ""
+    traceback: List[str] = []
+
+
+class NotebookAssistantPayload(BaseModel):
+    path: str
+    mode: str = Field(pattern="^(write|fix)$")
+    cell_id: Optional[str] = None
+    request: str = ""
+    source: Optional[str] = None
+    error: Optional[NotebookAssistantErrorText] = None
+    provider: Optional[str] = None
+    model: Optional[str] = None
+
+
+@app.post("/api/notebooks/assistant")
+async def notebook_assistant_endpoint(payload: NotebookAssistantPayload, request: Request):
+    """Ask AI (mode write: one new cell) and Fix with AI (mode fix: a corrected version of a failed cell). Returns code as text:
+    nothing is run. Only for users who may edit the notebook and run notebook code (web/notebook_assistant.py)."""
+    from web import notebook_assistant
+    from web.notebook_access import execution_route
+    user = await _notebook_user(request, payload.path, write=True)
+    if await asyncio.to_thread(execution_route, user) is None:
+        raise HTTPException(status_code=403, detail=notebook_assistant.NO_ROUTE)
+    try:
+        return await asyncio.to_thread(notebook_assistant.generate, user, payload.path, payload.mode, payload.cell_id, payload.request,
+                                       payload.source, payload.error.model_dump() if payload.error else None, payload.provider,
+                                       payload.model)
+    except notebook_assistant.AssistantError as e:
+        raise HTTPException(status_code=e.status, detail=e.detail)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="Notebook not found")
+
+
 # ==================== RECENTS APIS (MULTI-USER TRACKING) ====================
 
 class RecentRecordPayload(BaseModel):

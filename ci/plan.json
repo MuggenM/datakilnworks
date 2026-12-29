@@ -524,6 +524,9 @@
    "name": "copilot_llm"
   },
   {
+   "name": "notebook_assistant"
+  },
+  {
    "name": "semantics"
   },
   {

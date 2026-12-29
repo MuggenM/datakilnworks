@@ -494,7 +494,7 @@ def _ran_out(content: str, stop_reason: Any) -> None:
                            "Raise LLM_MAX_TOKENS, or use a model without a thinking step.")
 
 
-def call_ollama(host: str, model: str, messages: List[Dict[str, str]]) -> Dict[str, Any]:
+def call_ollama(host: str, model: str, messages: List[Dict[str, str]], raw: bool = False) -> Dict[str, Any]:
     url = f"{host.rstrip('/')}/api/chat"
     payload = {
         "model": model,
@@ -511,9 +511,9 @@ def call_ollama(host: str, model: str, messages: List[Dict[str, str]]) -> Dict[s
     data = res.json()
     content = data.get("message", {}).get("content", "")
     _ran_out(content, data.get("done_reason"))
-    return extract_json_from_text(content)
+    return {"_raw": content} if raw else extract_json_from_text(content)
 
-def call_lmstudio(host: str, model: str, messages: List[Dict[str, str]]) -> Dict[str, Any]:
+def call_lmstudio(host: str, model: str, messages: List[Dict[str, str]], raw: bool = False) -> Dict[str, Any]:
     url = f"{host.rstrip('/')}/v1/chat/completions"
     payload = {
         "model": model,
@@ -530,9 +530,9 @@ def call_lmstudio(host: str, model: str, messages: List[Dict[str, str]]) -> Dict
         raise RuntimeError(f"LM Studio returned empty choices: {res.text}")
     content = choices[0].get("message", {}).get("content", "") or ""
     _ran_out(content, choices[0].get("finish_reason"))
-    return extract_json_from_text(content)
+    return {"_raw": content} if raw else extract_json_from_text(content)
 
-def call_openai(model: str, messages: List[Dict[str, str]]) -> Dict[str, Any]:
+def call_openai(model: str, messages: List[Dict[str, str]], raw: bool = False) -> Dict[str, Any]:
     key = os.environ.get("OPENAI_API_KEY")
     if not key:
         raise ValueError("OPENAI_API_KEY environment variable not set")
@@ -548,9 +548,9 @@ def call_openai(model: str, messages: List[Dict[str, str]]) -> Dict[str, Any]:
     if res.status_code != 200:
         raise RuntimeError(f"OpenAI error {res.status_code}: {res.text}")
     content = res.json()["choices"][0]["message"]["content"]
-    return extract_json_from_text(content)
+    return {"_raw": content} if raw else extract_json_from_text(content)
 
-def call_gemini(model: str, messages: List[Dict[str, str]]) -> Dict[str, Any]:
+def call_gemini(model: str, messages: List[Dict[str, str]], raw: bool = False) -> Dict[str, Any]:
     key = os.environ.get("GEMINI_API_KEY")
     if not key:
         raise ValueError("GEMINI_API_KEY environment variable not set")
@@ -577,9 +577,9 @@ def call_gemini(model: str, messages: List[Dict[str, str]]) -> Dict[str, Any]:
         raise RuntimeError(f"Gemini error {res.status_code}: {res.text}")
     data = res.json()
     text = data["candidates"][0]["content"]["parts"][0]["text"]
-    return extract_json_from_text(text)
+    return {"_raw": text} if raw else extract_json_from_text(text)
 
-def call_anthropic(model: str, messages: List[Dict[str, str]]) -> Dict[str, Any]:
+def call_anthropic(model: str, messages: List[Dict[str, str]], raw: bool = False) -> Dict[str, Any]:
     key = os.environ.get("ANTHROPIC_API_KEY")
     if not key:
         raise ValueError("ANTHROPIC_API_KEY environment variable not set")
@@ -608,7 +608,7 @@ def call_anthropic(model: str, messages: List[Dict[str, str]]) -> Dict[str, Any]
         raise RuntimeError(f"Anthropic error {res.status_code}: {res.text}")
     data = res.json()
     text = "".join([block.get("text", "") for block in data.get("content", [])])
-    return extract_json_from_text(text)
+    return {"_raw": text} if raw else extract_json_from_text(text)
 
 def execute_genie_sql(sql: str, conn=None, principal=None) -> Dict[str, Any]:
     """
