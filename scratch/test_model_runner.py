@@ -97,6 +97,32 @@ def evil(code, name):
     with open(path, "wb") as f: pickle.dump(Evil(code), f)
     return path
 
+def nan_data(n_classes=2):
+    """Trained with missing values; the query's row 2 has one (lightgbm and HistGradientBoosting route missing values themselves)."""
+    from sklearn.datasets import make_classification
+    Xd, yd = make_classification(200, 4, n_informative=3, n_redundant=0, n_classes=n_classes, random_state=1)
+    Xd = pd.DataFrame(Xd, columns=list("abcd"))
+    Xn = Xd.copy(); Xn.iloc[::7, 1] = np.nan
+    q = Xd.head(6).copy(); q.iloc[2, 1] = np.nan
+    return Xn, yd, q
+
+
+# A forest whose explainer is wrong for every row with x0 == 99 (so a check that names the record can be tested).
+OFF_ROW_MODEL = ("import shap, numpy as np, pandas as pd\n"
+                 "from sklearn.ensemble import RandomForestClassifier\n"
+                 "_real = shap.TreeExplainer\n"
+                 "class _Off:\n"
+                 "    def __init__(self, m):\n"
+                 "        self.e = _real(m); self.expected_value = self.e.expected_value\n"
+                 "    def shap_values(self, X, **k):\n"
+                 "        v = np.array(self.e.shap_values(X, **k), dtype=float)\n"
+                 "        v[np.asarray(X, dtype=float)[:, 0] == 99, 0, ...] += 1.0\n"
+                 "        return v\n"
+                 "shap.TreeExplainer = _Off\n"
+                 "model = RandomForestClassifier(n_estimators=5, random_state=0).fit(pd.DataFrame({'x0': [0, 1, 0, 1, 99], 'x1': [0, 1, 1, 0, 0]}), [0, 1, 0, 1, 1])\n")
+OFF_ROWS = [{"x0": 0, "x1": 1}, {"x0": 1, "x1": 0}, {"x0": 99, "x1": 0}, {"x0": 0, "x1": 0}]
+
+
 X = pd.DataFrame({"a": [0.1, 0.9, 0.2, 0.8, 0.15, 0.85], "b": [1.0, 3.0, 1.2, 2.9, 0.9, 3.1]})
 Y = np.array([0, 1, 0, 1, 0, 1])
 REC = X.to_dict(orient="records")
@@ -414,6 +440,8 @@ def section_client():
 
 REFUSE_KIND = "this kind of model cannot be explained yet: only tree models (xgboost, lightgbm, scikit-learn trees and forests)"
 REFUSE_NAMES = "the model does not name its inputs and its version has no signature, so the contributions could not be labelled reliably"
+REFUSE_SUM = "the explanation does not add up to the model's output"
+REFUSE_MEMORY = "explaining this model needs more memory than the model runner allows"
 
 
 def _target(m, Xd, measure, k):
@@ -522,9 +550,30 @@ def section_explain_worker():
     yc2 = (np.arange(60) % 2 == 0).astype(int)
     xcat = XGBClassifier(n_estimators=5, enable_categorical=True, tree_method="hist").fit(cat, yc2)
     _, ans = ask_explain(xcat, "x_cat.pkl", cat.head(4).astype({"colour": str}))
-    check("explain_text_input: a text column is explained, refused with the fixed text, or fails to score like predict() does",
-          bool(ans) and (ans == {"ok": False, "explain_error": REFUSE_KIND} or (ans.get("ok") and len(ans.get("explanations") or []) == 4)
-                         or (ans.get("ok") is False and "error" in ans)), ans)
+    check("explain_text_input: a text column fails to score exactly like predict() does (a ValueError, no explanation refusal)",
+          bool(ans) and ans.get("ok") is False and str(ans.get("error", "")).startswith("ValueError") and "explain_error" not in ans, ans)
+    _, answers = run_model(dump(xcat, "x_cat.pkl"), 30003, [{"records": cat.head(4).astype({"colour": str}).to_dict(orient="records"), "columns": None}])
+    check("explain_text_input: ...the same answer predict() gives", answers and answers[0] == ans, (answers, ans))
+
+    from lightgbm import LGBMClassifier
+    Xn, yn, q = nan_data()
+    Xn3, yn3, q3 = nan_data(3)
+    for label, lm, qq in (("binary", LGBMClassifier(n_estimators=10, verbose=-1).fit(Xn, yn), q), ("three_classes", LGBMClassifier(n_estimators=10, verbose=-1).fit(Xn3, yn3), q3)):
+        _, ans = ask_explain(lm, f"x_lgbm_nan_{label}.pkl", qq)
+        check(f"explain_lgbm_missing_values_{label}: trained and asked with missing values, adds up", bool(ans and ans.get("ok")) and _adds_up(lm, qq, ans, lm.classes_), ans)
+    hgbn = HistGradientBoostingClassifier(max_iter=20).fit(Xn, yn)
+    _, ans = ask_explain(hgbn, "x_hgb_nan.pkl", q)
+    check("explain_hgb_missing_values: trained and asked with missing values, adds up", bool(ans and ans.get("ok")) and _adds_up(hgbn, q, ans, hgbn.classes_), ans)
+    _, answers = run_model(evil(OFF_ROW_MODEL, "x_offrow.pkl"), 30003, [{"records": OFF_ROWS, "columns": None, "explain": True}])
+    check("explain_names_the_record: the record that does not add up is named", answers and answers[0] == {"ok": False, "explain_error": REFUSE_SUM, "explain_record": 2}, answers)
+
+    oom = ("import shap\n"
+           "from sklearn.ensemble import RandomForestClassifier\n"
+           "def _oom(*a, **k): raise MemoryError()\n"
+           "shap.TreeExplainer = _oom\n"
+           "model = RandomForestClassifier(n_estimators=3, random_state=0).fit([[0, 0], [1, 1], [0, 1], [1, 0]], [0, 1, 0, 1])\n")
+    start, answers = run_model(evil(oom, "x_oom.pkl"), 30003, [{"records": [{"x0": 0.0, "x1": 1.0}], "columns": ["x0", "x1"], "explain": True}])
+    check("explain_out_of_memory: says so, not 'cannot be explained yet'", answers and answers[0] == {"ok": False, "explain_error": REFUSE_MEMORY}, (start, answers))
 
     from lightgbm import LGBMClassifier
     for label, yy, Xd in (("lgbm_binary_text_labels", np.where(yc > 0, "yes", "no"), Xc), ("lgbm_three_classes", y3, X3),
@@ -573,6 +622,10 @@ def section_explain_runner():
               and len(body.get("explanations") or []) == len(REC) and body.get("explain_inputs") == ["a", "b"], (r.status_code, r.text[:300]))
         r = post(c, tok, {"sha256": sha, "records": REC, "columns": None})
         check("runner_explain: a plain request has none", r.status_code == 200 and "explanations" not in r.json(), r.text[:200])
+        from sklearn.ensemble import HistGradientBoostingClassifier
+        r = ask_x(c, tok, code_model(OFF_ROW_MODEL, "rx_offrow.pkl"), OFF_ROWS)
+        check("runner_explain_record: the record that does not add up is passed on", r.status_code == 422
+              and r.json() == {"error": REFUSE_SUM, "explain_error": True, "record": 2}, (r.status_code, r.text[:200]))
         lrb = open(dump(LogisticRegression().fit(X, Y), "rx_lr.pkl"), "rb").read()
         r = ask_x(c, tok, lrb, REC)
         check("runner_explain: a refusal keeps its fixed text", r.status_code == 422 and r.json() == {"error": REFUSE_KIND, "explain_error": True},
@@ -588,7 +641,10 @@ def section_explain_runner():
                "width": "{'explanations': [{'base': 0.0, 'values': [0.0], 'measure': 'probability', 'class': '1'}] * 6, 'explain_inputs': ['a', 'b']}",
                "measure": "{'explanations': [{'base': 0.0, 'values': [0.0, 0.0], 'measure': 'vibes', 'class': '1'}] * 6, 'explain_inputs': ['a', 'b']}",
                "huge": "{'explanations': [{'base': 0.0, 'values': [0.0] * 10001, 'measure': 'probability', 'class': '1'}] * 6, 'explain_inputs': ['x'] * 10001}",
-               "text": "{'explain_error': 'Traceback: secret detail from the model'}"}
+               "text": "{'explain_error': 'Traceback: secret detail from the model'}",
+               "no_class": "{'explanations': [{'base': 0.0, 'values': [0.0, 0.0], 'measure': 'probability'}] * 6, 'explain_inputs': ['a', 'b']}",
+               "bad_record": "{'explain_error': \"the explanation does not add up to the model's output\", 'explain_record': 'x'}",
+               "record_out_of_range": "{'explain_error': \"the explanation does not add up to the model's output\", 'explain_record': 99}"}
         for label, ret in bad.items():
             r = ask_x(c, tok, code_model(liar % ret, f"rx_liar_{label}.pkl"), REC)
             want = ("the model failed: it returned no usable explanation",)
@@ -646,6 +702,18 @@ def section_explain_runner():
         except serving.PredictionError as e:
             got = str(e)
         check("client_explain: a refusal is a PredictionError with the fixed text", REFUSE_KIND in got, got)
+        from sklearn.ensemble import HistGradientBoostingClassifier
+        v = serving.create_model_version("xhgbn", stage="Production")
+        d = os.path.join(wh, "mlflow", "models", "xhgbn", f"v{v['version']}"); os.makedirs(d, exist_ok=True)
+        open(os.path.join(d, "model.pkl"), "wb").write(open(evil(OFF_ROW_MODEL, "rx_offrow2.pkl"), "rb").read())
+        rows = [{"x0": i % 2, "x1": 1} for i in range(300)]; rows[280] = {"x0": 99, "x1": 0}
+        try:
+            with opened("xhgbn") as o:
+                mrc.predict(o, rows, None, explain=True)
+            got = "no error"
+        except serving.PredictionError as e:
+            got = str(e)
+        check("client_explain_record: the record is counted over the whole request, not its part", got.endswith(REFUSE_SUM + " (record 280)"), got)
     finally:
         stop()
 
