@@ -10,7 +10,7 @@ Protocol on the original stdin / stdout: frames of a 4-byte big-endian length pl
   answer:  {"ok": true, "predictions": [...], "probabilities": [[float]] | null}
            (+ with explain: "explanations": [{"base", "values", "measure", "class"}], "explain_inputs": [str])
            or {"ok": false, "error": ...} (the model failed) or {"ok": false, "input_error": ...} (the records lack an input)
-           or {"ok": false, "explain_error": <one of EXPLAIN_REASONS>} (no honest explanation possible)
+           or {"ok": false, "explain_error": <one of EXPLAIN_REASONS>, "explain_record": n (optional: the first record that does not add up)}
 """
 import json
 import math
@@ -151,7 +151,7 @@ def predict(model, records, columns, explain_it=False):
     if explain_it:
         ex = explain(model, used[0], names, names_trusted, predictions, probabilities)
         if "explain_error" in ex:
-            return {"ok": False, "explain_error": ex["explain_error"]}
+            return {"ok": False, **ex}
         answer.update(ex)
     return answer
 
@@ -161,7 +161,8 @@ REFUSE_KIND = "this kind of model cannot be explained yet: only tree models (xgb
 REFUSE_NAMES = ("the model does not name its inputs and its version has no signature, so the contributions could not be labelled "
                 "reliably")
 REFUSE_SUM = "the explanation does not add up to the model's output"
-EXPLAIN_REASONS = (REFUSE_KIND, REFUSE_NAMES, REFUSE_SUM)
+REFUSE_MEMORY = "explaining this model needs more memory than the model runner allows"
+EXPLAIN_REASONS = (REFUSE_KIND, REFUSE_NAMES, REFUSE_SUM, REFUSE_MEMORY)
 TREE_MODULES = ("xgboost", "lightgbm", "sklearn.ensemble", "sklearn.tree")
 _EXPLAINERS = {}
 
@@ -201,6 +202,8 @@ def explain(model, X, names, names_trusted, predictions, probabilities):
         raw = ex.shap_values(X, check_additivity=False)
         vals = np.stack(raw, axis=-1) if isinstance(raw, list) else np.asarray(raw, dtype=float)
         base = np.atleast_1d(np.asarray(ex.expected_value, dtype=float))
+    except (MemoryError, ImportError):              # under RLIMIT_AS a library that cannot be mapped is ImportError too
+        return {"explain_error": REFUSE_MEMORY}
     except Exception:
         return {"explain_error": REFUSE_KIND}
     n = len(predictions)
@@ -239,11 +242,18 @@ def explain(model, X, names, names_trusted, predictions, probabilities):
             candidates = [("log-odds" if probs.shape[1] == 2 else "raw score", margin), ("probability", p)]
         else:
             candidates = [("probability", p)] + ([("log-odds", logit)] if probs.shape[1] == 2 else [])
+    best = None                                      # (rows that add up, measure, which do)
     for measure, target in candidates:
-        if target is not None and len(target) == n and np.all(np.isfinite(target)) and \
-                np.all(np.abs(sums - target) <= 1e-3 * np.maximum(1.0, np.abs(target))):
+        if target is None or len(target) != n:
+            continue
+        ok = np.isfinite(target) & (np.abs(sums - target) <= 1e-3 * np.maximum(1.0, np.abs(target)))
+        if ok.all():
             break
+        if best is None or ok.sum() > best[0]:
+            best = (int(ok.sum()), measure, ok)
     else:
+        if best is not None and best[0] > 0:         # the measure most rows add up in: name the first row that does not
+            return {"explain_error": REFUSE_SUM, "explain_record": int(np.flatnonzero(~best[2])[0])}
         return {"explain_error": REFUSE_SUM}
     out = []
     for i, k in enumerate(ks):

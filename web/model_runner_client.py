@@ -125,7 +125,7 @@ def predict(opened, records: List[Dict[str, Any]], columns: Optional[List[str]],
         width = max(1, len(columns) if columns else max((len(r) for r in records), default=1))
         step = max(1, min(EXPLAIN_MAX_ROWS, EXPLAIN_MAX_VALUES // width))
         if len(records) > step:
-            parts = [_predict_once(opened, records[i:i + step], columns, True) for i in range(0, len(records), step)]
+            parts = [_predict_once(opened, records[i:i + step], columns, True, offset=i) for i in range(0, len(records), step)]
             if any(pt["explain_inputs"] != parts[0]["explain_inputs"] for pt in parts):
                 raise _error("the model failed: it returned no usable explanation")
             probs = [pt["probabilities"] for pt in parts]
@@ -136,7 +136,7 @@ def predict(opened, records: List[Dict[str, Any]], columns: Optional[List[str]],
     return _predict_once(opened, records, columns, explain)
 
 
-def _predict_once(opened, records: List[Dict[str, Any]], columns: Optional[List[str]], explain: bool) -> Dict[str, Any]:
+def _predict_once(opened, records: List[Dict[str, Any]], columns: Optional[List[str]], explain: bool, offset: int = 0) -> Dict[str, Any]:
     if not enabled():
         raise _error(NOT_AVAILABLE)
     limit = max_model_mb()
@@ -176,6 +176,9 @@ def _predict_once(opened, records: List[Dict[str, Any]], columns: Optional[List[
     except ValueError:
         answer = None
     if r.status_code in (413, 422) and isinstance(answer, dict) and isinstance(answer.get("error"), str):
+        record = answer.get("record") if answer.get("explain_error") is True else None
+        if type(record) is int and 0 <= record < len(records):       # counted over the whole request, like "record N has missing inputs"
+            raise _error(f"{answer['error'][:300]} (record {offset + record})")
         raise _error(answer["error"][:300])
     if r.status_code != 200 or not isinstance(answer, dict):
         logger.warning("model runner answered %s", r.status_code)

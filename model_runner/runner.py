@@ -9,7 +9,8 @@ A load or prediction that takes too long kills the worker, and so does stopping 
 
   POST /predict {"sha256", "records": [dict], "columns": [str] | null, "explain": bool (optional)}
        200 {"predictions", "probabilities", "features"} (+ "explanations", "explain_inputs" when explain)
-       | 409 {"error": "need_model"} | 422 {"error": ...} (+ "explain_error": true for an explanation refused) | 401 | 413
+       | 409 {"error": "need_model"} | 422 {"error": ...} (+ "explain_error": true for an explanation refused, + "record": n for the
+       first record whose explanation does not add up) | 401 | 413
   POST /model/<sha256>  the model file as the raw body, streamed to a staging file and checked against the SHA-256 (after a 409)
        200 {"ok": true} | 413 | 422 | 401
   GET  /health  {"ok": true, "workers": n}
@@ -309,8 +310,10 @@ class Worker:
             if isinstance(answer.get("input_error"), str):
                 raise InputError(answer["input_error"][:300])
             if "explain_error" in answer:                 # only the worker's own fixed texts reach the caller
-                if answer["explain_error"] in EXPLAIN_REASONS:
-                    raise ExplainError(answer["explain_error"])
+                record = answer.get("explain_record")
+                if answer["explain_error"] in EXPLAIN_REASONS and (record is None or (
+                        type(record) is int and 0 <= record < len(records) and answer["explain_error"] == EXPLAIN_REASONS[2])):
+                    raise ExplainError(answer["explain_error"], record)
                 log.warning("model %s: an explanation refusal that is none of ours: %s", self.sha[:12], str(answer["explain_error"])[:400])
                 raise ScoreError(NO_EXPLANATION)
             log.warning("model %s failed to score: %s", self.sha[:12], str(answer.get("error"))[:400])
@@ -334,6 +337,7 @@ EXPLAIN_REASONS = (                              # the same texts as model_runne
     "this kind of model cannot be explained yet: only tree models (xgboost, lightgbm, scikit-learn trees and forests)",
     "the model does not name its inputs and its version has no signature, so the contributions could not be labelled reliably",
     "the explanation does not add up to the model's output",
+    "explaining this model needs more memory than the model runner allows",
 )
 NO_EXPLANATION = "the model failed: it returned no usable explanation"
 MEASURES = ("prediction", "probability", "log-odds", "raw score")
@@ -341,7 +345,9 @@ MAX_EXPLAIN_INPUTS = 10000
 
 
 class ExplainError(Exception):
-    pass
+    def __init__(self, text, record=None):
+        super().__init__(text)
+        self.record = record                         # the first record whose explanation does not add up, when known
 
 
 def _number(x):
@@ -355,7 +361,7 @@ def _validated_explanations(answer, n):
     if not (isinstance(ex, list) and len(ex) == n):
         raise ScoreError(NO_EXPLANATION)
     for e in ex:
-        if not (isinstance(e, dict) and _number(e.get("base")) and e.get("measure") in MEASURES
+        if not (isinstance(e, dict) and "class" in e and _number(e.get("base")) and e.get("measure") in MEASURES
                 and (e.get("class") is None or (isinstance(e.get("class"), str) and len(e["class"]) <= 200))
                 and isinstance(e.get("values"), list) and len(e["values"]) == len(names) and all(_number(v) for v in e["values"])):
             raise ScoreError(NO_EXPLANATION)
@@ -614,7 +620,10 @@ async def predict_route(request: Request):
     except NeedModel:
         return _err(409, "need_model")
     except ExplainError as e:
-        return JSONResponse({"error": str(e), "explain_error": True}, status_code=422)
+        body = {"error": str(e), "explain_error": True}
+        if e.record is not None:
+            body["record"] = e.record
+        return JSONResponse(body, status_code=422)
     except InputError as e:
         return JSONResponse({"error": str(e), "input_error": True}, status_code=422)
     except (Failed, ScoreError) as e:
