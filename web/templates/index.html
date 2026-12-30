@@ -2321,9 +2321,9 @@
       </div>
 
       <!-- ================= 1. CATALOG / DATA EXPLORER VIEW ================= -->
-      <div x-show="currentView === 'catalog'" class="flex-1 flex overflow-hidden">
-        <!-- Catalog Navigation Tree Pane -->
-        <div class="w-80 bg-dbx-panel border-r border-dbx-border flex flex-col shrink-0">
+      <div x-show="currentView === 'catalog'" class="flex-1 min-w-0 flex overflow-hidden">
+        <!-- Catalog Navigation Tree Pane (on a phone: the tree OR the selected item, catPhoneDetail; from md side by side) -->
+        <div data-testid="catalog-tree" class="w-full md:w-80 bg-dbx-panel border-r border-dbx-border flex-col shrink-0" :class="catPhoneDetail ? 'hidden md:flex' : 'flex'">
           <div class="p-3 border-b border-dbx-border flex flex-wrap items-center justify-between gap-y-1.5">
             <div class="flex items-center space-x-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200 mr-2">
               <i class="ph ph-tree-structure text-sm text-dbx-blue"></i>
@@ -2411,7 +2411,7 @@
                       <!-- Tables & Models (Collapsible) -->
                       <div x-show="isSchemaExpanded(cat.id, schema.name)" class="pl-5 space-y-0.5 mt-0.5">
                         <template x-for="tbl in schema.tables" :key="tbl.name">
-                          <button @click="selectTable(schema.name, tbl.name, cat.id)" :class="selectedTable && selectedTable.table_name === tbl.name && (selectedTable.catalog || 'warehouse') === cat.id ? 'bg-slate-100 dark:bg-dbx-hover text-slate-900 dark:text-white border-l-2 border-dbx-blue' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-dbx-hover/50'" class="w-full flex items-center justify-between px-2 py-1 rounded text-left transition text-xs">
+                          <button @click="selectTable(schema.name, tbl.name, cat.id); catPhoneDetail = true" :class="selectedTable && selectedTable.table_name === tbl.name && (selectedTable.catalog || 'warehouse') === cat.id ? 'bg-slate-100 dark:bg-dbx-hover text-slate-900 dark:text-white border-l-2 border-dbx-blue' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-dbx-hover/50'" class="w-full flex items-center justify-between px-2 py-1 rounded text-left transition text-xs">
                             <div class="flex items-center space-x-1.5 truncate">
                               <i class="ph" :data-testid="tbl.materialized ? 'mview-icon' : null" :title="tbl.materialized ? 'Self-refreshing view: it refreshes itself' : null" :class="tbl.is_federated ? (tbl.mount_type === 'postgres' ? 'ph-table text-indigo-600 dark:text-indigo-400' : (tbl.mount_type === 's3' ? 'ph-file-archive text-amber-600 dark:text-amber-400' : 'ph-table text-cyan-600 dark:text-cyan-400')) : (tbl.materialized ? 'ph-arrows-clockwise text-sky-600 dark:text-sky-400' : 'ph-table text-emerald-600 dark:text-emerald-400')"></i>
                               <span class="truncate" x-text="tbl.name"></span>
@@ -2433,7 +2433,7 @@
 
                         <!-- Registered ML Models (3-Level catalog Governance) -->
                         <template x-for="mdl in (schema.models || [])" :key="mdl.name">
-                          <button @click="selectModel(mdl, cat.id, schema.name)" :class="selectedModel && selectedModel.name === mdl.name && (selectedModel.catalog_name || 'warehouse') === cat.id ? 'bg-purple-50 dark:bg-purple-950/40 text-purple-900 dark:text-purple-200 border-l-2 border-purple-500' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-dbx-hover/50'" class="w-full flex items-center justify-between px-2 py-1 rounded text-left transition text-xs">
+                          <button @click="selectModel(mdl, cat.id, schema.name); catPhoneDetail = true" :class="selectedModel && selectedModel.name === mdl.name && (selectedModel.catalog_name || 'warehouse') === cat.id ? 'bg-purple-50 dark:bg-purple-950/40 text-purple-900 dark:text-purple-200 border-l-2 border-purple-500' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-dbx-hover/50'" class="w-full flex items-center justify-between px-2 py-1 rounded text-left transition text-xs">
                             <div class="flex items-center space-x-1.5 truncate">
                               <i class="ph ph-cpu text-purple-600 dark:text-purple-400 text-sm"></i>
                               <span class="truncate font-medium" x-text="mdl.name"></span>
@@ -2465,17 +2465,20 @@
         </div>
 
         <!-- Table Inspection Details Pane -->
-        <div class="flex-1 flex flex-col overflow-hidden bg-slate-950">
+        <div class="flex-1 min-w-0 flex-col overflow-hidden bg-slate-950" :class="catPhoneDetail ? 'flex' : 'hidden md:flex'">
+          <div class="md:hidden px-3 py-2 border-b border-dbx-border bg-dbx-panel shrink-0">
+            <button @click="catPhoneDetail = false" data-testid="catalog-back" class="text-xs text-cyan-600 dark:text-cyan-400 hover:underline flex items-center space-x-1"><i class="ph ph-arrow-left"></i><span>Catalog</span></button>
+          </div>
           <template x-if="selectedTable">
             <div class="flex-1 flex flex-col overflow-hidden">
               <!-- Table Header with Actions -->
-              <div class="p-4 border-b border-dbx-border bg-dbx-panel/40 flex items-center justify-between">
-                <div>
-                  <div class="flex items-center space-x-2">
-                    <span class="text-xs text-slate-400 font-mono" x-text="(selectedTable.catalog || 'warehouse') + '.' + selectedTable.schema_name"></span>
+              <div class="p-3 md:p-4 border-b border-dbx-border bg-dbx-panel/40 flex flex-wrap items-center justify-between gap-3">
+                <div class="min-w-0 max-w-full">
+                  <div class="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
+                    <span class="text-xs text-slate-400 font-mono break-all" x-text="(selectedTable.catalog || 'warehouse') + '.' + selectedTable.schema_name"></span>
                     <span class="text-slate-600">/</span>
-                    <h2 class="text-lg font-bold text-white tracking-tight flex items-center space-x-2">
-                      <span x-text="selectedTable.table_name"></span>
+                    <h2 class="text-lg font-bold text-white tracking-tight flex flex-wrap items-center gap-2 min-w-0">
+                      <span class="break-all" x-text="selectedTable.table_name"></span>
                       <span x-show="['FAILING', 'ERROR'].includes(qcStateOf(selectedTable.catalog || 'warehouse', selectedTable.schema_name, selectedTable.table_name))" data-testid="quality-header-dot" :title="'Data quality: ' + qcStateOf(selectedTable.catalog || 'warehouse', selectedTable.schema_name, selectedTable.table_name)" :class="qcStateOf(selectedTable.catalog || 'warehouse', selectedTable.schema_name, selectedTable.table_name) === 'FAILING' ? 'bg-rose-500' : 'bg-amber-500'" class="inline-block h-2.5 w-2.5 rounded-full"></span>
                       <span x-show="selectedTable.is_delta" class="text-xs px-2 py-0.5 rounded bg-blue-950 text-blue-400 border border-blue-800/50 font-mono font-normal">Delta v<span x-text="selectedTable.version"></span></span>
                       <span x-show="selectedTable.is_partitioned" class="text-xs px-2 py-0.5 rounded bg-purple-950 text-purple-300 border border-purple-800/60 font-mono font-normal flex items-center space-x-1">
@@ -2487,10 +2490,10 @@
                       </span>
                     </h2>
                   </div>
-                  <p class="text-xs text-slate-400 mt-0.5 font-mono truncate max-w-2xl" x-text="selectedTable.location"></p>
+                  <p class="text-xs text-slate-400 mt-0.5 font-mono truncate max-w-full md:max-w-2xl" x-text="selectedTable.location"></p>
                 </div>
 
-                <div class="flex items-center space-x-2">
+                <div class="flex flex-wrap items-center gap-2">
                   <button @click="queryTableInEditor(selectedTable.table_name, selectedTable.schema_name, selectedTable.catalog, selectedTable.columns)" class="flex items-center space-x-1.5 text-xs bg-dbx-orange hover:bg-dbx-orange/90 text-white px-3 py-1.5 rounded font-medium shadow-sm transition">
                     <i class="ph ph-play text-sm"></i>
                     <span>Query in SQL Editor</span>
@@ -2507,7 +2510,7 @@
               </div>
 
               <!-- Navigation Tabs: Schema | Sample Data | Delta History | Details -->
-              <div class="border-b border-dbx-border bg-dbx-panel/20 px-4 flex space-x-6 text-xs font-medium">
+              <div class="border-b border-dbx-border bg-dbx-panel/20 px-4 flex space-x-6 text-xs font-medium overflow-x-auto shrink-0 whitespace-nowrap">
                 <button @click="activeCatalogTab = 'schema'" :class="activeCatalogTab === 'schema' ? 'border-b-2 border-dbx-blue text-white' : 'text-slate-400 hover:text-slate-200'" class="py-2.5 transition flex items-center space-x-1.5">
                   <i class="ph ph-columns"></i>
                   <span>Schema (<span x-text="selectedTable.columns ? selectedTable.columns.length : 0"></span>)</span>
@@ -2566,7 +2569,7 @@
                   <button x-show="['admin','power_user'].includes(currentUser?.role)" @click="openTagModal('table', '')" class="px-2 py-0.5 rounded border border-slate-700 text-slate-300 hover:bg-dbx-hover flex items-center space-x-1"><i class="ph ph-plus"></i><span>tag table</span></button>
                   <span x-show="!!(tableGov && tableGov.masked_count)" class="px-2 py-0.5 rounded bg-amber-950/60 text-amber-300 border border-amber-800/60 flex items-center space-x-1" :title="'Masked for you: ' + (tableGov?.masked_columns || []).join(', ')"><i class="ph ph-lock-key"></i><span x-text="((tableGov && tableGov.masked_count) || 0) + ' column(s) masked for you'"></span></span>
                 </div>
-                <div x-show="activeCatalogTab === 'schema'" class="border border-dbx-border rounded-lg overflow-hidden bg-dbx-panel">
+                <div x-show="activeCatalogTab === 'schema'" class="border border-dbx-border rounded-lg overflow-x-auto bg-dbx-panel">
                   <table class="w-full text-left text-xs">
                     <thead class="bg-slate-900/80 text-slate-400 border-b border-dbx-border font-semibold uppercase tracking-wider text-[11px]">
                       <tr>
@@ -20411,6 +20414,7 @@
         status: {},
         catalogs: [],
         selectedTable: null,
+        catPhoneDetail: false,       // phone only: the catalog view shows the selected item instead of the tree
         selectedModel: null,
         modelActiveTab: 'versions',
         showAssignAliasModal: false,

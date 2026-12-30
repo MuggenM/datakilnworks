@@ -149,6 +149,14 @@
    "extras": ""
   },
   {
+   "name": "shared_conn_lock",
+   "extras": ""
+  },
+  {
+   "name": "dropped_tables_unlisted",
+   "extras": ""
+  },
+  {
    "name": "app_forms",
    "extras": ""
   },

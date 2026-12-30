@@ -126,7 +126,8 @@ reason it does not need to. `file.py::*` covers every function in a file.
 | app.py::drop_table_api | ddl | `DROP TABLE`, no data returned |
 | app.py::get_column_query_frequency | sqlite | Query-history statistics (SQLite) |
 | app.py::get_delta_compatible_source_sql | uploaded-file | Inspects the uploaded file's schema |
-| app.py::get_duckrun_conn | setup | Connection setup (`SET`, catalog sync, mask installation) |
+| app.py::_new_shared_conn | setup | Connection setup (`SET`, catalog sync, mask installation), made once by `get_duckrun_conn` |
+| stale_views.py::prune | setup | Reads `duckdb_views()` / `duckdb_schemas()` and drops duckrun's own view of a table, or an empty schema, whose folder is gone (no user data, no user SQL) |
 | app.py::get_settings_endpoint | sqlite | Application settings (SQLite) |
 | app.py::update_settings_endpoint | sqlite | Application settings (SQLite) |
 | app.py::get_table_details | metadata | Returns schema, counts, partitions and Delta history only, never row values |

@@ -84,6 +84,8 @@ if RAY_INSTALLED:
                 if hasattr(self.con, "refresh"):        # also at the first query: the actor may have started before that table
                     try:
                         self.con.refresh(quiet=True)
+                        from web import stale_views     # duckrun never drops the view of a table whose folder is gone
+                        stale_views.prune(self.con)
                     except Exception as e:
                         logger.warning(f"Ray actor {self.actor_id}: refreshing the table list failed: {e}")
                 self.tables_seen = tables_generation
