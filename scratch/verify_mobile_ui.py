@@ -94,6 +94,8 @@ try:
         # a little data for the views
         pg.evaluate("""async () => {
           await fetch('/api/sql/execute', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({query: 'SELECT 42 AS answer'})});
+          await fetch('/api/sql/execute', {method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({query: 'CREATE TABLE warehouse.dbo.phone_telemetry_with_a_long_name AS SELECT 1 AS a'})});
           await fetch('/api/dashboard-apps/samples/' + 'sample_sales_explorer' + '/clone', {method: 'POST'}).catch(() => null);
         }""")
 
@@ -132,6 +134,29 @@ try:
         go(pg, "portal_releases", "d.loadPortalReview();")
         fits(pg, "releases")
 
+        # the catalog: a table's details used to share the phone's width with the tree (about 70 px, actions cut off; 2026-12-30)
+        go(pg, "catalog", "d.fetchCatalogs && d.fetchCatalogs();")
+        tree_w = pg.evaluate("() => { const t = document.querySelector('[data-testid=catalog-tree]') || document.querySelector('[data-testid=catalog-toolbar]')?.closest('.w-80'); return t ? Math.round(t.getBoundingClientRect().width) : 0; }")
+        check("phone catalog: the tree takes the whole width", tree_w >= 380, tree_w)
+        fits(pg, "catalog_tree")
+        tbl = pg.locator("button", has_text="phone_telemetry_with_a_long_name").first
+        if tbl.count() and not tbl.is_visible():
+            pg.evaluate("() => { const d = Alpine.$data(document.body); d.toggleAllSchemas && !d.allSchemasExpanded && d.toggleAllSchemas(); }"); pg.wait_for_timeout(800)
+        check("phone catalog: the table is in the tree", tbl.count() == 1)
+        if tbl.count():
+            tbl.click(); pg.wait_for_timeout(2500)
+            q = pg.locator("button:visible", has_text="Query in SQL Editor").first
+            box = q.bounding_box() if q.count() else None
+            check("phone catalog: a tapped table's actions are on screen", bool(box) and box["x"] >= 0 and box["x"] + box["width"] <= 391, box)
+            pane_w = pg.evaluate("() => { const h = [...document.querySelectorAll('h2')].find(e => e.innerText.includes('phone_telemetry')); return h ? Math.round(h.closest('.flex-1.flex.flex-col.overflow-hidden').getBoundingClientRect().width) : 0; }")
+            check("phone catalog: the table's details take the whole width", pane_w >= 380, pane_w)
+            fits(pg, "catalog_table")
+            back = pg.locator("[data-testid=catalog-back]")
+            check("phone catalog: a back button returns to the tree", back.count() == 1 and back.is_visible())
+            if back.count() and back.is_visible():
+                back.click(); pg.wait_for_timeout(600)
+                check("...and the tree is shown again", pg.locator("[data-testid=catalog-toolbar]").is_visible())
+
         for name, call, close in [("settings", "openSettingsModal()", "d.showSettingsModal = false"),
                                   ("iam", "openIamModal()", "d.showIamModal = false"),
                                   ("change_password", "openChangePassword()", "d.changePasswordOpen = false"),
@@ -169,9 +194,15 @@ try:
         check("desktop: the button brings it back", pg.evaluate("() => document.querySelector('aside').getBoundingClientRect().width > 150"))
         go(pg, "catalog", "d.fetchCatalogs && d.fetchCatalogs();")
         cut = pg.evaluate("""() => { const pane = document.querySelector('[data-testid=catalog-toolbar]'); if (!pane) return ['no toolbar'];
-            const box = pane.closest('.w-80').getBoundingClientRect();
+            const box = (document.querySelector('[data-testid=catalog-tree]') || pane.closest('.w-80')).getBoundingClientRect();
             return [...pane.querySelectorAll('button')].filter(b => b.offsetParent).filter(b => { const r = b.getBoundingClientRect(); return r.right > box.right + 0.5; }).map(b => b.title || b.innerText); }""")
         check("desktop catalog: no toolbar button is cut off", not cut, cut)
+        dt = pg.locator("button", has_text="phone_telemetry_with_a_long_name").first
+        if not dt.is_visible():
+            pg.evaluate("() => { const d = Alpine.$data(document.body); d.toggleAllSchemas && !d.allSchemasExpanded && d.toggleAllSchemas(); }"); pg.wait_for_timeout(800)
+        dt.click(); pg.wait_for_timeout(2000)
+        both = pg.evaluate("() => [!!document.querySelector('[data-testid=catalog-toolbar]')?.offsetParent, [...document.querySelectorAll('button')].some(b => b.offsetParent && b.innerText.includes('Query in SQL Editor')), !!document.querySelector('[data-testid=catalog-back]')?.offsetParent]")
+        check("desktop catalog: the tree and the table's details side by side, no back button", both == [True, True, False], both)
         pg.screenshot(path=f"{ART}/desktop_catalog.png", clip={"x": 0, "y": 0, "width": 900, "height": 300})
         pg.locator("[data-testid=nav-toggle]").click(); pg.wait_for_timeout(300)
         pg.screenshot(path=f"{ART}/desktop_catalog_folded.png", clip={"x": 0, "y": 0, "width": 900, "height": 300})

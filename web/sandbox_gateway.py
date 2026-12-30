@@ -206,7 +206,7 @@ async def sandbox_table_write(request: Request, catalog: str = "warehouse", sche
     result = await asyncio.to_thread(sandbox_writes.write_dataframe, user, catalog, schema, table, mode, data)
     try:
         from web import app as app_module
-        app_module.get_duckrun_conn().refresh()           # on the event loop, never from a worker thread: the editor sees it at once
+        await asyncio.to_thread(app_module.refresh_shared_conn)   # waits for a write that holds the shared connection: the editor sees it at once
     except Exception:
         pass
     return result

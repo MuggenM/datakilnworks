@@ -502,40 +502,82 @@ os.makedirs(NOTEBOOKS_DIR, exist_ok=True)
 
 # Shared Duckrun connection
 from web import table_changes  # noqa: E402  (tables made by pipelines / streams: refresh before the next use)
+from web import stale_views  # noqa: E402  (views of dropped tables: duckrun's refresh never removes them)
 _duckrun_conn = None
+
+# The shared connection is ONE DuckDB connection: DuckDB 2.0 refuses a second call on it while one runs ("connection is busy with another
+# call") instead of waiting. A worker thread uses it only holding this lock (`with SHARED_CONN_LOCK:` / `refresh_shared_conn()`); the event
+# loop never waits for it: get_duckrun_conn() skips its catalog sync while a thread holds the lock (the next hand-out syncs). Reads that
+# run on the event loop take a cursor (conn.con.cursor(): its own connection to the same database). Regression run on the VPS
+# 2026-12-30: about 1 in 48 editor writes answered "busy" (the write had committed), exports too (test_shared_conn_lock.py).
+SHARED_CONN_LOCK = threading.RLock()
+
+
+def sync_shared_catalogs(conn) -> None:
+    """Attaches new catalogs / mounts on the shared connection, unless a worker thread is using it (then the next hand-out does)."""
+    if SHARED_CONN_LOCK.acquire(blocking=False):
+        try:
+            sync_catalogs_with_duckrun(conn)
+        finally:
+            SHARED_CONN_LOCK.release()
+
+
+def refresh_shared_conn() -> None:
+    """Refreshes the shared connection's table list, waiting for the lock: for worker threads (or rare loop-side callers)."""
+    with SHARED_CONN_LOCK:
+        conn = get_duckrun_conn()
+        conn.refresh()
+        stale_views.prune(conn)                  # duckrun's refresh never drops the view of a table whose folder is gone
+
+
+def _new_shared_conn():
+    c = duckrun.connect(WAREHOUSE_DIR, read_only=False)
+    try:
+        c.sql("SET max_memory = '2GB';")
+        c.sql("SET preserve_insertion_order = false;")
+    except Exception:
+        pass
+    sync_catalogs_with_duckrun(c)
+    try:
+        from web.ai_sql import register_duckdb_ai_functions
+        register_duckdb_ai_functions(c.con, llm=True)
+    except Exception as e:
+        logger.warning(f"Failed registering DuckDB AI UDFs: {e}")
+    try:
+        from web.governance.macros import install_governance_macros
+        install_governance_macros(c.con)
+    except Exception as e:
+        logger.error(f"Failed installing governance masks (masking policies will fail closed): {e}")
+    return c
+
 
 def get_duckrun_conn():
     global _duckrun_conn
     if _duckrun_conn is None:
-        _duckrun_conn = duckrun.connect(WAREHOUSE_DIR, read_only=False)
+        with SHARED_CONN_LOCK:
+            if _duckrun_conn is None:
+                _duckrun_conn = _new_shared_conn()     # set only when complete: nobody gets a half-made connection
+    elif SHARED_CONN_LOCK.acquire(blocking=False):        # a thread is using it: skip, the next hand-out syncs
         try:
-            _duckrun_conn.sql("SET max_memory = '2GB';")
-            _duckrun_conn.sql("SET preserve_insertion_order = false;")
-        except Exception:
-            pass
-        sync_catalogs_with_duckrun(_duckrun_conn)
-        try:
-            from web.ai_sql import register_duckdb_ai_functions
-            register_duckdb_ai_functions(_duckrun_conn.con, llm=True)
-        except Exception as e:
-            logger.warning(f"Failed registering DuckDB AI UDFs: {e}")
-        try:
-            from web.governance.macros import install_governance_macros
-            install_governance_macros(_duckrun_conn.con)
-        except Exception as e:
-            logger.error(f"Failed installing governance masks (masking policies will fail closed): {e}")
-    else:
-        sync_catalogs_with_duckrun(_duckrun_conn)
-        if table_changes.take():              # a pipeline or stream created a table: list the warehouse's tables again
-            try:
-                _duckrun_conn.refresh(quiet=True)
-            except Exception as e:
-                logger.warning(f"Refreshing the shared connection after a new table failed: {e}")
+            sync_catalogs_with_duckrun(_duckrun_conn)
+            if table_changes.take():              # a pipeline or stream created a table: list the warehouse's tables again
+                try:
+                    _duckrun_conn.refresh(quiet=True)
+                    stale_views.prune(_duckrun_conn)
+                except Exception as e:
+                    logger.warning(f"Refreshing the shared connection after a new table failed: {e}")
+        finally:
+            SHARED_CONN_LOCK.release()
     return _duckrun_conn
 
 
 # Governance runs its metadata lookups (existence checks, column listings) on an isolated cursor.
-governance_routes.set_connection_provider(lambda: get_duckrun_conn().con.cursor())
+def shared_cursor():
+    """A cursor (its own connection) on the shared database, for worker threads: no catalog sync, nothing on the shared connection."""
+    return (_duckrun_conn or get_duckrun_conn()).con.cursor()
+
+
+governance_routes.set_connection_provider(shared_cursor)
 
 
 def _gov_or_403(sql: str, user, *, catalog: Optional[str] = None, client: str = "sql", trusted: bool = False) -> str:
@@ -2334,7 +2376,7 @@ async def get_catalogs(request: Request):
     current_user = await resolve_principal(request)
 
     conn = get_duckrun_conn()
-    sync_catalogs_with_duckrun(conn)
+    sync_shared_catalogs(conn)
     all_cats = scan_all_catalogs_and_tables(conn)
     filtered = filter_catalogs_for_user(all_cats.get("catalogs", []), current_user)
     return {
@@ -2370,7 +2412,7 @@ async def create_catalog_endpoint(
             owner=current_user.get("username", "admin")
         )
         conn = get_duckrun_conn()
-        sync_catalogs_with_duckrun(conn)
+        sync_shared_catalogs(conn)
         return new_cat
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -2428,7 +2470,7 @@ async def delete_catalog_endpoint(cat_id: str, request: Request):
 
     try:
         conn = get_duckrun_conn()
-        sync_catalogs_with_duckrun(conn)
+        sync_shared_catalogs(conn)
     except Exception as e:
         logger.warning(f"Failed syncing duckrun after catalog deletion: {e}")
 
@@ -3123,7 +3165,7 @@ def _do_shallow_clone(user: Dict[str, Any], src: tuple, dst: tuple, *, version=N
         except Exception as exc:
             logger.warning(f"Could not prune stale tags of replaced table {'.'.join(dst)}: {exc}")
     try:
-        get_duckrun_conn().refresh()
+        refresh_shared_conn()
     except Exception:
         pass
     try:
@@ -3261,6 +3303,7 @@ def _drop_empty_schema(cat_id: str, cat: Dict[str, Any], schema: str, stmt: Dict
         raise SchemaNotEmpty(f"Schema {cat_id}.{schema} is not empty ({what}). Drop its tables first (DROP TABLE); "
                          f"DROP SCHEMA removes only an empty schema" + (", CASCADE included." if stmt["cascade"] else "."))
     os.rmdir(path)
+    table_changes.mark()                       # every connection (studio, Ray, compute nodes) drops the schema at its next refresh
     try:
         from web import groups as _groups
         _groups.delete_grants_prefix(("schema", "table"), f"{cat_id}.{schema}")
@@ -3391,6 +3434,7 @@ def _purge_dropped_table(catalog: str, schema: str, table: str, path: str, actor
             logger.info(f"Purged dropped table directory: {path}")
     except Exception as e:
         logger.warning(f"Error removing dropped table directory {path}: {e}")
+    table_changes.mark()                       # AFTER the folder is gone: Ray actors / compute nodes / the shared connection drop its view
     try:
         from web import groups as _groups
         _groups.delete_grants_prefix(("table",), ref.lower())
@@ -3543,8 +3587,8 @@ async def get_table_details(schema_name: str, table_name: str, catalog: Optional
     if catalog in mounts:
         m = mounts[catalog]
         conn = get_duckrun_conn()
-        sync_catalogs_with_duckrun(conn)
-        raw_conn = getattr(conn, "con", conn)
+        sync_shared_catalogs(conn)
+        raw_conn = conn.con.cursor()                   # on the event loop: its own connection, never the shared one a write may hold
         try:
             is_delta = False
             target_s3_path = None
@@ -3762,7 +3806,7 @@ async def preview_table(schema_name: str, table_name: str, limit: int = 50, vers
     if not table_access.can_access_table(current_user, cat_id, schema_name, table_name, "READ"):
         raise HTTPException(status_code=403, detail=f"Access denied: User '{current_user.get('username')}' cannot view '{cat_id}.{schema_name}.{table_name}'.")
     conn = get_duckrun_conn()
-    sync_catalogs_with_duckrun(conn)
+    sync_shared_catalogs(conn)
 
     # Check if catalog is an external storage mount
     from web.mounts import load_mounts
@@ -3776,7 +3820,7 @@ async def preview_table(schema_name: str, table_name: str, limit: int = 50, vers
                 s3_uri_flat = f"s3://{bucket}/{table_name}"
                 is_delta = False
                 target_s3_path = None
-                raw_conn = getattr(conn, "con", conn)
+                raw_conn = conn.con.cursor()                 # own connection: a write may hold the shared one
                 try:
                     delta_check = raw_conn.execute(f"SELECT file FROM glob('{s3_uri_schema}/_delta_log/0*.json') LIMIT 1").fetchall()
                     if delta_check:
@@ -3798,7 +3842,7 @@ async def preview_table(schema_name: str, table_name: str, limit: int = 50, vers
                 query_target = f"{catalog}.{schema_name}.{table_name}"
 
             preview_sql = _gov_or_403(f"SELECT * FROM {query_target} LIMIT {int(limit)}", current_user, catalog=catalog, client="preview")
-            df = conn.sql(preview_sql).df()
+            df = conn.con.cursor().sql(preview_sql).df()      # own connection: a write may hold the shared one
             df_clean = df.replace({np.nan: None, np.inf: None, -np.inf: None})
             rows = [
                 {col: clean_json_value(val) for col, val in row.items()}
@@ -3840,7 +3884,7 @@ async def preview_table(schema_name: str, table_name: str, limit: int = 50, vers
         else:
             query = f"SELECT * FROM delta_scan('{target_path}') LIMIT {limit}"
 
-        res = conn.sql(_gov_or_403(query, current_user, catalog=catalog, client="preview"))
+        res = conn.con.cursor().sql(_gov_or_403(query, current_user, catalog=catalog, client="preview"))   # own connection
         df = res.df()
         columns = [{"name": col, "type": str(df[col].dtype)} for col in df.columns]
         rows = [json_serializable_row(row) for row in df.to_dict(orient="records")]
@@ -4126,21 +4170,22 @@ async def run_sql_as(payload: QueryRequest, current_user: Dict[str, Any], client
                     except Exception:
                         pass
             else:
-                active_entry["cursor"] = conn.con
-                res = conn.sql(run_sql)
-                if res is not None and hasattr(res, "df"):
-                    df = res.df()
-                    columns = [{"name": col, "type": str(df[col].dtype)} for col in df.columns]
-                    rows = [json_serializable_row(row) for row in df.to_dict(orient="records")]
-                    return ("select", {
-                        "columns": columns,
-                        "rows": rows,
-                        "row_count": len(rows)
-                    })
-                else:
-                    return ("mutation", {
-                        "message": "Statement executed and committed successfully."
-                    })
+                with SHARED_CONN_LOCK:                # this worker thread uses the SHARED connection: never two calls at once
+                    active_entry["cursor"] = conn.con
+                    res = conn.sql(run_sql)
+                    if res is not None and hasattr(res, "df"):
+                        df = res.df()
+                        columns = [{"name": col, "type": str(df[col].dtype)} for col in df.columns]
+                        rows = [json_serializable_row(row) for row in df.to_dict(orient="records")]
+                        return ("select", {
+                            "columns": columns,
+                            "rows": rows,
+                            "row_count": len(rows)
+                        })
+                    else:
+                        return ("mutation", {
+                            "message": "Statement executed and committed successfully."
+                        })
 
         res_kind, res_data = await asyncio.to_thread(_execute_sync)
         if res_kind != "remote" or res_data.get("success"):
@@ -4151,7 +4196,7 @@ async def run_sql_as(payload: QueryRequest, current_user: Dict[str, Any], client
 
         if sql_kind.table_ddl(run_sql) and (res_kind in ("select", "mutation") or res_data.get("success")):
             try:
-                conn.refresh()                        # the table may have been made (or dropped) by a compute node
+                await asyncio.to_thread(refresh_shared_conn)   # the table may have been made (or dropped) by a compute node
             except Exception:
                 pass
             await asyncio.to_thread(_purge_tables_dropped_by, run_sql, payload.catalog or "warehouse", current_user)
@@ -4259,7 +4304,7 @@ async def run_sql_as(payload: QueryRequest, current_user: Dict[str, Any], client
             }
         else:
             try:
-                conn.refresh()
+                await asyncio.to_thread(refresh_shared_conn)
             except Exception:
                 pass
             qid = log_query(
@@ -4508,13 +4553,14 @@ async def export_sql_parquet_endpoint(payload: Dict[str, Any], request: Request)
         governed_query = await asyncio.to_thread(_gov_or_403, query.rstrip("; \t\n"), export_user, client="export")
         try:
             def do_export_query():
-                conn = get_duckrun_conn()
-                raw_conn = getattr(conn, "con", conn)
                 clean_q = governed_query
                 with tempfile.NamedTemporaryFile(suffix=".parquet", delete=False) as tmp:
                     tmp_path = tmp.name
                 try:
-                    raw_conn.execute(f"COPY ({clean_q}) TO '{tmp_path}' (FORMAT PARQUET, COMPRESSION SNAPPY);")
+                    with SHARED_CONN_LOCK:            # a worker thread on the shared connection
+                        conn = get_duckrun_conn()
+                        raw_conn = getattr(conn, "con", conn)
+                        raw_conn.execute(f"COPY ({clean_q}) TO '{tmp_path}' (FORMAT PARQUET, COMPRESSION SNAPPY);")
                     with open(tmp_path, "rb") as f:
                         return f.read()
                 finally:
@@ -9815,7 +9861,7 @@ async def create_or_update_mount_endpoint(payload: Dict[str, Any], request: Requ
         def do_sync():
             try:
                 conn = get_duckrun_conn()
-                sync_catalogs_with_duckrun(conn)
+                sync_shared_catalogs(conn)
             except Exception as e_s:
                 logger.warning(f"Catalog sync warning after mount: {e_s}")
 
@@ -9854,7 +9900,7 @@ async def duplicate_mount_endpoint(mount_id: str, request: Request):
     def do_sync():
         try:
             conn = get_duckrun_conn()
-            sync_catalogs_with_duckrun(conn)
+            sync_shared_catalogs(conn)
         except Exception as e_s:
             logger.warning(f"Catalog sync warning after duplicate: {e_s}")
 
@@ -9900,7 +9946,7 @@ async def delete_mount_endpoint(mount_id: str, request: Request):
         def do_sync():
             try:
                 conn = get_duckrun_conn()
-                sync_catalogs_with_duckrun(conn)
+                sync_shared_catalogs(conn)
             except Exception as e_s:
                 logger.warning(f"Catalog sync warning after delete mount: {e_s}")
 

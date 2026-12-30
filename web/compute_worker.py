@@ -232,8 +232,10 @@ def execute_query(req: ComputeExecuteRequest):
         conn = get_worker_conn()
         global _tables_seen
         if req.tables_generation is not None and req.tables_generation != _tables_seen:
-            try:                                # a pipeline or stream created a table since this node listed them
+            try:                                # a table was made or dropped outside this node since it listed them
                 conn.refresh(quiet=True)
+                from web import stale_views     # duckrun never drops the view of a table whose folder is gone
+                stale_views.prune(conn)
             except Exception as e:
                 logger.warning(f"Refreshing the table list failed: {e}")
             _tables_seen = req.tables_generation

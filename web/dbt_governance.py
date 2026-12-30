@@ -416,8 +416,8 @@ def after_run(actor: str = "dbt") -> Dict[str, Any]:
         return {"enabled": False}
     try:
         try:
-            from web.app import get_duckrun_conn
-            get_duckrun_conn().refresh()
+            from web.app import refresh_shared_conn
+            refresh_shared_conn()
         except Exception as exc:
             logger.debug(f"could not refresh the duckrun session after dbt: {exc}")
         return {"enabled": True, **propagate_tags(list_models(), actor=actor)}

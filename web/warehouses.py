@@ -457,8 +457,15 @@ def apply_warehouse_compute(conn, warehouse_id: Optional[str] = None) -> Dict[st
     max_memory = str(wh.get("max_memory", "4GB"))
 
     try:
-        conn.sql(f"SET threads = {threads};")
-        conn.sql(f"SET max_memory = '{max_memory}';")
+        # threads / max_memory are DuckDB-wide settings: set through a cursor (its own connection), so this never meets a write that
+        # holds the studio's shared connection in a worker thread ("connection is busy", app.SHARED_CONN_LOCK)
+        cur = conn.con.cursor() if hasattr(conn, "con") else conn
+        try:
+            cur.execute(f"SET threads = {threads};")
+            cur.execute(f"SET max_memory = '{max_memory}';")
+        finally:
+            if cur is not conn:
+                cur.close()
     except Exception as e:
         logger.warning(f"Could not apply compute settings for warehouse {wh['id']}: {e}")
 
