@@ -8442,7 +8442,8 @@
                       </td>
                       <td class="px-4 py-3 text-slate-700 dark:text-slate-300" x-text="job.created_by || job.run_as || ''"></td>
                       <td class="px-4 py-3 text-right whitespace-nowrap">
-                        <button @click.stop="runFromTable(job)" data-testid="jobs-run" class="px-2.5 py-1 bg-dbx-orange hover:bg-dbx-orange/90 text-white rounded text-[11px] font-semibold inline-flex items-center space-x-1" title="Run now"><i class="ph ph-play-fill"></i><span>Run</span></button>
+                        <span x-show="job.access && job.access !== 'manage'" data-testid="jobs-shared" class="mr-2 text-[10px] px-1.5 py-0.5 rounded bg-cyan-50 text-cyan-800 border border-cyan-300 dark:bg-cyan-950 dark:text-cyan-300 dark:border-cyan-800" x-text="job.access === 'run' ? 'shared: run' : 'shared: view'"></span>
+                        <button x-show="jobCan(job, 'run')" @click.stop="runFromTable(job)" data-testid="jobs-run" class="px-2.5 py-1 bg-dbx-orange hover:bg-dbx-orange/90 text-white rounded text-[11px] font-semibold inline-flex items-center space-x-1" title="Run now"><i class="ph ph-play-fill"></i><span>Run</span></button>
                       </td>
                     </tr>
                   </template>
@@ -8493,28 +8494,32 @@
                     <span x-text="selectedJob ? selectedJob.name : ''"></span>
                     <span x-show="selectedJob && selectedJob.enabled" class="text-[10px] px-2 py-0.5 rounded-full bg-emerald-950 text-emerald-400 border border-emerald-800 font-mono">ACTIVE</span>
                     <span x-show="selectedJob && !selectedJob.enabled" data-testid="job-paused-pill" class="text-[10px] px-2 py-0.5 rounded-full bg-amber-100 text-amber-700 border border-amber-300 dark:bg-amber-950 dark:text-amber-400 dark:border-amber-800 font-mono">PAUSED</span>
+                    <span x-show="selectedJob && selectedJob.access && selectedJob.access !== 'manage'" data-testid="job-shared-pill" class="text-[10px] px-2 py-0.5 rounded-full bg-cyan-50 text-cyan-800 border border-cyan-300 dark:bg-cyan-950 dark:text-cyan-300 dark:border-cyan-800 font-mono" :title="'It runs with ' + ((selectedJob && selectedJob.created_by) || 'its owner') + &quot;'s rights&quot;" x-text="selectedJob ? ('Shared by ' + (selectedJob.created_by || '') + ' · ' + (selectedJob.access === 'run' ? 'you can run it' : 'view only')) : ''"></span>
                   </h3>
                   <p class="text-xs text-slate-400 mt-1 max-w-2xl" x-text="selectedJob ? selectedJob.description : ''"></p>
                 </div>
 
                 <div class="flex items-center space-x-2">
-                  <button @click="runJobNow(selectedJob.id)" class="px-3.5 py-1.5 bg-dbx-orange hover:bg-dbx-orange/90 text-white rounded text-xs font-semibold shadow flex items-center space-x-1.5 transition" :class="{'opacity-50 pointer-events-none': isRunningJob}">
+                  <button x-show="jobCan(selectedJob, 'run')" @click="runJobNow(selectedJob.id)" data-testid="job-run-now" class="px-3.5 py-1.5 bg-dbx-orange hover:bg-dbx-orange/90 text-white rounded text-xs font-semibold shadow flex items-center space-x-1.5 transition" :class="{'opacity-50 pointer-events-none': isRunningJob}">
                     <i class="ph ph-play-fill text-xs" :class="{'animate-spin': isRunningJob}"></i>
                     <span>Run Now</span>
                   </button>
-                  <button @click="toggleJobEnabled(selectedJob)" data-testid="job-pause" class="px-3 py-1.5 bg-dbx-panel hover:bg-dbx-hover border border-dbx-border text-slate-300 rounded text-xs transition flex items-center space-x-1" :title="selectedJob && selectedJob.enabled ? 'Stop scheduled and triggered runs (manual runs still work)' : 'Enable the schedule and triggers again'">
+                  <button x-show="jobCan(selectedJob, 'manage')" @click="toggleJobEnabled(selectedJob)" data-testid="job-pause" class="px-3 py-1.5 bg-dbx-panel hover:bg-dbx-hover border border-dbx-border text-slate-300 rounded text-xs transition flex items-center space-x-1" :title="selectedJob && selectedJob.enabled ? 'Stop scheduled and triggered runs (manual runs still work)' : 'Enable the schedule and triggers again'">
                     <i class="ph" :class="selectedJob && selectedJob.enabled ? 'ph-pause' : 'ph-play'"></i>
                     <span x-text="selectedJob && selectedJob.enabled ? 'Pause' : 'Resume'"></span>
                   </button>
-                  <button @click="editJob(selectedJob)" data-testid="job-schedule-btn" class="px-3 py-1.5 bg-dbx-panel hover:bg-dbx-hover border border-dbx-border text-slate-300 rounded text-xs transition flex items-center space-x-1" title="Schedule and triggers (opens the workflow settings)">
+                  <button x-show="jobCan(selectedJob, 'manage')" @click="editJob(selectedJob)" data-testid="job-schedule-btn" class="px-3 py-1.5 bg-dbx-panel hover:bg-dbx-hover border border-dbx-border text-slate-300 rounded text-xs transition flex items-center space-x-1" title="Schedule and triggers (opens the workflow settings)">
                     <i class="ph ph-clock"></i>
                     <span x-text="'Schedule (' + jobScheduleCount(selectedJob) + ')'"></span>
                   </button>
-                  <button @click="editJob(selectedJob)" class="px-3 py-1.5 bg-dbx-panel hover:bg-dbx-hover border border-dbx-border text-slate-300 rounded text-xs transition">
+                  <button x-show="jobCan(selectedJob, 'manage')" @click="editJob(selectedJob)" data-testid="job-edit" class="px-3 py-1.5 bg-dbx-panel hover:bg-dbx-hover border border-dbx-border text-slate-300 rounded text-xs transition">
                     <i class="ph ph-pencil-simple mr-1"></i>
                     <span>Edit</span>
                   </button>
-                  <button @click="deleteJob(selectedJob.id)" class="p-1.5 text-slate-400 hover:text-red-400 rounded hover:bg-dbx-panel transition" title="Delete Workflow">
+                  <button x-show="jobShareable(selectedJob)" @click="openShare('job', selectedJob.id, selectedJob.name)" data-testid="job-share" title="Share with users and groups: View or Run (it always runs with the owner's rights)" class="px-3 py-1.5 bg-dbx-panel hover:bg-dbx-hover border border-dbx-border text-slate-300 rounded text-xs transition flex items-center space-x-1">
+                    <i class="ph ph-share-network"></i><span>Share</span>
+                  </button>
+                  <button x-show="jobCan(selectedJob, 'manage')" @click="deleteJob(selectedJob.id)" data-testid="job-delete" class="p-1.5 text-slate-400 hover:text-red-400 rounded hover:bg-dbx-panel transition" title="Delete Workflow">
                     <i class="ph ph-trash text-sm"></i>
                   </button>
                 </div>
@@ -8561,7 +8566,8 @@
                     <button @click="setJobView('list')" data-testid="jobview-list" :class="jobView === 'list' ? 'bg-dbx-panel text-slate-900 dark:text-white font-semibold' : 'text-slate-500 dark:text-slate-400 hover:text-slate-200'" class="px-2.5 py-0.5 rounded text-[11px] transition flex items-center space-x-1"><i class="ph ph-list-bullets"></i><span>List</span></button>
                   </div>
                 </div>
-                <div x-show="jobView === 'graph'" class="flex items-center space-x-2 text-[11px]">
+                <div x-show="jobView === 'graph' && !jobCan(selectedJob, 'manage')" data-testid="graph-readonly" class="text-[11px] text-slate-500">Read only: this workflow is shared with you.</div>
+                <div x-show="jobView === 'graph' && jobCan(selectedJob, 'manage')" class="flex items-center space-x-2 text-[11px]">
                   <span class="text-slate-500">Add task</span>
                   <template x-for="tt in [['sql','SQL','ph-database'],['notebook','Notebook','ph-notebook'],['ingest','Ingest','ph-download-simple'],['optimize','Optimize','ph-broom'],['dbt','dbt','ph-cube'],['quality','Quality','ph-seal-check']]" :key="tt[0]">
                     <button @click="addGraphTask(tt[0])" :data-testid="'graph-add-' + tt[0]" class="px-2 py-1 bg-slate-100 dark:bg-slate-900 hover:bg-dbx-hover border border-dbx-border rounded text-slate-700 dark:text-slate-300 flex items-center space-x-1" :title="'Add a ' + tt[1] + ' task'"><i class="ph" :class="tt[2]"></i><span x-text="tt[1]"></span></button>
@@ -8589,7 +8595,7 @@
                     </div>
                   </template>
                   <template x-if="graphHasTask">
-                    <div class="p-4 space-y-3 text-xs" data-testid="graph-task-panel">
+                    <fieldset :disabled="!jobCan(selectedJob, 'manage')" class="p-4 space-y-3 text-xs disabled:opacity-90" data-testid="graph-task-panel">
                       <div class="flex items-center justify-between">
                         <div class="text-xs font-bold text-slate-900 dark:text-white flex items-center space-x-2"><i class="ph text-cyan-700 dark:text-cyan-400" :class="({sql:'ph-database',notebook:'ph-notebook',ingest:'ph-download-simple',optimize:'ph-broom',dbt:'ph-cube'})[graphTask.type] || 'ph-database'"></i><span>Task</span></div>
                         <button @click="deleteGraphTask(graphTask.id)" data-testid="graph-task-delete" class="text-slate-500 hover:text-red-400 flex items-center space-x-1" title="Delete this task"><i class="ph ph-trash"></i><span>Delete</span></button>
@@ -8648,7 +8654,7 @@
                           </select></div>
                       </div>
                       <p class="text-[10px] text-slate-500">Schedule, parameters, triggers and alerts of the workflow are under <button @click="editJob(selectedJob)" class="text-cyan-700 dark:text-cyan-400 hover:underline">Edit</button>.</p>
-                    </div>
+                    </fieldset>
                   </template>
                 </div>
               </div>
@@ -8675,7 +8681,7 @@
                             Depends on: <span class="text-cyan-400" x-text="task.depends_on.join(', ')"></span>
                           </span>
                           <span x-show="!task.depends_on || task.depends_on.length === 0" class="text-slate-500">Root task (starts immediately)</span>
-                          <button @click="editJob(selectedJob)" class="text-slate-400 hover:text-white transition flex items-center space-x-1 border border-dbx-border hover:border-slate-600 bg-slate-900/80 px-2 py-0.5 rounded text-[10px]" title="Configure Task">
+                          <button x-show="jobCan(selectedJob, 'manage')" @click="editJob(selectedJob)" class="text-slate-400 hover:text-white transition flex items-center space-x-1 border border-dbx-border hover:border-slate-600 bg-slate-900/80 px-2 py-0.5 rounded text-[10px]" title="Configure Task">
                             <i class="ph ph-pencil-simple text-[10px]"></i>
                             <span>Configure</span>
                           </button>
@@ -8704,7 +8710,7 @@
                               </template>
                               <span x-show="!task.parameters?.parameters || Object.keys(task.parameters.parameters).length === 0" class="text-[10px] text-slate-500 italic">None configured (using notebook defaults)</span>
                             </div>
-                            <button @click="editJob(selectedJob)" class="text-[10px] text-purple-400 hover:text-purple-300 flex items-center space-x-1 shrink-0 ml-2 px-1.5 py-0.5 rounded hover:bg-purple-950/50 border border-transparent hover:border-purple-800 transition" title="Edit Parameters in Workflow">
+                            <button x-show="jobCan(selectedJob, 'manage')" @click="editJob(selectedJob)" class="text-[10px] text-purple-400 hover:text-purple-300 flex items-center space-x-1 shrink-0 ml-2 px-1.5 py-0.5 rounded hover:bg-purple-950/50 border border-transparent hover:border-purple-800 transition" title="Edit Parameters in Workflow">
                               <i class="ph ph-sliders"></i>
                               <span>Edit Parameters</span>
                             </button>
@@ -8741,8 +8747,8 @@
                     <span class="text-slate-500 dark:text-slate-400 font-mono" x-text="runView ? ((runView.run.trigger || '') + ' · ' + fmtDur(runView.run.duration_sec)) : ''"></span>
                   </div>
                   <div class="flex items-center space-x-2 text-xs">
-                    <button x-show="runView && runView.run.status === 'RUNNING'" @click="cancelRun(runView.run.run_id)" data-testid="run-cancel" class="px-3 py-1 bg-red-100 dark:bg-red-950 hover:bg-red-900 border border-red-300 dark:border-red-800 text-red-700 dark:text-red-300 rounded flex items-center space-x-1"><i class="ph ph-stop-circle"></i><span>Cancel run</span></button>
-                    <button x-show="runView && ['FAILED','CANCELLED','TIMEOUT'].includes(runView.run.status)" @click="repairRun(runView.run.run_id)" data-testid="run-repair" class="px-3 py-1 bg-dbx-orange hover:bg-dbx-orange/90 text-slate-900 dark:text-white rounded font-semibold flex items-center space-x-1"><i class="ph ph-wrench"></i><span>Repair run</span></button>
+                    <button x-show="runView && runView.run.status === 'RUNNING' && jobCan(runView.run, 'run')" @click="cancelRun(runView.run.run_id)" data-testid="run-cancel" class="px-3 py-1 bg-red-100 dark:bg-red-950 hover:bg-red-900 border border-red-300 dark:border-red-800 text-red-700 dark:text-red-300 rounded flex items-center space-x-1"><i class="ph ph-stop-circle"></i><span>Cancel run</span></button>
+                    <button x-show="runView && ['FAILED','CANCELLED','TIMEOUT'].includes(runView.run.status) && jobCan(runView.run, 'run')" @click="repairRun(runView.run.run_id)" data-testid="run-repair" class="px-3 py-1 bg-dbx-orange hover:bg-dbx-orange/90 text-slate-900 dark:text-white rounded font-semibold flex items-center space-x-1"><i class="ph ph-wrench"></i><span>Repair run</span></button>
                   </div>
                 </div>
                 <div class="flex-1 flex overflow-hidden min-h-0">
@@ -8766,7 +8772,8 @@
                         <div x-show="(runViewTask.attempts || []).length > 1" class="space-y-1"><div class="text-[10px] uppercase text-slate-500">Attempts</div>
                           <template x-for="a in runViewTask.attempts" :key="a.attempt"><div class="flex justify-between font-mono text-[11px]"><span class="text-slate-500 dark:text-slate-400" x-text="'#' + a.attempt"></span><span :class="a.status === 'SUCCESS' ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-700 dark:text-red-400'" x-text="a.status"></span><span class="text-slate-500 dark:text-slate-400" x-text="fmtDur(a.duration_sec)"></span></div></template></div>
                         <div class="space-y-1"><div class="text-[10px] uppercase text-slate-500" x-text="runViewTask.status === 'FAILED' ? 'Error' : 'Output'"></div>
-                          <pre class="bg-white dark:bg-slate-950 border border-dbx-border rounded p-2 font-mono text-[11px] whitespace-pre-wrap break-words max-h-64 overflow-y-auto" :class="runViewTask.status === 'FAILED' ? 'text-red-700 dark:text-red-300' : 'text-slate-700 dark:text-slate-300'" data-testid="run-task-log" x-text="runViewTask.output_log || '(no output)'"></pre></div>
+                          <pre class="bg-white dark:bg-slate-950 border border-dbx-border rounded p-2 font-mono text-[11px] whitespace-pre-wrap break-words max-h-64 overflow-y-auto" :class="runViewTask.status === 'FAILED' ? 'text-red-700 dark:text-red-300' : 'text-slate-700 dark:text-slate-300'" data-testid="run-task-log" x-show="jobCan(runView && runView.run, 'run')" x-text="runViewTask.output_log || '(no output)'"></pre>
+                          <p x-show="!jobCan(runView && runView.run, 'run')" data-testid="run-task-log-hidden" class="text-[11px] text-slate-500">Task logs and errors are shown to people who may run this workflow.</p></div>
                       </div>
                     </template>
                   </div>
@@ -11991,8 +11998,8 @@
 
       <!-- Modal Footer -->
       <div class="flex items-center justify-end space-x-2 pt-3 border-t border-dbx-border shrink-0">
-        <button x-show="selectedRunDetail && selectedRunDetail.status === 'RUNNING'" @click="cancelRun(selectedRunDetail.run_id)" data-testid="cancel-run" class="px-4 py-1.5 bg-red-950 hover:bg-red-900 border border-red-800 text-red-300 text-xs rounded transition">Cancel run</button>
-        <button x-show="selectedRunDetail && ['FAILED','CANCELLED','TIMEOUT'].includes(selectedRunDetail.status)" @click="repairRun(selectedRunDetail.run_id)" data-testid="repair-run" class="px-4 py-1.5 bg-amber-950 hover:bg-amber-900 border border-amber-800 text-amber-300 text-xs rounded transition" title="Run only the tasks that did not succeed, with the same parameters">Repair run</button>
+        <button x-show="selectedRunDetail && selectedRunDetail.status === 'RUNNING' && jobCan(selectedRunDetail, 'run')" @click="cancelRun(selectedRunDetail.run_id)" data-testid="cancel-run" class="px-4 py-1.5 bg-red-950 hover:bg-red-900 border border-red-800 text-red-300 text-xs rounded transition">Cancel run</button>
+        <button x-show="selectedRunDetail && ['FAILED','CANCELLED','TIMEOUT'].includes(selectedRunDetail.status) && jobCan(selectedRunDetail, 'run')" @click="repairRun(selectedRunDetail.run_id)" data-testid="repair-run" class="px-4 py-1.5 bg-amber-950 hover:bg-amber-900 border border-amber-800 text-amber-300 text-xs rounded transition" title="Run only the tasks that did not succeed, with the same parameters">Repair run</button>
         <button @click="showRunDetailModal = false" class="px-4 py-1.5 bg-slate-900 hover:bg-dbx-hover border border-dbx-border text-slate-300 text-xs rounded transition">
           Close
         </button>
@@ -31735,8 +31742,17 @@
           return o;
         },
 
+        jobCan(obj, need) {                 // a job's or a run's `access` (workflow.access_level): view < run < manage; none = manage (older answers)
+          const order = ['view', 'run', 'manage'], lv = (obj && obj.access) || 'manage';
+          return order.indexOf(lv) >= order.indexOf(need);
+        },
+        jobShareable(job) {
+          return !!job && this.jobCan(job, 'manage') && !!job.created_by && job.created_by !== 'system' && !job.managed_by;
+        },
         loadGraphDraft() {
           const job = this.selectedJob;
+          const ed0 = window.__dkwDag && window.__dkwDag.editor;
+          if (ed0) ed0.setEditable(this.jobCan(job, 'manage'));
           this.graphDraft = job ? (job.tasks || []).map(t => this.taskToDraft(t)) : [];
           this.graphOrig = JSON.stringify(this.graphDraft.map(t => this.taskPayload(t)));
           this.graphSel = null; this.graphError = '';

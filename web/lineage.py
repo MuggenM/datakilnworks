@@ -948,9 +948,9 @@ def visible_graph(graph: Dict[str, Any], can_read, user: Dict[str, Any]) -> Dict
     """A lineage answer without the tables its reader may not read and the jobs, saved queries and dashboards they may not see (and
     every edge to them). A text follows the rule of where it comes from: a job's the job, an editor query's the query history (its
     author, admins, power users; an unknown author = only the last two). A table edge stays for everyone, without the text."""
-    from web.workflow import load_jobs, may_access
+    from web.workflow import load_jobs, may_view
     admin = user.get("role") == "admin"
-    jobs = {j["id"] for j in load_jobs() if may_access(j, user)}
+    jobs = {j["id"] for j in load_jobs() if may_view(j, user)}
     kinds = {str(n.get("id", "")).partition(":")[0] for key in ("nodes", "impacted_nodes") for n in graph.get(key, [])}
     queries, dashboards = set(), set()
     if not admin and "query" in kinds:

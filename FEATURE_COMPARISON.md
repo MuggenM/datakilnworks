@@ -164,7 +164,7 @@ This was the least accurate part of the earlier version: it gave DKW 9 out of 9.
 | LDAP sign-in | [Through an identity provider][dbx-sso] | [Through an identity provider][sf-sso] | ✅ |
 | User provisioning | ✅ [Automatic identity management or SCIM][dbx-net] | ✅ [SCIM][sf-scim] | ⚠️ SCIM 2.0 for users and groups, without bulk, sorting or ETags |
 | Network rules | ✅ [Rules on identity, network and access type, with a test mode][dbx-net] | ✅ [For the account, per user or per integration][sf-netpol] | ✅ For the whole studio, per role and per user. A test mode only for the whole studio |
-| Access to jobs | ✅ [Can view, can manage run, can manage][dbx-jobacl] | ✅ [OPERATE and MONITOR on a task, granted to a role][sf-taskpriv] | ⚠️ The owner and admins only; a job cannot be shared |
+| Access to jobs | ✅ [Can view, can manage run, can manage][dbx-jobacl] | ✅ [OPERATE and MONITOR on a task, granted to a role][sf-taskpriv] | ⚠️ Shared with users or groups to View (no logs) or Run (start, cancel, repair, logs), with an end date if wanted; no edit level, because a job always runs with its owner's rights |
 | Independent security audit | ✅ [External penetration tests and certifications][dbx-trust] | ✅ [Certifications and attestations][sf-trust] | ❌ None. The project's own access review was not line by line, and limits remain. For example, admins' notebooks (the only ones outside the sandbox) can read every catalog's files. Admins' SQL no longer reaches the server's own files |
 | SOC 2, HIPAA and similar | ✅ [SOC 2 Type II, ISO 27001, HIPAA, FedRAMP and others][dbx-compl] | ✅ [SOC 2 Type II, ISO 27001, FedRAMP and others][sf-trust]; [HIPAA from Enterprise, with a BAA][sf-editions] | ❌ A self-hosted installation does **not** get these from its host |
 

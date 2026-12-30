@@ -168,13 +168,81 @@ def may_access(job: Optional[Dict[str, Any]], user: Optional[Dict[str, Any]]) ->
     return user.get("role") == "admin" or bool(job and job.get("created_by") and job["created_by"] == user.get("username"))
 
 
+SHARE_LEVELS = {"VIEW": "view", "RUN": "run"}          # groups.RESOURCE_TYPES["job"]: a job is shared to look at or to run, never to edit
+_LEVEL_ORDER = ("view", "run", "manage")
+
+
+def shareable(job: Optional[Dict[str, Any]]) -> bool:
+    """A job takes grants only when it has an owner and is not managed (portal builds, self-refreshing views): those stay admins' only."""
+    return bool(job and job.get("created_by") and job.get("created_by") != "system" and not job.get("managed_by"))
+
+
+def access_level(job: Optional[Dict[str, Any]], user: Optional[Dict[str, Any]]) -> Optional[str]:
+    """manage (owner, admin) | run | view | None. A grant never changes whose rights the job runs with: always its owner's."""
+    if not user:
+        return None
+    if may_access(job, user):
+        return "manage"
+    if not shareable(job) or user.get("role") not in ("admin", "power_user", "user"):
+        return None
+    try:
+        from web.groups import permission_of
+        return SHARE_LEVELS.get(permission_of(user, "job", job["id"]) or "")
+    except Exception as exc:                                   # a broken grant store means no grant, never more
+        logger.warning(f"job grants of {job.get('id')} could not be read: {type(exc).__name__}")
+        return None
+
+
+def level_at_least(level: Optional[str], needed: str) -> bool:
+    return level in _LEVEL_ORDER and _LEVEL_ORDER.index(level) >= _LEVEL_ORDER.index(needed)
+
+
+def may_view(job: Optional[Dict[str, Any]], user: Optional[Dict[str, Any]]) -> bool:
+    return access_level(job, user) is not None
+
+
+def public_job(job: Dict[str, Any], level: str) -> Dict[str, Any]:
+    """The job as a caller at `level` may see it: below manage without its notification targets (addresses, webhooks)."""
+    out = dict(job)
+    if level != "manage":
+        out["notifications"] = []
+    out["access"] = level
+    return out
+
+
+_RUN_TEXTS = ("output", "output_log", "error", "message", "stdout", "stderr", "traceback", "log")
+
+
+def _without_texts(value):
+    """A task entry without its texts at any depth (its attempts carry their own errors)."""
+    if isinstance(value, dict):
+        return {k: _without_texts(v) for k, v in value.items() if k not in _RUN_TEXTS}
+    if isinstance(value, list):
+        return [_without_texts(v) for v in value]
+    return value
+
+
+def public_run(run: Dict[str, Any], level: str) -> Dict[str, Any]:
+    """A run as a caller at `level` may see it. Logs and errors were produced with the OWNER's rights and can quote data: only for
+    run and manage; below manage the notification results (targets) are left out."""
+    out = dict(run)
+    out["access"] = level
+    if level != "manage":
+        out["notifications"] = []
+    if level == "view":
+        for key in ("tasks_detail", "tasks_summary"):
+            if isinstance(out.get(key), list):
+                out[key] = _without_texts(out[key])
+    return out
+
+
 def may_follow(job: Dict[str, Any], upstream_id: str) -> bool:
     """May this job start after that one? Its owner must be allowed to see it (the system's own jobs may follow any)."""
     try:
         account = _task_account(job_principal(job))
     except ValueError:
         return False
-    return account is None or may_access(get_job(upstream_id), account)
+    return account is None or may_view(get_job(upstream_id), account)
 
 
 def create_or_update_job(job: Dict[str, Any]) -> Dict[str, Any]:
@@ -1099,6 +1167,14 @@ _active: Dict[str, Dict[str, Any]] = {}
 _active_lock = threading.Lock()
 
 
+def _trigger_detail(ctx: Dict[str, Any]) -> Optional[str]:
+    """What started a run beyond its trigger: the job chain of an event trigger, and the person a shared job was started by."""
+    detail = {"depth": ctx["depth"], "chain": ctx["chain"]} if ctx.get("depth") else {}
+    if ctx.get("started_by"):
+        detail["started_by"] = str(ctx["started_by"])
+    return json.dumps(detail) if detail else None
+
+
 def graph_snapshot(job: Dict[str, Any]) -> List[Dict[str, Any]]:
     """The task graph as it was when a run started (a job can be edited later): id, name, type, depends_on, position."""
     return [{"id": t["id"], "name": t.get("name", t["id"]), "type": t.get("type", "sql"), "depends_on": list(t.get("depends_on") or []),
@@ -1403,7 +1479,7 @@ def run_pipeline(job_id: str, trigger: str = "MANUAL", conn=None, principal=None
                                   run_params, parent_run_id, trigger_detail, graph)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (run_id, job["id"], job["name"], trigger.upper(), "RUNNING", started_at, None, 0.0, "[]", "[]", json.dumps(run_params), repair_of,
-              json.dumps({"depth": ctx["depth"], "chain": ctx["chain"]}) if ctx["depth"] else None, json.dumps(graph_snapshot(job))))
+              _trigger_detail(ctx), json.dumps(graph_snapshot(job))))
     deadline = time.time() + int(job["timeout_seconds"]) if job.get("timeout_seconds") else None
     results: Dict[str, Dict[str, Any]] = {}
     task_runs: List[Dict[str, Any]] = []

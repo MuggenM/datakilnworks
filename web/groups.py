@@ -43,6 +43,9 @@ RESOURCE_TYPES: Dict[str, tuple] = {
     # redeploys/renames/deletes it -- a materially bigger trust level, since it ships code that runs in other
     # users' browsers, which is why publishing one in the first place is admin/power_user only regardless of grants.
     "app": ("VIEW", "MANAGE"),
+    # Jobs (web/workflow.py access_level): VIEW looks (no task logs or errors), RUN also starts, cancels and repairs it. A job always
+    # runs with its OWNER's rights, which is why there is no edit level.
+    "job": ("VIEW", "RUN"),
 }
 _ID_PARTS = {"table": 3, "schema": 2}
 _ID_PART_RE = re.compile(r"^[a-z0-9_]{1,128}$")
@@ -520,9 +523,11 @@ def grant(resource_type: str, resource_id: str, principal: str, permission: str,
                 raise GroupError("That group does not exist.")
             label = g["name"]
         else:
-            u = c.execute("SELECT id, username FROM users WHERE (id = ? OR username = ?) AND deleted_at IS NULL", (pid, pid)).fetchone()
+            u = c.execute("SELECT id, username, role FROM users WHERE (id = ? OR username = ?) AND deleted_at IS NULL", (pid, pid)).fetchone()
             if not u:
                 raise GroupError("That user does not exist.")
+            if resource_type == "job" and u["role"] not in ("admin", "power_user", "user"):
+                raise GroupError("A job can only be shared with studio users.")
             pid, label = u["id"], u["username"]
         c.execute("""INSERT INTO resource_grants (resource_type, resource_id, principal_type, principal_id, permission, granted_by, created_at, grantable, expires_at)
                      VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(resource_type, resource_id, principal_type, principal_id)
