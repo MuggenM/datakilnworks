@@ -546,6 +546,9 @@
    "name": "semantics"
   },
   {
+   "name": "metric_views"
+  },
+  {
    "name": "quality_checks"
   },
   {
@@ -688,6 +691,9 @@
   },
   {
    "name": "semantics_ui"
+  },
+  {
+   "name": "metric_views_ui"
   },
   {
    "name": "time_travel_ui"

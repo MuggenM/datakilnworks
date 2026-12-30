@@ -518,6 +518,11 @@ def expand(sql: str, principal, con=None) -> str:
                 can_read = (lambda *a: True) if user is None else table_reader(user)
             if not all(can_read(*_split(x)) for x in tables_of(view)):
                 raise MetricViewError(f"metric view {ref} does not exist")
+            if not isinstance(tree, exp.Query):
+                # tag carry-over and lineage of a write read the user's text, which names only the metric view: the new table
+                # would not get its source columns' tags (a masked column could lose its protection)
+                raise MetricViewError(f"metric view {ref} can be read only in a query (SELECT); to store a result, write its "
+                                      "aggregate over the source tables yourself")
             if sel.args.get("joins"):
                 raise MetricViewError(f"a query block on metric view {ref} reads only that view: join its result in a CTE or subquery")
             alias = (t.alias or t.name).lower()

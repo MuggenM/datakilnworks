@@ -124,6 +124,8 @@ try:
             ("MEASURE on a table", "SELECT MEASURE(amount) FROM warehouse.sales.orders", "only in a query on a metric view"),
             ("a join at the same level", "SELECT region, MEASURE(revenue) FROM warehouse.sales.revenue JOIN warehouse.sales.customers c ON 1 = 1 GROUP BY ALL", "cte"),
             ("DISTINCT", "SELECT DISTINCT region FROM warehouse.sales.revenue", "distinct"),
+            ("a write (tags would not follow)", "CREATE TABLE warehouse.sales.copy AS SELECT region, MEASURE(revenue) AS r FROM warehouse.sales.revenue GROUP BY ALL", "only in a query"),
+            ("an INSERT from it", "INSERT INTO warehouse.sales.orders SELECT MEASURE(order_count), 1, 1.0, 'x', DATE '2026-01-01' FROM warehouse.sales.revenue", "only in a query"),
             ("GROUP BY a non-dimension", "SELECT region, MEASURE(revenue) FROM warehouse.sales.revenue GROUP BY amount", "group by")):
         d = sql(ADMIN, q)
         check(f"refused: {what}", not d["_ok"] and needle in err(d).lower() and not d.get("governance_blocked"), (err(d)[:200], d.get("governance_blocked")))

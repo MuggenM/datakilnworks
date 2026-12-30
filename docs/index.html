@@ -1102,6 +1102,23 @@ SELECT name, region FROM warehouse.hr.employees;
           <li><strong>Examples</strong>: a question with its correct SQL, the model copies their style. Write every table as <code>catalog.schema.table</code>; <strong>Test</strong> runs it with your rights. <strong>Save as example</strong> on a good Ask Data answer fills in the question and its SQL.</li>
         </ul>
         <p>Terms and examples are added by admins and power users. Each entry is used only for people who may read every table it names, so nothing about a hidden table reaches anyone else's questions. The closest matches to the question go first, within <code>SEMANTICS_PROMPT_CHARS</code> characters (6,000). Dropping a table or catalog removes its entries.</p>
+        <h4 id="metric-views">Metric views: define a number once</h4>
+        <p>A metric view says how a number is computed, so the SQL editor, Ask Data and the copilot all give the same revenue. Ask Data &gt; <strong>Knowledge</strong> &gt; <strong>Metric views</strong> &gt; <strong>Add metric view</strong>:</p>
+        <ul>
+          <li><strong>Name</strong>: <code>catalog.schema.name</code>, not the name of a table.</li>
+          <li><strong>Source table</strong> and <strong>joins</strong>: the table the rows come from, plus joins from the Joins tab that start at it. Only many-to-one and one-to-one joins can be chosen: a one-to-many join would count rows twice.</li>
+          <li><strong>Always filter</strong> (optional): one condition every result keeps, such as <code>status &lt;&gt; 'test'</code>.</li>
+          <li><strong>Measures</strong>: one aggregate each (<code>sum(amount)</code>, <code>count(*)</code>, <code>count(DISTINCT customer_id)</code>), or a <em>ratio of two</em> measures, which is computed as total over total in each group (the revenue per order of a region is its revenue divided by its orders, not an average of averages).</li>
+          <li><strong>Dimensions</strong>: the ways to break the measures down, a column or an expression. For a date or timestamp column tick the grains you want; <code>order_date</code> with <em>month</em> adds <code>order_date_month</code>.</li>
+        </ul>
+        <p>Query it in the SQL editor (<strong>Open in SQL editor</strong> on its entry, or a click on it in the catalog tree, where it has a chart icon):</p>
+        <pre><code>SELECT region, order_date_month, MEASURE(revenue), MEASURE(per_order)
+FROM warehouse.sales.revenue
+WHERE region = 'EU'
+GROUP BY ALL
+ORDER BY order_date_month</code></pre>
+        <p>A query on a metric view uses only its dimensions and <code>MEASURE(...)</code>: in SELECT, WHERE (dimensions), GROUP BY, HAVING (measures too), ORDER BY and LIMIT. Columns that are no dimension, aggregates written by hand, <code>SELECT *</code>, DISTINCT and joins next to it are refused with a reason; to combine it with other data, put it in a CTE. It can only be queried: <code>CREATE TABLE ... AS</code> or <code>INSERT</code> from a metric view is refused (write the aggregate over the source tables instead, so the new table keeps their tags). The query is rewritten into the plain aggregate over the source tables before anything else checks it, so your grants, masks and row filters apply exactly as to the same query written by hand: a masked amount gives a NULL revenue. Somebody who may not read a source table gets "metric view ... does not exist".</p>
+        <p>Defining, changing or deleting one needs manage rights on the catalogs of the view and of every table it uses (an admin, or the power user who owns them). It is listed, and given to Ask Data and the copilot (with the instruction to use <code>MEASURE()</code> for a defined measure), only for people who may read every table it uses. Dropping one of its tables removes it. A self-refreshing view cannot read a metric view, and dashboards cannot pick a measure without SQL yet.</p>
 
         <h3 id="postgres-access">Postgres access (psql, Python scripts and DBeaver)</h3>
         <p>Tools that speak to PostgreSQL can read the lakehouse through the <strong>Postgres gateway</strong>: <code>psql</code>, Python scripts (<code>psycopg</code>, <code>pg8000</code>, pandas over SQLAlchemy), DBeaver and other JDBC tools. They sign in as you, with a <strong>personal access token</strong> as the password, and see exactly what you see in the SQL editor: your catalogs, with the same masks and row filters. Everything is read-only.</p>
