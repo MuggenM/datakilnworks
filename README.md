@@ -185,6 +185,7 @@ docker compose up -d
 * Keyboard shortcut: <kbd>Ctrl+Enter</kbd> or <kbd>Cmd+Enter</kbd> to execute queries.
 * Execution time metrics (latency in milliseconds, rows returned).
 * Results table with sticky headers and **Export CSV**.
+* **Result cache**: a repeated query is answered from the stored result ("From cache · 3 min old", *Run again* runs it anyway), only while every table it reads is unchanged and only for people under the same masks and row filters; queries with times, random values, AI functions, file scans or tables outside the local catalogs always run. 24 h, 50 MB per answer, 1 GB in all; on per warehouse (switch in the warehouse dialog), admins clear it under SQL Warehouses.
 * **Saved Queries Integration**: Save queries directly with <kbd>Ctrl+S</kbd>, quick-switch between saved templates via toolbar dropdown, and track active query state with unsaved change badges.
 
 ### 9. 📜 Saved Queries Library

@@ -78,7 +78,7 @@ Snowflake at their scale, and it is not fully compatible with either.
 |---|---|---|---|
 | SQL editor | ✅ [SQL editor][dbx-sqled] | ✅ [Worksheets and Workspaces][sf-work] | ✅ |
 | SQL clients outside the browser (psql, Python, DBeaver) | ✅ [Own JDBC / ODBC drivers and a Python connector, with OAuth or personal access tokens][dbx-pyconn] | ✅ [Own JDBC / ODBC drivers and a Python connector][sf-drivers] | ⚠️ The Postgres protocol: psql, psycopg, pg8000 and pgjdbc (DBeaver) with a personal access token; read-only, with the user's own rights; no driver of its own |
-| Result cache | ✅ [Local, plus a remote cache on serverless, 24 h][dbx-cache] | ✅ [24 h, extended on reuse up to 31 days][sf-cache] | ⚠️ Dashboard widgets only, in memory, lost at a restart |
+| Result cache | ✅ [Local, plus a remote cache on serverless, 24 h][dbx-cache] | ✅ [24 h, extended on reuse up to 31 days][sf-cache] | ✅ SQL editor: stored 24 h, used only while every table read is unchanged and per set of masks and row filters, off per warehouse; dashboards: 5 min in memory |
 | Chart types | Not counted again | Not counted again | ✅ At least 17 chart types, plus tables. The earlier comparison of numbers was dropped |
 | Download a widget's data | ✅ [CSV, TSV and Excel, up to 1 million Excel rows][dbx-export] | ⚠️ [Worksheet results as CSV or TSV; legacy dashboards are being retired][sf-export] | ✅ CSV, Excel, JSON and Parquet |
 | Download a chart as an image | ✅ [PNG][dbx-export] | Not confirmed | ✅ PNG from the widget's export menu, named after the widget, on the theme's background |

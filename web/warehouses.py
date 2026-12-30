@@ -290,6 +290,10 @@ def update_sql_warehouse(wh_id: str, updates: Dict[str, Any]) -> Optional[Dict[s
         if "auto_stop_mins" in updates:
             target["auto_stop_mins"] = int(updates["auto_stop_mins"])
         target.update(clean_standby(updates))
+        if "result_cache" in updates:
+            if not isinstance(updates["result_cache"], bool):
+                raise ValueError("result_cache must be true or false")
+            target["result_cache"] = updates["result_cache"]
         if "endpoint" in updates:
             target["endpoint"] = str(updates["endpoint"]).strip() if updates["endpoint"] else ""
         if "ray_workers" in updates and updates["ray_workers"] is not None:

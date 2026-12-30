@@ -381,7 +381,7 @@
 │  - Ray Actor Cluster: DuckDB workers for parallel scans, 0 to 16 per warehouse      │
 │  - Parallel Scatter-Gather & Map-Reduce over Delta Lake Parquet partitions              │
 │  - Ray object store: results passed back from the workers                               │
-│  - Dashboard result cache: 5 minutes, kept apart per set of masks and row filters       │
+│  - Result caches: dashboards 5 min; SQL editor 24 h while the tables are unchanged       │
 └────────────────────────────────────────────┬────────────────────────────────────────────┘
                                              │ Sub-Millisecond In-Memory ATTACH
 ┌────────────────────────────────────────────▼────────────────────────────────────────────┐
@@ -799,6 +799,7 @@ SELECT name, region FROM warehouse.hr.employees;
           <li>Live compute warehouse switching dropdown.</li>
           <li>Multi-statement batch execution with isolated result tabs.</li>
           <li>Execution cancellation via the <kbd>Escape</kbd> key or Cancel button.</li>
+          <li><strong>Result cache:</strong> a query you (or a colleague) ran before is answered at once from the stored result, marked <em>From cache · 3 min old</em> above the grid; <em>Run again</em> runs it anyway. The stored answer is used only while every table the query reads is unchanged (any write, by anyone, gives a fresh run) and only for people under the same masks and row filters; your rights are checked first, as always. Queries with times or random values (<code>now()</code>, <code>random()</code>, <code>uuid()</code>), AI and model functions, <code>vector_search</code>, file scans, time travel, tables in a bucket or mount and the catalogue (<code>information_schema</code>) always run. Answers are kept 24 hours, at most 50 MB each and 1 GB in all (least recently used goes first). It is on for every SQL warehouse; an admin or power user turns it off per warehouse in the warehouse dialog (<em>Answer repeated queries from the result cache</em>), and an admin sees its size and clears it with <em>Result cache</em> in SQL Warehouses. A cached run is in the query history like any other, executed by <em>Result cache</em>.</li>
           <li>Interactive <code>EXPLAIN</code> and <code>EXPLAIN ANALYZE</code> query plan visualizer.</li>
           <li><strong>Copilot</strong> (<kbd>Ctrl</kbd>+<kbd>I</kbd>): describe a query in words and an LLM writes the SQL from the tables you can read (their names, columns and a few masked sample rows go into the prompt). It needs an LLM: for administrators and power users the local server of <a href="#ai-query-llm">ai_query</a> with its allowed models, otherwise an Ollama, LM Studio or cloud provider set up under <em>Settings &gt; LLM</em>. Pick the model in the copilot's model menu. Without an LLM, or when the model gives no SQL, the copilot says so; it never makes up a query. Check the SQL before you run it.</li>
         </ul>

@@ -25,7 +25,7 @@ These gaps in the comparison do not fit a self-hosted product without a JVM, or 
 | # | Item | Size | Comparison row | Why |
 |---|---|---|---|---|
 | 1 | Share a job (**done** 2026-12-30: View and Run, no edit level; design `docs/superpowers/specs/2026-12-30-share-a-job-design.md`) | small | Access to jobs | Today only the owner and admins see a job; a team cannot share one |
-| 2 | Result cache in the SQL editor | medium | Result cache | Only dashboard widgets are cached, in memory, lost at a restart |
+| 2 | Result cache in the SQL editor (**done** 2026-12-30: on by default, off per warehouse; design `docs/superpowers/specs/2026-12-30-sql-result-cache-design.md`) | medium | Result cache | Only dashboard widgets are cached, in memory, lost at a restart |
 | 3 | Metric views (a semantic layer) | medium | Business terms and meaning | Ask Data, dashboards and SQL then agree on what a number means |
 | 4 | Temporary download links for volume files | small | File volumes | Hand a file to someone without the file browser |
 | 5 | One gateway for all LLM use | medium | Central gateway for LLM use | Budgets, rate limits and a usage log for every assistant, not `ai_query` alone |
@@ -55,7 +55,7 @@ views make the assistants and the dashboards give the same answer to the same qu
   `check_notification_rights`), so a grantee cannot make the owner's job read what the grantee could not. Lineage, search and job
   triggers (`visible_graph`, `may_follow`) follow the new rule.
 
-### 3.2 Result cache in the SQL editor (medium)
+### 3.2 Result cache in the SQL editor (medium) — done (on by default with an off switch per warehouse, owner decision 2026-12-30)
 
 - **Now:** dashboards keep widget results in memory, keyed by `gateway.fingerprint`; the SQL editor runs every query again.
 - **Proposal:** an opt-in per warehouse, stored under `.metadata/result_cache/` (Arrow files), for plain read-only queries only.

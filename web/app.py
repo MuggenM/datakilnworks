@@ -2901,6 +2901,11 @@ async def create_sql_warehouse_endpoint(payload: Dict[str, Any], current_user: D
         ray_workers=ray_workers,
         standby={k: payload[k] for k in ("standby_mode", "warm_hold_mins", "warm_tables") if k in payload}
     )
+    if "result_cache" in payload and wh:
+        try:
+            wh = update_sql_warehouse(wh["id"], {"result_cache": payload["result_cache"]}) or wh
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
     return wh
 
 @app.get("/api/sql-warehouses/{wh_id}")
@@ -3912,6 +3917,7 @@ class QueryRequest(BaseModel):
     catalog: Optional[str] = None
     saved_query_id: Optional[str] = None
     execution_id: Optional[str] = None
+    use_cache: Optional[bool] = True     # False = Run again: skip the result cache (the new answer is still stored)
 
 @app.post("/api/sql/execute")
 async def execute_sql(payload: QueryRequest, request: Request):
@@ -4026,6 +4032,25 @@ async def run_sql_as(payload: QueryRequest, current_user: Dict[str, Any], client
         llm_token = secrets.token_hex(16)
         run_sql = await asyncio.to_thread(ai_sql.rewrite_for_budget, run_sql, llm_token)
         llm_budget = ai_llm.new_budget(await asyncio.to_thread(ai_sql.statement_max_calls, query))
+
+    # Result cache (web/result_cache.py): the SQL editor only, after the permission check and governance; the key holds the governed
+    # SQL, the masks and filters it was computed under and the state of every table read, so a hit is the answer a run would give now.
+    from web import result_cache
+    cache_key = None
+    if client == "SQL_EDITOR" and llm_budget is None and not gov.outputs and result_cache.enabled(wh):
+        cache_key = await asyncio.to_thread(result_cache.key_for, query, run_sql, gov_gateway.fingerprint(gov), payload.catalog or "warehouse")
+        hit = await asyncio.to_thread(result_cache.get, cache_key) if cache_key and payload.use_cache is not False else None
+        if hit:
+            elapsed_ms = round((time.perf_counter() - start_time) * 1000, 2)
+            qid = log_query(query_text=query, duration_ms=elapsed_ms, rows_produced=hit["row_count"], status="SUCCESS", client=client,
+                            is_mutation=False, warehouse_id=wh["id"] if wh else "wh_starter", catalog=payload.catalog or "warehouse",
+                            user=current_user.get("username", "admin"), executed_by=result_cache.EXECUTED_BY, masked_columns=len(masked_info))
+            return {**_resume_fields(resume_info), "success": True, "masked_columns": masked_info, "query_id": qid,
+                    "execution_id": payload.execution_id or f"exec_{int(time.time()*1000)}_{uuid.uuid4().hex[:8]}", "is_mutation": False,
+                    "columns": hit["columns"], "rows": hit["rows"], "row_count": hit["row_count"], "elapsed_ms": elapsed_ms,
+                    "warehouse_id": wh["id"] if wh else "wh_starter", "warehouse_name": wh["name"] if wh else "Starter",
+                    "cluster_size": wh.get("cluster_size", "Small") if wh else "Small", "executed_by": result_cache.EXECUTED_BY,
+                    "from_cache": True, "cache_age_s": hit["age_s"]}
 
     execution_id = payload.execution_id or f"exec_{int(time.time()*1000)}_{uuid.uuid4().hex[:8]}"
     active_entry = {
@@ -4235,6 +4260,8 @@ async def run_sql_as(payload: QueryRequest, current_user: Dict[str, Any], client
                 return res_data
             elif res_data.get("success"):
                 res_data["masked_columns"] = masked_info
+                if cache_key and not res_data.get("is_mutation") and isinstance(res_data.get("rows"), list):
+                    await asyncio.to_thread(result_cache.put, cache_key, res_data.get("columns") or [], res_data["rows"])
                 qid = log_query(
                     query_text=query,
                     duration_ms=elapsed_ms,
@@ -4272,6 +4299,8 @@ async def run_sql_as(payload: QueryRequest, current_user: Dict[str, Any], client
                 return res_data
 
         elif res_kind == "select":
+            if cache_key:
+                await asyncio.to_thread(result_cache.put, cache_key, res_data["columns"], res_data["rows"])
             qid = log_query(
                 query_text=query,
                 duration_ms=elapsed_ms,
@@ -7317,6 +7346,21 @@ def _history_record(query_id: str, user: Dict[str, Any]) -> Dict[str, Any]:
     if not record or not (_sees_all_history(user) or (user.get("username") and record.get("user") == user.get("username"))):
         raise HTTPException(status_code=404, detail="Query audit record not found")
     return record
+
+
+@app.get("/api/sql/result-cache")
+async def result_cache_status(current_user: Dict[str, Any] = Depends(require_role(["admin"]))):
+    """The SQL editor's result cache: number of answers, size and limits (web/result_cache.py)."""
+    from web import result_cache
+    return await asyncio.to_thread(result_cache.status)
+
+
+@app.post("/api/sql/result-cache/clear")
+async def result_cache_clear(current_user: Dict[str, Any] = Depends(require_role(["admin"]))):
+    from web import result_cache
+    removed = await asyncio.to_thread(result_cache.clear)
+    await asyncio.to_thread(_audit_history_deletion, current_user.get("username", "?"), "RESULT_CACHE_CLEAR", {"removed": removed})
+    return {"success": True, "removed": removed}
 
 
 @app.get("/api/history")
