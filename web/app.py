@@ -7471,34 +7471,71 @@ async def manual_log_query(payload: ManualLogPayload, request: Request):
 
 # ==================== JOBS & PIPELINES (WORKFLOWS) APIS ====================
 
-def _job_for(user: Dict[str, Any], job_id: str) -> Optional[Dict[str, Any]]:
-    """The job, for its owner or an admin (workflow.may_access); anyone else gets the 404 of an unknown job. None: deleted, admins only."""
+_JOB_NEED_TEXT = {"run": "You may look at this job but not run it; ask its owner for Run.",
+                  "manage": "Only the job's owner or an administrator can change this job."}
+
+
+def _job_level(user: Dict[str, Any], job_id: str, need: str = "manage"):
+    """(job, level): the job for whoever may see it (owner, admin, or a View / Run grant: workflow.access_level); anyone else gets the
+    404 of an unknown job, a grantee below `need` a 403. job None: deleted, admins only."""
     from web import workflow
     job = get_job(job_id)
-    if not workflow.may_access(job, user):
+    level = workflow.access_level(job, user)
+    if level is None:
         raise HTTPException(status_code=404, detail="Job not found")
-    return job
+    if not workflow.level_at_least(level, need):
+        raise HTTPException(status_code=403, detail=_JOB_NEED_TEXT[need])
+    return job, level
 
 
-def _run_for(user: Dict[str, Any], run_id: str) -> Dict[str, Any]:
+def _job_for(user: Dict[str, Any], job_id: str, need: str = "manage") -> Optional[Dict[str, Any]]:
+    return _job_level(user, job_id, need)[0]
+
+
+def _run_level(user: Dict[str, Any], run_id: str, need: str = "view"):
     from web import workflow
     run = get_run_detail(run_id)
-    if not run or not workflow.may_access(get_job(run["job_id"]), user):
+    level = workflow.access_level(get_job(run["job_id"]), user) if run else None
+    if level is None:
         raise HTTPException(status_code=404, detail="Run not found")
-    return run
+    if not workflow.level_at_least(level, need):
+        raise HTTPException(status_code=403, detail=_JOB_NEED_TEXT[need])
+    return run, level
+
+
+def _run_for(user: Dict[str, Any], run_id: str, need: str = "view") -> Dict[str, Any]:
+    return _run_level(user, run_id, need)[0]
+
+
+def _shared_start(user: Dict[str, Any], job: Optional[Dict[str, Any]], level: str, what: str) -> Optional[Dict[str, Any]]:
+    """A grantee starts the OWNER's job: the run records who started it, and it is audited. None for the owner or an admin."""
+    if level == "manage" or not job:
+        return None
+    try:
+        from web.governance import store as _gstore
+        c = _gstore.get_db()
+        try:
+            _gstore.write_audit(c, user.get("username", "?"), "JOB_RUN_SHARED", f"job:{job['id']}", {"what": what, "owner": job.get("created_by")})
+            c.commit()
+        finally:
+            c.close()
+    except Exception as exc:
+        logger.warning(f"JOB_RUN_SHARED not audited: {type(exc).__name__}")
+    return {"depth": 0, "chain": [job["id"]], "started_by": user.get("username", "?")}
 
 
 @app.get("/api/jobs")
 async def list_jobs_endpoint(request: Request):
     from web import workflow as _wf
     user = await resolve_principal(request)
-    jobs = [j for j in load_jobs() if _wf.may_access(j, user)]
+    jobs = [(j, _wf.access_level(j, user)) for j in load_jobs()]
+    jobs = [(j, lv) for j, lv in jobs if lv]
     recent = _wf.recent_runs_by_job(10)
     enriched = []
-    for j in jobs:
-        j_copy = dict(j)
+    for j, lv in jobs:
+        j_copy = _wf.public_job(j, lv)
         runs = get_job_runs(job_id=j["id"], limit=1)
-        j_copy["last_run"] = runs[0] if runs else None
+        j_copy["last_run"] = _wf.public_run(runs[0], lv) if runs else None
         j_copy["recent_runs"] = recent.get(j["id"], [])                       # computed for the workflows table; never stored (see save_job_endpoint)
         j_copy["next_run"] = _wf.next_run_at(j)
         j_copy["run_as"] = j.get("created_by") or ("system" if j.get("id") in {d["id"] for d in _wf.DEFAULT_JOBS} else "anonymous")
@@ -7509,7 +7546,7 @@ async def list_jobs_endpoint(request: Request):
 async def save_job_endpoint(payload: Dict[str, Any], request: Request):
     from web.workflow import JobValidationError, check_notification_rights, may_follow
     user = await resolve_principal(request)
-    for computed in ("last_run", "recent_runs", "next_run", "run_as"):          # fields the list endpoint adds; a client that echoes a job back must not persist them
+    for computed in ("last_run", "recent_runs", "next_run", "run_as", "access"):          # fields the list endpoint adds; a client that echoes a job back must not persist them
         payload.pop(computed, None)
     existing = get_job(payload.get("id")) if payload.get("id") else None
     if existing:
@@ -7535,11 +7572,12 @@ async def save_job_endpoint(payload: Dict[str, Any], request: Request):
 
 @app.get("/api/jobs/{job_id}")
 async def get_job_endpoint(job_id: str, request: Request):
-    job = _job_for(await resolve_principal(request), job_id)
+    from web import workflow
+    job, level = _job_level(await resolve_principal(request), job_id, "view")
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
     runs = get_job_runs(job_id=job_id, limit=20)
-    return {"job": job, "runs": runs}
+    return {"job": workflow.public_job(job, level), "runs": [workflow.public_run(r, level) for r in runs]}
 
 @app.delete("/api/jobs/{job_id}")
 async def delete_job_endpoint(job_id: str, request: Request):
@@ -7550,6 +7588,11 @@ async def delete_job_endpoint(job_id: str, request: Request):
     ok = delete_job(job_id)
     if not ok:
         raise HTTPException(status_code=404, detail="Job not found")
+    try:                                                   # a later job with this id must not inherit who it was shared with
+        from web import groups as _groups
+        _groups.delete_grants_for_resource("job", job_id)
+    except Exception as exc:
+        logger.warning(f"grants of deleted job {job_id} not removed: {type(exc).__name__}")
     return {"success": True, "deleted_id": job_id}
 
 class JobRunPayload(BaseModel):
@@ -7563,14 +7606,16 @@ async def trigger_job_run_endpoint(job_id: str, request: Request, payload: Optio
     from web import workflow
     user = await resolve_principal(request)
     payload = payload or JobRunPayload()
-    if not _job_for(user, job_id):
+    job, level = _job_level(user, job_id, "run")
+    if not job:
         raise HTTPException(status_code=404, detail="Job not found")
+    ctx = _shared_start(user, job, level, "run")
     try:
         if not payload.wait:
             if workflow.running_count(job_id) >= int((get_job(job_id).get("max_concurrent_runs") or 1)):
                 raise HTTPException(status_code=409, detail="The maximum number of concurrent runs of this job is already running.")
-            return {"run_id": workflow.start_run_in_background(job_id, trigger="MANUAL", params=payload.parameters), "status": "RUNNING"}
-        res = await asyncio.to_thread(run_pipeline, job_id, "MANUAL", None, None, payload.parameters)
+            return {"run_id": workflow.start_run_in_background(job_id, trigger="MANUAL", params=payload.parameters, ctx=ctx), "status": "RUNNING"}
+        res = await asyncio.to_thread(run_pipeline, job_id, "MANUAL", None, None, payload.parameters, None, None, ctx)
         if res.get("status") == "SKIPPED":
             raise HTTPException(status_code=409, detail=res.get("message", "Skipped."))
         return res
@@ -7585,7 +7630,7 @@ async def trigger_job_run_endpoint(job_id: str, request: Request, payload: Optio
 async def cancel_job_run_endpoint(run_id: str, request: Request):
     """Stops a running run: nothing further starts and a running SQL statement is interrupted (owner or admin)."""
     from web import workflow
-    _run_for(await resolve_principal(request), run_id)
+    _run_for(await resolve_principal(request), run_id, "run")
     if not workflow.cancel_run(run_id):
         raise HTTPException(status_code=409, detail="That run is not running.")
     return {"success": True, "run_id": run_id}
@@ -7594,20 +7639,25 @@ async def cancel_job_run_endpoint(run_id: str, request: Request):
 async def repair_job_run_endpoint(run_id: str, request: Request):
     """Runs only what did not succeed in a failed or cancelled run, with the same parameters; finished tasks are reused."""
     from web import workflow
-    run = _run_for(await resolve_principal(request), run_id)
+    user = await resolve_principal(request)
+    run, level = _run_level(user, run_id, "run")
+    ctx = _shared_start(user, get_job(run["job_id"]), level, "repair")
     try:
-        return {"run_id": workflow.start_run_in_background(run["job_id"], trigger="REPAIR", repair_of=run_id), "status": "RUNNING"}
+        return {"run_id": workflow.start_run_in_background(run["job_id"], trigger="REPAIR", repair_of=run_id, ctx=ctx), "status": "RUNNING"}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
 @app.get("/api/jobs/{job_id}/runs")
 async def list_job_runs_endpoint(job_id: str, request: Request, limit: int = 50):
-    _job_for(await resolve_principal(request), job_id)
-    return {"runs": get_job_runs(job_id=job_id, limit=limit)}
+    from web import workflow
+    _, level = _job_level(await resolve_principal(request), job_id, "view")
+    return {"runs": [workflow.public_run(r, level) for r in get_job_runs(job_id=job_id, limit=limit)]}
 
 @app.get("/api/jobs/runs/{run_id}")
 async def get_single_run_endpoint(run_id: str, request: Request):
-    return _run_for(await resolve_principal(request), run_id)
+    from web import workflow
+    run, level = _run_level(await resolve_principal(request), run_id, "view")
+    return workflow.public_run(run, level)
 
 # ==================== DBT CORE / TRANSFORMATIONS APIS ====================
 
@@ -10723,6 +10773,10 @@ async def search_principals_endpoint(q: str = "", current_user: Dict[str, Any] =
 
 
 def _may_manage_grants(user: Dict[str, Any], resource_type: str, resource_id: str) -> bool:
+    if resource_type == "job":                 # before the admin shortcut: an unknown, ownerless or managed job takes no grants, for anyone
+        from web import workflow
+        j = get_job(resource_id)
+        return workflow.shareable(j) and workflow.may_access(j, user)
     if user.get("role") == "admin":
         return True
     if resource_type == "saved_query":

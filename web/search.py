@@ -802,8 +802,8 @@ def universal_search(query: str = "", category: str = "ALL", limit: int = 25, us
 
     # 5. Search Jobs & Pipelines
     if cat_upper in ("ALL", "JOBS", "WORKFLOWS"):
-        from web.workflow import load_jobs, may_access
-        own = {j["id"] for j in load_jobs() if may_access(j, user)}
+        from web.workflow import load_jobs, may_view
+        own = {j["id"] for j in load_jobs() if may_view(j, user)}
         job_results = [r for r in search_jobs(clean_q) if r["meta"]["job_id"] in own]
         counts["jobs"] = len(job_results)
         all_results.extend(job_results)

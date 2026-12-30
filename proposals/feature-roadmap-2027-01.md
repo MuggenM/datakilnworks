@@ -24,7 +24,7 @@ These gaps in the comparison do not fit a self-hosted product without a JVM, or 
 
 | # | Item | Size | Comparison row | Why |
 |---|---|---|---|---|
-| 1 | Share a job | small | Access to jobs | Today only the owner and admins see a job; a team cannot share one |
+| 1 | Share a job (**done** 2026-12-30: View and Run, no edit level; design `docs/superpowers/specs/2026-12-30-share-a-job-design.md`) | small | Access to jobs | Today only the owner and admins see a job; a team cannot share one |
 | 2 | Result cache in the SQL editor | medium | Result cache | Only dashboard widgets are cached, in memory, lost at a restart |
 | 3 | Metric views (a semantic layer) | medium | Business terms and meaning | Ask Data, dashboards and SQL then agree on what a number means |
 | 4 | Temporary download links for volume files | small | File volumes | Hand a file to someone without the file browser |
@@ -43,7 +43,7 @@ views make the assistants and the dashboards give the same answer to the same qu
 
 ## 3. The items
 
-### 3.1 Share a job (small)
+### 3.1 Share a job (small) — done (View and Run only, owner decision 2026-12-30)
 
 - **Now:** `workflow.may_access`: the owner and admins see, start, change, cancel, repair a job and read its runs; everyone else gets the
   404 of an unknown job, power users too.
