@@ -73,6 +73,11 @@ services:
       - AI_QUERY_TIMEOUT=${AI_QUERY_TIMEOUT:-300}
       - AI_QUERY_MAX_CALLS_CEILING=${AI_QUERY_MAX_CALLS_CEILING:-1000}
       - AI_QUERY_TIMEOUT_CEILING=${AI_QUERY_TIMEOUT_CEILING:-1800}
+      # The SQL editor's result cache (web/result_cache.py): off = never; lifetime, size per answer and in all
+      - RESULT_CACHE=${RESULT_CACHE:-on}
+      - RESULT_CACHE_HOURS=${RESULT_CACHE_HOURS:-24}
+      - RESULT_CACHE_ENTRY_MAX_MB=${RESULT_CACHE_ENTRY_MAX_MB:-50}
+      - RESULT_CACHE_MAX_MB=${RESULT_CACHE_MAX_MB:-1024}
       # What the Access tokens dialog tells users to connect to (default: the gateway's certificate name, the published port).
       - PG_WIRE_PUBLIC_HOST=${PG_WIRE_PUBLIC_HOST:-}
       - PG_WIRE_PUBLIC_PORT=${PG_WIRE_PORT:-5433}

@@ -3870,7 +3870,12 @@
                     <i class="ph ph-cpu text-xs"></i>
                     <span x-text="queryResult.warehouse_name + ' (' + (queryResult.cluster_size || 'Compute') + ')'"></span>
                   </span>
-                  <span x-show="queryResult.executed_by" class="text-[10px] px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/80 border border-emerald-300 dark:border-emerald-800 font-mono text-emerald-700 dark:text-emerald-300 flex items-center space-x-1" :title="'Executed by compute node: ' + queryResult.executed_by">
+                  <span x-show="queryResult.from_cache" data-testid="result-cache-note" class="text-[10px] px-2 py-0.5 rounded bg-sky-100 dark:bg-sky-950/80 border border-sky-300 dark:border-sky-800 text-sky-800 dark:text-sky-200 flex items-center space-x-1 whitespace-nowrap" title="The tables this query reads have not changed since this answer was computed, under the same masks and row filters as yours.">
+                    <i class="ph ph-clock-counter-clockwise text-xs"></i>
+                    <span x-text="'From cache · ' + cacheAgeText(queryResult.cache_age_s)"></span>
+                  </span>
+                  <button x-show="queryResult.from_cache" type="button" data-testid="result-cache-rerun" @click="runQuery({ skipCache: true })" :disabled="isExecuting" class="text-[10px] px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap">Run again</button>
+                  <span x-show="queryResult.executed_by && !queryResult.from_cache" class="text-[10px] px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/80 border border-emerald-300 dark:border-emerald-800 font-mono text-emerald-700 dark:text-emerald-300 flex items-center space-x-1" :title="'Executed by compute node: ' + queryResult.executed_by">
                     <i class="ph ph-lightning text-xs"></i>
                     <span x-text="'Node: ' + queryResult.executed_by"></span>
                   </span>
@@ -3947,7 +3952,7 @@
                 <div>
                   <span class="font-semibold" x-text="queryResult.message"></span>
                   <span class="text-slate-500 dark:text-slate-400 ml-2 font-mono text-[11px]" x-text="'(' + queryResult.elapsed_ms + ' ms)'"></span>
-                  <span x-show="queryResult.executed_by" class="text-[10px] px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/60 border border-emerald-300 dark:border-emerald-700 font-mono text-emerald-800 dark:text-emerald-300 inline-flex items-center space-x-1 ml-2">
+                  <span x-show="queryResult.executed_by && !queryResult.from_cache" class="text-[10px] px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/60 border border-emerald-300 dark:border-emerald-700 font-mono text-emerald-800 dark:text-emerald-300 inline-flex items-center space-x-1 ml-2">
                     <i class="ph ph-lightning text-xs"></i>
                     <span x-text="'Node: ' + queryResult.executed_by"></span>
                   </span>
@@ -3974,7 +3979,7 @@
                   <thead class="bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-400 font-mono text-[11px] sticky top-0 z-10 shadow-xs">
                     <tr>
                       <th class="py-2 px-3 text-slate-400 dark:text-slate-500 w-12 text-center sticky top-0 z-10 bg-slate-100 dark:bg-slate-900 border-b border-slate-200 dark:border-dbx-border font-semibold">#</th>
-                      <template x-for="col in queryResult.columns" :key="col.name">
+                      <template x-for="col in (queryResult?.columns || [])" :key="col.name">
                         <th class="py-2 px-3 whitespace-nowrap sticky top-0 z-10 bg-slate-100 dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-dbx-border font-semibold">
                           <span x-text="col.name"></span>
                           <i x-show="maskedResultColumns.includes(String(col.name).toLowerCase())" class="ph ph-lock-key text-amber-500 ml-1" title="Masked by a governance policy"></i>
@@ -3983,10 +3988,10 @@
                     </tr>
                   </thead>
                   <tbody class="divide-y divide-slate-100 dark:divide-dbx-border/40 font-mono text-slate-800 dark:text-slate-200">
-                    <template x-for="(row, idx) in queryResult.rows" :key="idx">
+                    <template x-for="(row, idx) in (queryResult?.rows || [])" :key="idx">
                       <tr class="hover:bg-slate-50 dark:hover:bg-dbx-hover/50 transition-colors">
                         <td class="py-1.5 px-3 text-slate-400 dark:text-slate-500 text-center text-[10px] border-b border-slate-100 dark:border-dbx-border/20 select-none" x-text="idx + 1"></td>
-                        <template x-for="col in queryResult.columns" :key="col.name">
+                        <template x-for="col in (queryResult?.columns || [])" :key="col.name">
                           <td class="py-1.5 px-3 align-top whitespace-nowrap text-slate-700 dark:text-slate-300 border-b border-slate-100 dark:border-dbx-border/20 select-text">
                             <div class="flex items-start gap-1.5">
                               <div :class="gridCellWraps(row[col.name]) && 'whitespace-pre-wrap break-words w-max min-w-[16rem] max-w-[40rem]'" x-text="row[col.name]"></div>
@@ -5264,10 +5269,20 @@
             <p class="text-xs text-slate-400 mt-0.5">Manage and scale local compute clusters powered by DuckDB in-process vectorized C++ execution with zero JVM overhead.</p>
           </div>
 
+          <div class="flex items-center flex-wrap gap-2 justify-end">
+          <div x-show="currentUser?.role === 'admin'" x-data="{ rc: null, msg: '' }" data-testid="result-cache-admin" class="flex items-center flex-wrap gap-2 text-[11px] text-slate-400">
+            <button type="button" data-testid="result-cache-status" @click="msg = ''; fetch('/api/sql/result-cache').then(r => r.ok ? r.json() : null).then(d => { rc = d; msg = d ? '' : 'Could not read the result cache' })" class="px-2.5 py-1.5 rounded border border-dbx-border text-slate-300 hover:bg-slate-800 flex items-center space-x-1" title="Answers the SQL editor keeps for repeated queries">
+              <i class="ph ph-clock-counter-clockwise text-sm"></i><span>Result cache</span>
+            </button>
+            <span x-show="rc" data-testid="result-cache-size" x-text="rc ? (rc.entries + (rc.entries === 1 ? ' answer, ' : ' answers, ') + rc.size_mb + ' MB of ' + rc.max_mb + ' MB' + (rc.enabled ? '' : ' (switched off for every warehouse)')) : ''"></span>
+            <button type="button" x-show="rc && rc.entries" data-testid="result-cache-clear" @click="confirm('Remove every stored answer? Queries run again the next time.') && fetch('/api/sql/result-cache/clear', { method: 'POST' }).then(r => r.ok ? r.json() : null).then(d => { msg = d ? (d.removed + ' removed') : 'Could not clear the result cache'; if (d) rc = Object.assign({}, rc, { entries: 0, size_mb: 0 }) })" class="px-2 py-1 rounded border border-rose-800/70 text-rose-300 hover:bg-rose-950/40">Clear</button>
+            <span x-show="msg" data-testid="result-cache-msg" x-text="msg"></span>
+          </div>
           <button @click="openCreateWarehouseModal()" class="px-3.5 py-1.5 bg-dbx-orange hover:bg-dbx-orange/90 text-white rounded text-xs font-semibold flex items-center space-x-1.5 shadow transition">
             <i class="ph ph-plus-circle text-sm"></i>
             <span>Create SQL Warehouse</span>
           </button>
+          </div>
         </div>
 
         <!-- Metrics Overview Cards -->
@@ -12632,6 +12647,11 @@
               <option :value="1440">24 hours, then stop it</option>
             </select>
           </div>
+          <label class="flex items-start space-x-2 text-slate-300 text-xs cursor-pointer" data-testid="wh-result-cache-row">
+            <input type="checkbox" x-model="warehouseForm.result_cache" data-testid="wh-result-cache" class="mt-0.5 accent-indigo-500">
+            <span><span class="font-medium">Answer repeated queries from the result cache</span>
+              <span class="block text-[10px] text-slate-500 mt-0.5">Only while the tables a query reads are unchanged, and only for people under the same masks and row filters. Queries with times, random values or AI functions always run.</span></span>
+          </label>
           <div>
             <label class="block text-slate-400 font-medium mb-1 uppercase text-[10px]">Warm-up tables after a cold start (optional)</label>
             <input type="text" x-model="warehouseForm.warm_tables" data-testid="wh-warm-tables" placeholder="warehouse.sales.orders, warehouse.sales.customers" class="w-full bg-slate-900 border border-dbx-border rounded px-3 py-2 text-white font-mono text-xs focus:outline-none focus:border-dbx-orange">
@@ -21045,6 +21065,7 @@
           standby_mode: '',
           warm_hold_mins: 0,
           warm_tables: '',
+          result_cache: true,
           is_default: false
         },
         showCreateCatalogModal: false,
@@ -27489,6 +27510,7 @@
             standby_mode: '',
             warm_hold_mins: 0,
             warm_tables: '',
+            result_cache: true,
             is_default: false
           };
           this.onClusterSizeChange();
@@ -27508,6 +27530,7 @@
             standby_mode: wh.standby_mode || '',
             warm_hold_mins: wh.warm_hold_mins || 0,
             warm_tables: (wh.warm_tables || []).join(', '),
+            result_cache: wh.result_cache !== false,
             is_default: wh.is_default || false
           };
           this.showWarehouseModal = true;
@@ -28307,7 +28330,15 @@
           });
         },
 
-        async runQuery() {
+        cacheAgeText(s) {
+          const n = Math.max(0, Number(s) || 0);
+          if (n < 60) return Math.round(n) + ' s old';
+          if (n < 3600) return Math.round(n / 60) + ' min old';
+          return Math.round(n / 3600) + ' h old';
+        },
+
+        async runQuery(opts) {
+          const skipCache = !!(opts && opts.skipCache === true);
           const query = (window._monacoEditor ? window._monacoEditor.getValue() : (this.sqlQuery || '')).trim();
           if (!query) return;
 
@@ -28332,6 +28363,7 @@
               warehouse_id: this.selectedSqlWarehouseId,
               execution_id: executionId
             };
+            if (skipCache) bodyPayload.use_cache = false;
             if (this.activeSavedQuery && this.activeSavedQuery.id) {
               bodyPayload.saved_query_id = this.activeSavedQuery.id;
             }

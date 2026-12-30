@@ -103,7 +103,8 @@ with TestClient(app_module.app, client=("203.0.113.7", 50000)) as cl:
     table_changes.mark()
     answers = []
     for _ in range(4):                      # round robin: every actor of the pool answers once at least
-        r = cl.post("/api/sql/execute", json={"query": "SELECT id FROM warehouse.dbo.late_table", "warehouse_id": "wh_starter"})
+        r = cl.post("/api/sql/execute", json={"query": "SELECT id FROM warehouse.dbo.late_table", "warehouse_id": "wh_starter",
+                                              "use_cache": False})     # the ENGINE must answer, not the SQL editor's result cache
         answers.append(r.json() if r.status_code == 200 else {"status": r.status_code})
     check("every answer finds the new table", all(a.get("success") and a.get("rows") == [{"id": 7}] for a in answers),
           [(a.get("executed_by"), a.get("error")) for a in answers])

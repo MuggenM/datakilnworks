@@ -161,6 +161,10 @@
    "extras": ""
   },
   {
+   "name": "result_cache",
+   "extras": ""
+  },
+  {
    "name": "app_forms",
    "extras": ""
   },
@@ -708,6 +712,9 @@
   },
   {
    "name": "job_sharing_ui"
+  },
+  {
+   "name": "result_cache_ui"
   },
   {
    "name": "app_forms_ui"
