@@ -2,6 +2,7 @@ import os
 import sys
 import posixpath
 import json
+import secrets
 import shutil
 import time
 import datetime
@@ -181,11 +182,13 @@ def create_blank_notebook(full_path: str, title: str = "New Lakehouse Notebook",
         "cells": [
             {
                 "cell_type": "markdown",
+                "id": secrets.token_hex(4),      # format 4.5 requires an id on every cell (the notebook assistant finds cells by it)
                 "metadata": {},
                 "source": md_text
             },
             {
                 "cell_type": "code",
+                "id": secrets.token_hex(4),
                 "execution_count": None,
                 "metadata": {},
                 "outputs": [],

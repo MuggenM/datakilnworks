@@ -8,6 +8,7 @@ by its id in the notebook as it is when the run ends.
 
 Throwaway notebooks dir and warehouse, NOTEBOOK_KERNEL_ISOLATION=off (a plain local kernel).
 """
+import json
 import os
 import sys
 import tempfile
@@ -150,6 +151,22 @@ try:
     nr._session_and_move = real_session
     check("follow-up 8: a run that fails to start still clears the mark (the user ran it)", nr._parse_cell_for_ui(read().cells[0], 1).get("ai") is None,
           read().cells[0].metadata)
+    print("a NEW notebook gets stored cell ids (N76 run on the VPS: Ask AI stayed hidden in a new notebook)")
+    from web import workspace as ws
+    ws.create_workspace_item("Users/admin", "fresh.ipynb", "notebook")
+    fresh = os.path.join(os.environ["NOTEBOOKS_DIR"], "Users/admin/fresh.ipynb")
+    raw = json.load(open(fresh))
+    check("a new notebook is written with an id on every cell (format 4.5 requires one)", raw["cells"] and all(c.get("id") for c in raw["cells"]),
+          [c.get("id") for c in raw["cells"]])
+    bare = os.path.join(os.environ["NOTEBOOKS_DIR"], "Users/admin/bare.ipynb")
+    raw["cells"] = [{k: v for k, v in c.items() if k != "id"} for c in raw["cells"]]
+    json.dump(raw, open(bare, "w"))                # format 4.5 WITHOUT ids (an older studio, another tool): nbformat invents them in memory
+    nr.ensure_cell_ids("Users/admin/bare.ipynb")
+    stored = [c.get("id") for c in json.load(open(bare))["cells"]]
+    shown = [c.get("id") for c in ws.get_file_details("Users/admin/bare.ipynb").get("cells", [])]
+    check("...and a 4.5 file without ids gets them stored, the same ones the page is sent", all(stored) and stored == shown, (stored, shown))
+    nr.ensure_cell_ids("Users/admin/bare.ipynb")
+    check("...which stay the same the next time", [c.get("id") for c in json.load(open(bare))["cells"]] == stored)
 except BaseException:                     # an exception used to end in os._exit(0) below: the test "passed" after a crash
     import traceback
     traceback.print_exc()

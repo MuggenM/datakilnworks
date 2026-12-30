@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import time
@@ -651,10 +652,17 @@ def ensure_cell_ids(notebook_rel_path: str) -> bool:
     """Gives every cell without one a stored id (an older notebook, format 4.4 or below, has none; the notebook assistant finds
     cells by id). Written back only when something changed. True when it wrote."""
     full_path = get_safe_path(notebook_rel_path)
-    nb = nbformat.read(full_path, as_version=4)
-    missing = [c for c in nb.cells if not c.get("id")]
-    if not missing:
+    # judged on the FILE: for a format 4.5 file without ids nbformat invents ids in memory, so nb.cells always looked complete
+    # and nothing was stored (a new notebook from create_blank_notebook had none: Ask AI stayed hidden, hand test N76)
+    with open(full_path, "r", encoding="utf-8") as f:
+        stored = json.load(f).get("cells") or []
+    if all(isinstance(c, dict) and c.get("id") for c in stored):
         return False
+    nb = nbformat.read(full_path, as_version=4)
+    for c, raw in zip(nb.cells, stored):
+        if not (isinstance(raw, dict) and raw.get("id")):
+            c["id"] = ""                            # drop the id nbformat made up while reading: a fresh one is stored below
+    missing = [c for c in nb.cells if not c.get("id")]
     from nbformat.v4.nbbase import random_cell_id
     taken = {c.get("id") for c in nb.cells if c.get("id")}
     for c in missing:
