@@ -59,7 +59,7 @@ services:
 
   # ---------------------------------------------------------------- profile git
   gitea:
-    image: gitea/gitea:28.4-rootless
+    image: gitea/gitea:28.5-rootless
     profiles: [git]
     <<: *no-search
     environment:
@@ -77,7 +77,7 @@ services:
       retries: 60
 
   git-seed:                                     # user ga, an all-scopes token, the empty repos the four git tests use
-    image: gitea/gitea:28.4-rootless
+    image: gitea/gitea:28.5-rootless
     profiles: [git]
     <<: *no-search
     depends_on:
@@ -208,7 +208,7 @@ services:
   # KC_HOSTNAME: the service name, or http://localhost:<port> when up.sh publishes it for a browser on the host
   # (CI_SERVICES_PUBLISH=keycloak:8180:8080 sets DKWCI_PUBLISHED_KEYCLOAK).
   keycloak:
-    image: quay.io/keycloak/keycloak:26.8.3-0
+    image: quay.io/keycloak/keycloak:26.8.4-2
     profiles: [idp]
     <<: *no-search
     command: [start-dev, --import-realm]
@@ -278,7 +278,7 @@ services:
       retries: 60
 
   onelake-proxy:                                # plain TCP 443 -> fabric:9443 for the real OneLake host names
-    image: alpine/socat:latest@sha256:2443f596b9f49110a2c7de7d55cf64f5398caa1943b9552ff11469afab3137ed
+    image: alpine/socat:latest@sha256:c20bdf9720e300a0bf4995b28f795e45ff76ad1ad154a659e8e5f4e8e91e9ef6
     profiles: [fabric]
     <<: *no-search
     depends_on:
