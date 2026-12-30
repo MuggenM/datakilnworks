@@ -689,6 +689,20 @@ def _log(s: Session, sql: str, started: float, rows: int, status: str, error: Op
         logger.warning(f"Postgres gateway: could not record the query: {exc}")
 
 
+def _answer(s: Session, user: Dict[str, Any], sql_text: str, params: List[Any], describe: bool) -> Iterator[bytes]:
+    """The stream the query route sends: `_run`'s frames, with the LAST one held back until `_run` has finished. `_run` releases the
+    session lock in its `finally`, which only runs when the generator is pulled once more after its last frame: the gateway could hand
+    the client its complete answer before that, the client sent its next statement at once and found the lock still taken (55000
+    "another statement is still running", psql 15 in gate 75). One frame is buffered; frames are capped like everything else."""
+    held, have = b"", False
+    for chunk in _run(s, user, sql_text, params, describe):
+        if have:
+            yield held
+        held, have = chunk, True
+    if have:
+        yield held
+
+
 def _run(s: Session, user: Dict[str, Any], sql_text: str, params: List[Any], describe: bool) -> Iterator[bytes]:
     if not s.lock.acquire(blocking=False):
         yield _error("55000", "another statement is still running in this session")
@@ -867,6 +881,6 @@ def query(request: Request, body: Dict[str, Any]):
 
         def answer():
             yield head
-            yield from _run(s, user, sql, params, True)
+            yield from _answer(s, user, sql, params, True)
         return StreamingResponse(answer(), media_type=MEDIA_TYPE)
-    return StreamingResponse(_run(s, user, sql, params, describe), media_type=MEDIA_TYPE)
+    return StreamingResponse(_answer(s, user, sql, params, describe), media_type=MEDIA_TYPE)

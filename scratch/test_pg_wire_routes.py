@@ -337,6 +337,20 @@ try:
     check("refused statements are recorded as failed", any(r[3] == "FAILED" and "DELETE FROM people" in r[2] for r in rows))
     blob = open(os.path.join(WH, ".metadata", "history.db"), "rb").read()
     check("no token in the history file", tok_alice.encode() not in blob and tok_admin.encode() not in blob and GW.encode() not in blob)
+    print("the lock is free when the answer ends (gate 75: psql 15 got 55000 for its next statement)")
+    alice_user = auth.get_user_by_username("alice")
+    tok_lock, _ = access_tokens.create(alice_user, "lock check", 30)      # tok_alice is revoked by an earlier section
+    r = login("alice", tok_lock)
+    check("a session for the lock check", r.status_code == 200 and r.json().get("session"), r.text[:300])
+    sess = pg_wire._SESSIONS[r.json()["session"]]
+    for sql_text in ("SELECT name FROM dbo.people ORDER BY name", "SELECT 1/0 AS x FROM nosuchtable", "SET application_name = 'x'"):
+        free_at_end = None
+        for chunk in getattr(pg_wire, "_answer", pg_wire._run)(sess, alice_user, sql_text, [], False):      # the stream the route sends
+            kinds = [k for k, _ in frames(chunk)]
+            if "C" in kinds or "E" in kinds or "Z" in kinds:
+                free_at_end = not sess.lock.locked()      # the client has its whole answer now and may send the next statement
+        check(f"the session lock is free by the time the last frame is handed out ({sql_text[:30]})", free_at_end is True, free_at_end)
+    cl.post("/api/pgwire/close", headers=H, json={"session": r.json()["session"]})
 except BaseException:
     import traceback
     traceback.print_exc()

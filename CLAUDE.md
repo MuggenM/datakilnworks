@@ -578,7 +578,7 @@ docker compose exec datakilnworks-studio python scratch/test_sql_native_inferenc
   (`web/pg_catalog.py`: pg_catalog / information_schema / SHOW / DESCRIBE, rewritten by sqlglot to a fixed point onto per-session TEMP views
   filtered to what the user may read; table functions limited, file / engine functions refused) run on the session's own catalogue
   connection (a cursor would not see TEMP views) and never reach history. pgjdbc quirks kept: `max_index_keys` in pg_settings
-  (getImportedKeys), its untyped `setDate` text `YYYY-MM-DD ±HH` binds as a date. The studio's `_run` takes the session lock without
+  (getImportedKeys), its untyped `setDate` text `YYYY-MM-DD ±HH` binds as a date. The query route streams `_answer` (`_run` with its LAST frame held back until `_run` has finished: its `finally` frees the session lock, and the client used to get its whole answer first and send the next statement into a still-held lock, 55000, psql 15 in gate 75). The studio's `_run` takes the session lock without
   waiting (55000 when busy), so the gateway reads a suspended portal to its end before the next statement, within ONE budget for all parked portals of the gateway
   (`PG_WIRE_PORTAL_BUFFER_MB`, 256; over it that portal answers 54000), and a session's open statements and portals hold at most 16 MB
   (`HELD_MAX`): per-portal caps let one user push the 1 GB container out of memory (final review). Test traps: psycopg's blocking
