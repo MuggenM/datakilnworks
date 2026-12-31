@@ -552,6 +552,9 @@
    "name": "catalog_cleanup"
   },
   {
+   "name": "volume_links"
+  },
+  {
    "name": "quality_checks"
   },
   {
@@ -697,6 +700,9 @@
   },
   {
    "name": "metric_views_ui"
+  },
+  {
+   "name": "volume_links_ui"
   },
   {
    "name": "time_travel_ui"

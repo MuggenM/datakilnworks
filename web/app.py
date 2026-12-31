@@ -18,7 +18,7 @@ import duckdb
 import duckrun
 from deltalake import DeltaTable, write_deltalake
 import asyncio
-from fastapi import FastAPI, Request, Response, Depends, HTTPException, UploadFile, File, Form
+from fastapi import FastAPI, Request, Response, Depends, HTTPException, UploadFile, File, Form, Body
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -10685,6 +10685,125 @@ async def download_volume_file_endpoint(catalog: str, schema: str, volume_name: 
     return StreamingResponse(_chunks(), media_type="application/octet-stream",
                              headers={"Content-Disposition": _attachment_header(name), "Content-Length": str(size),
                                       "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"})
+
+
+# ---------------------------------------------------------------- temporary download links (web/volume_links.py)
+
+def _audit_volume_link(actor: str, action: str, obj: str, detail: Dict[str, Any]) -> None:
+    from web.governance import store
+    store.init_governance_db()
+    conn = store.get_db()
+    try:
+        store.write_audit(conn, actor, action, obj, detail)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+@app.post("/api/volumes/{catalog}/{schema}/{volume_name}/links")
+async def create_volume_link_endpoint(catalog: str, schema: str, volume_name: str, request: Request, payload: Dict[str, Any] = Body(...)):
+    """A temporary download link to one volume file (anyone who has it may download the file until it expires or is revoked).
+    Only for whoever may read the volume, has a role in VOLUME_LINK_ROLES and is under no masking policy or row filter."""
+    from web import volume_links
+    from web.volumes import open_volume_file
+    user = await resolve_principal(request)
+    rec = _volume_for(user, catalog, schema, volume_name, "READ")
+    reason = await asyncio.to_thread(volume_links.may_create, user)
+    if reason:
+        raise HTTPException(status_code=403, detail=reason)
+    path = str(payload.get("path") or "")
+    try:
+        fd, name, _size = await asyncio.to_thread(open_volume_file, rec["catalog"], rec["schema"], rec["name"], path)
+    except Exception as e:
+        _volume_errors(e, "making a download link")
+    try:
+        st = os.fstat(fd)
+    finally:
+        os.close(fd)
+    try:
+        made = await asyncio.to_thread(volume_links.create, user, rec["catalog"], rec["schema"], rec["name"], path, st, payload.get("hours", 24))
+    except volume_links.LinkLimit as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    except volume_links.LinkError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    await asyncio.to_thread(_audit_volume_link, user.get("username", "unknown"), "VOLUME_LINK_CREATE",
+                            f"volume:{rec['catalog']}.{rec['schema']}.{rec['name']}",
+                            {"link": made["id"], "path": path, "expires_at": made["expires_at"], "max_uses": made["max_uses"]})
+    base = (os.getenv("STUDIO_PUBLIC_URL") or "").strip().rstrip("/") or str(request.base_url).rstrip("/")
+    return {"id": made["id"], "link": f"{base}/files/{made['token']}", "file": name, "expires_at": made["expires_at"],
+            "max_uses": made["max_uses"]}
+
+
+@app.get("/api/volume-links")
+async def list_volume_links_endpoint(request: Request, all: int = 0):
+    from web import volume_links
+    user = await resolve_principal(request)
+    return {"links": await asyncio.to_thread(volume_links.list_for, user, bool(all)),
+            "may_create": volume_links.may_create(user) is None, "max_hours": volume_links.max_hours()}
+
+
+@app.post("/api/volume-links/{link_id}/revoke")
+async def revoke_volume_link_endpoint(link_id: str, request: Request):
+    from web import volume_links
+    user = await resolve_principal(request)
+    link = await asyncio.to_thread(volume_links.revoke, user, link_id)
+    if link is None:
+        raise HTTPException(status_code=404, detail="Link not found.")
+    await asyncio.to_thread(_audit_volume_link, user.get("username", "unknown"), "VOLUME_LINK_REVOKE",
+                            f"volume:{link['catalog']}.{link['schema']}.{link['volume']}", {"link": link_id, "creator": link["creator"]})
+    return link
+
+
+@app.get("/files/{token}")
+async def volume_link_download(token: str, request: Request):
+    """The file behind a temporary download link, for anyone who has the link (no session). Every use checks again that the link is
+    live, that its creator could still download the file themselves and that it is the same file; every failure answers the same 404
+    so the answer tells an outsider nothing. 30 wrong tokens in 10 minutes from one address = 429."""
+    from fastapi.responses import PlainTextResponse, StreamingResponse
+    from web import ip_allowlist, volume_links
+    from web.volumes import open_volume_file
+    addr = ip_allowlist.resolve_client(request.client.host if request.client else None, dict(request.headers)).get("text") or "unknown"
+    no_ref = {"Referrer-Policy": "no-referrer", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+    if volume_links.blocked(addr):
+        return PlainTextResponse("Too many wrong links from this address: try again later.", status_code=429, headers=no_ref)
+
+    def dead():
+        return PlainTextResponse(volume_links.DEAD, status_code=404, headers=no_ref)
+    link = await asyncio.to_thread(volume_links.take, token)
+    if link is None:
+        volume_links.missed(addr)
+        return dead()
+    creator = get_user_by_username(link["creator"])
+    if not creator or not creator.get("is_active") or creator.get("deleted_at") or volume_links.may_create(creator) is not None:
+        return dead()
+    try:
+        rec = _volume_for(creator, link["catalog"], link["schema"], link["volume"], "READ")
+        fd, name, size = await asyncio.to_thread(open_volume_file, rec["catalog"], rec["schema"], rec["name"], link["path"])
+    except Exception:
+        return dead()
+    if not volume_links.same_file(link, os.fstat(fd)):
+        os.close(fd)
+        return dead()
+    try:
+        await asyncio.to_thread(_audit_volume_link, f"link:{link['creator']}", "VOLUME_LINK_USE",
+                                f"volume:{rec['catalog']}.{rec['schema']}.{rec['name']}",
+                                {"link": link["id"], "path": link["path"], "client": addr, "bytes": size, "use": link["uses"]})
+    except Exception:
+        os.close(fd)
+        logger.exception("volume link: the audit row could not be written")
+        return PlainTextResponse("The download could not be recorded.", status_code=500, headers=no_ref)
+
+    def _chunks():
+        try:
+            while True:
+                block = os.read(fd, 1024 * 1024)
+                if not block:
+                    break
+                yield block
+        finally:
+            os.close(fd)
+    return StreamingResponse(_chunks(), media_type="application/octet-stream",
+                             headers={"Content-Disposition": _attachment_header(name), "Content-Length": str(size), **no_ref})
 
 
 @app.get("/api/volumes/{catalog}/{schema}/{volume_name}/preview")
