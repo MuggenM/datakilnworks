@@ -6,7 +6,7 @@
 2. A scheduled export with format png end to end, as its creator, against an in-process SMTP receiver: the charts inline (cid) AND
    attached, titles escaped, not-shown and failed widgets listed, run status partial, a CSV run's failure accounting.
 Throwaway warehouse; run in the image (matplotlib)."""
-import email, io, os, sys, tempfile, threading, time
+import email, io, os, re, sys, tempfile, threading, time
 TMP = tempfile.mkdtemp(prefix="rcharts_")
 WH = os.path.join(TMP, "warehouse")
 for d in (f"{WH}/dbo", f"{WH}/.metadata", f"{TMP}/nb/Shared"): os.makedirs(d)
@@ -75,6 +75,93 @@ check("a hostile row value cannot break drawing", rc.render({"type": "table"}, r
 bad_colors = {"accent": "red; x", "palette": ["javascript:", 5]}
 check("colours that are not #rrggbb fall back to the Default", rc.render({"type": "pie"}, SALES, bad_colors).png is not None)
 
+
+print("2. a scheduled export end to end", flush=True)
+import socketserver
+MAILS = []
+class Smtp(socketserver.StreamRequestHandler):
+    def say(self, s): self.wfile.write((s + "\r\n").encode()); self.wfile.flush()
+    def handle(self):
+        self.say("220 test")
+        while True:
+            raw = self.rfile.readline()
+            if not raw: return
+            verb = raw.decode(errors="replace").split(" ", 1)[0].strip().upper()
+            if verb in ("EHLO", "HELO"): self.say("250 localhost")
+            elif verb in ("MAIL", "RCPT", "NOOP", "RSET"): self.say("250 ok")
+            elif verb == "DATA":
+                self.say("354 go"); buf = []
+                while True:
+                    d = self.rfile.readline().decode(errors="replace")
+                    if d in (".\r\n", ""): break
+                    buf.append(d[1:] if d.startswith("..") else d)
+                MAILS.append("".join(buf)); self.say("250 queued")
+            elif verb == "QUIT": self.say("221 bye"); return
+            else: self.say("502 no")
+class TS(socketserver.ThreadingTCPServer):
+    daemon_threads = True; allow_reuse_address = True
+smtp = TS(("127.0.0.1", 0), Smtp); threading.Thread(target=smtp.serve_forever, daemon=True).start()
+
+import web.app  # noqa: F401  (wires the governance gateway to the engine, as in the studio, where every export runs)
+from web import auth, dashboards, email_reports, scheduled_exports
+with auth.get_db_connection() as c: c.execute("UPDATE users SET must_change_password = 0")
+auth.create_user("pat", "patpass12345", "Pat", role="power_user")
+with auth.get_db_connection() as c: c.execute("UPDATE users SET must_change_password = 0")
+email_reports.update_email_config(smtp_server="127.0.0.1", smtp_port=smtp.server_address[1], security="none", smtp_login=False,
+                                  sender_email="reports@example.org", enabled=True)
+D = {"id": "dash_rc", "name": "Sales <Weekly>", "style": {"preset": "earth"}, "widgets": [
+    {"id": "w1", "type": "bar", "title": "By <region>", "query": "SELECT * FROM (VALUES ('north', 120), ('south', 80)) t(region, amount)"},
+    {"id": "w2", "type": "world_map", "title": "Map widget", "query": "SELECT 'NL' AS c, 1 AS v"},
+    {"id": "w3", "type": "line", "title": "Broken widget", "query": "SELECT secret_value FROM no_such_table_xyz WHERE x = 'quoted-4711'"},
+    {"id": "w4", "type": "kpi", "title": "Total", "query": "SELECT 200 AS total"},
+    {"id": "w5", "type": "text", "title": "Notes", "markdown": "hello"}]}
+dashboards.save_dashboards_store([D])
+
+def run(fmt):
+    MAILS.clear()
+    sid = scheduled_exports.create_schedule("dash_rc", f"weekly {fmt}", "daily", format=fmt, created_by="pat", enabled=False,
+                                            email_enabled=True, email_recipients=["boss@example.org"])
+    scheduled_exports.SCHEDULED_EXPORTS[sid]["enabled"] = True; scheduled_exports.save_schedules()
+    scheduled_exports.execute_scheduled_export(sid)
+    deadline = time.time() + 20
+    while time.time() < deadline and not MAILS: time.sleep(0.2)
+    scheduled_exports.load_schedules()
+    return scheduled_exports.SCHEDULED_EXPORTS[sid], (email.message_from_string(MAILS[0]) if MAILS else None)
+
+sched, msg = run("png")
+check("the png export sent a mail", msg is not None, sched)
+parts = list(msg.walk()) if msg else []
+html = next((p.get_payload(decode=True).decode() for p in parts if p.get_content_type() == "text/html"), "")
+imgs = [p for p in parts if p.get_content_type() == "image/png"]
+inline = [p for p in imgs if p.get("Content-ID")]
+attached = [p for p in parts if p.get_content_disposition() == "attachment" and (p.get_filename() or "").endswith(".png")]
+check("the charts are inline: bar and kpi as cid images", len(inline) == 2 and all(f"cid:{p['Content-ID'].strip('<>')}" in html for p in inline), (len(inline), html[:300]))
+check("...in the dashboard's order (bar before kpi)", html.find("By &lt;region&gt;") < html.find("Total") and html.find("By &lt;region&gt;") > 0)
+check("...and attached as PNG files too", len(attached) == 2, [p.get_filename() for p in attached])
+check("the mail is multipart/related around the HTML", any(p.get_content_type() == "multipart/related" for p in parts))
+check("titles and the dashboard name are escaped", "Sales &lt;Weekly&gt;" in html and "<region>" not in html and "<Weekly>" not in html)
+check("the widget that is not drawn is listed as not shown", "Map widget" in html and "not shown in e-mail" in html)
+check("the failed widget is listed as could not run", "Broken widget" in html and "could not run" in html)
+check("...without the engine's text (it can quote values)", "quoted-4711" not in html and "no_such_table_xyz" not in html and "secret_value" not in html)
+check("an Open the dashboard link to the studio", "https://studio.example.test/?dashboard=dash_rc" in html)
+check("the header uses the dashboard's accent (earth), not the old orange", "#b45309" in html and "#FF3621" not in html)
+check("the text block widget is neither drawn nor called failed", "Notes" not in html)
+check("run status partial (1 of 4 widgets failed)", sched.get("last_run_status") == "partial", sched.get("last_run_status"))
+errs = sched.get("last_run_errors") or []
+check("last_run_errors names the failed widget with an error class only", len(errs) == 1 and errs[0].get("title") == "Broken widget"
+      and "quoted-4711" not in str(errs) and "no_such_table" not in str(errs), errs)
+check("the e-mail went out as sent", sched.get("last_email_status") == "sent", sched)
+
+sched, msg = run("csv")
+attached = [p.get_filename() for p in (msg.walk() if msg else []) if p.get_content_disposition() == "attachment"]
+check("a csv export attaches one file per widget that ran (not the failed one)", len(attached) == 3 and not any("Broken" in a for a in attached), attached)
+check("...and reports partial too", sched.get("last_run_status") == "partial" and len(sched.get("last_run_errors") or []) == 1, sched.get("last_run_status"))
+check("file names are safe", all(re.fullmatch(r"[A-Za-z0-9._-]+", a) for a in attached), attached)
+
+dashboards.save_dashboards_store([{**D, "widgets": [D["widgets"][2]]}])
+sched, msg = run("png")
+check("every widget failed: status failed", sched.get("last_run_status") == "failed", sched.get("last_run_status"))
+smtp.shutdown()
 
 print("\n" + ("ALL TESTS PASSED" if not FAIL else f"FAILED ({len(FAIL)}): {FAIL}"), flush=True)
 os._exit(1 if FAIL else 0)

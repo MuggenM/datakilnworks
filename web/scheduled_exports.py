@@ -6,6 +6,7 @@ monthly intervals or custom cron expressions.
 """
 
 import os
+import re
 import json
 import time
 import uuid
@@ -29,6 +30,11 @@ scheduler = None
 
 # {schedule_id: {dashboard_id, widget_ids, format, frequency, enabled, created_at, created_by, last_run, next_run}}
 SCHEDULED_EXPORTS = {}
+
+
+import logging
+logger = logging.getLogger("localspark.scheduled_exports")
+_SAFE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
 
 
 def init_scheduler():
@@ -191,48 +197,62 @@ def execute_scheduled_export(schedule_id: str):
         os.makedirs(export_dir, exist_ok=True)
 
         exported_files = []
+        charts, not_shown, failed = [], [], []          # png: drawn charts in widget order, widgets not drawn, widgets that could not run
+        colors = None
+        if export_format == "png":
+            from web import dashboard_style
+            colors = dashboard_style.resolve(dashboard)
 
         # Export each widget
         widgets_to_export = [w for w in dashboard.get("widgets", []) if not widget_ids or w["id"] in widget_ids]
+        attempted = 0
 
-        for widget in widgets_to_export:
+        for n, widget in enumerate(widgets_to_export, 1):
+            title = str(widget.get("title") or widget.get("id") or f"widget {n}")
+            query = widget.get("query", "")
+            if not query:
+                continue                    # a text block: nothing to export
+            attempted += 1
             try:
-                # Execute query for widget
-                query = widget.get("query", "")
-                if not query:
-                    continue
-
                 result = execute_widget_query(conn, query, principal=owner)
-
-                if not result or "rows" not in result:
+                if not result or not result.get("success"):
+                    # never the engine's text: it can quote values (and the mail goes to other people)
+                    kind = "refused by governance" if (result or {}).get("governance_blocked") else "the query failed"
+                    failed.append({"title": title, "error": kind})
                     continue
-
-                # Generate filename
-                widget_name = widget.get("title", widget["id"]).replace(" ", "_").replace("/", "_")
+                stem = f"{n:02d}_" + (_SAFE_NAME.sub("_", title).strip("._-")[:60] or str(widget.get("id") or "widget"))
 
                 if export_format == "csv":
-                    filepath = os.path.join(export_dir, f"{widget_name}.csv")
+                    filepath = os.path.join(export_dir, f"{stem}.csv")
                     _export_to_csv(result, filepath)
                     exported_files.append(filepath)
 
                 elif export_format == "parquet":
-                    filepath = os.path.join(export_dir, f"{widget_name}.parquet")
+                    filepath = os.path.join(export_dir, f"{stem}.parquet")
                     _export_to_parquet(result, filepath)
                     exported_files.append(filepath)
 
                 elif export_format == "png":
-                    # PNG export would require headless browser/chart rendering
-                    # For now, export as CSV instead
-                    filepath = os.path.join(export_dir, f"{widget_name}.csv")
-                    _export_to_csv(result, filepath)
+                    from web import report_charts
+                    drawn = report_charts.render(widget, result, colors)
+                    if drawn.png is None:
+                        not_shown.append(title)
+                        continue
+                    filepath = os.path.join(export_dir, f"{stem}.png")
+                    with open(filepath, "wb") as f:
+                        f.write(drawn.png)
                     exported_files.append(filepath)
+                    charts.append({"title": title, "path": filepath, "caption": drawn.caption})
 
             except Exception as e:
-                print(f"Error exporting widget {widget['id']}: {e}")
+                failed.append({"title": title, "error": type(e).__name__})
+                logger.warning("scheduled export %s: widget %s failed (%s)", schedule_id, widget.get("id"), type(e).__name__, exc_info=True)
 
         # Update last run info
         schedule["last_run"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        schedule["last_run_status"] = "success"
+        schedule["last_run_status"] = "failed" if attempted and len(failed) == attempted else "partial" if failed else "success"
+        schedule["last_run_errors"] = failed
+        schedule["last_run_widgets"] = attempted
         schedule["last_run_files"] = len(exported_files)
         schedule["last_export_dir"] = export_dir
 
@@ -257,7 +277,12 @@ def execute_scheduled_export(schedule_id: str):
                     export_dir=export_dir,
                     custom_message=schedule.get("email_message"),
                     cc=schedule.get("email_cc"),
-                    delivery={"source": "export", "source_id": schedule_id, "owner": owner.get("username", "")}
+                    delivery={"source": "export", "source_id": schedule_id, "owner": owner.get("username", "")},
+                    attachments=exported_files or None,
+                    charts=charts if export_format == "png" else None,
+                    not_shown=not_shown,
+                    failed=[f["title"] for f in failed],
+                    accent=(colors or {}).get("accent"),
                 )
 
                 if email_result.get("success"):
