@@ -13883,14 +13883,15 @@
                   <td class="p-2 whitespace-nowrap" x-text="isoWhen(l.created_at)"></td>
                   <td class="p-2 whitespace-nowrap" x-text="isoWhen(l.expires_at)"></td>
                   <td class="p-2" x-text="l.uses + ' / ' + l.max_uses"></td>
-                  <td class="p-2" data-testid="vlinks-state" :class="l.state === 'live' ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-500'" x-text="l.state"></td>
+                  <td class="p-2" data-testid="vlinks-state" :class="l.state === 'live' ? 'text-emerald-600 dark:text-emerald-400' : (l.state === 'file changed or gone' ? 'text-amber-600 dark:text-amber-400' : 'text-slate-500')" x-text="l.state"></td>
                   <td class="p-2 text-right"><button x-show="l.state === 'live'" @click="revokeVolumeLink(l)" data-testid="vlinks-revoke" class="px-2 py-1 rounded border border-rose-400 text-rose-500">Revoke</button></td>
                 </tr>
               </template>
             </tbody>
           </table>
         </div>
-        <p x-show="!vlink.list.length && !vlink.listError" class="text-slate-500 italic">No download links.</p>
+        <p x-show="vlink.loading" class="text-slate-500 italic" data-testid="vlinks-loading">Loading the links…</p>
+        <p x-show="!vlink.loading && !vlink.list.length && !vlink.listError" class="text-slate-500 italic">No download links.</p>
       </div>
     </div>
   </div>
@@ -20305,7 +20306,7 @@
         volumesList: [],
         selectedVolume: null,
         vlink: { open: false, file: null, hours: 24, link: '', expires: '', error: '', busy: false, may: false, maxHours: 24, maxUses: 100,
-                 listOpen: false, all: false, list: [], listError: '' },
+                 listOpen: false, all: false, list: [], listError: '', loading: false },
         deletingVolume: false,
         volumeFiles: [],
         isLoadingVolumeFiles: false,
@@ -33899,8 +33900,9 @@
           }
         },
         async openVolumeLinks() {
+          this.vlink.list = []; this.vlink.listError = ''; this.vlink.loading = true;
           this.vlink.listOpen = true;
-          await this.loadVolumeLinks();
+          try { await this.loadVolumeLinks(); } finally { this.vlink.loading = false; }
         },
         async revokeVolumeLink(l) {
           if (!confirm('Revoke this link? It stops working at once.')) return;
