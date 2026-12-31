@@ -490,10 +490,13 @@ def _drop(w: Worker):
     _stop_and_release(w)
 
 
-def predict(sha: str, records, columns, explain=False, idle_seconds=None):
+_KEEP_IDLE = object()
+
+
+def predict(sha: str, records, columns, explain=False, idle_seconds=_KEEP_IDLE):
     w = _acquire(sha)
     try:
-        if idle_seconds is not None and idle_seconds != w.idle_seconds:
+        if idle_seconds is not _KEEP_IDLE and idle_seconds != w.idle_seconds:
             w.idle_seconds = idle_seconds
             _IDLE_WAKE.set()            # the idle loop may be sleeping for a longer limit
         result = w.predict(records, columns, explain)
@@ -643,8 +646,8 @@ async def predict_route(request: Request):
     except ValueError:
         return _err(422, "the request is not JSON")
     sha, records, columns, explain = req.get("sha256"), req.get("records"), req.get("columns"), req.get("explain", False)
-    idle = req.get("idle_seconds")
-    if idle is not None and (type(idle) is not int or not 0 <= idle <= 86400):
+    idle = req.get("idle_seconds", _KEEP_IDLE)          # absent = keep the worker's limit, null = the runner's default
+    if idle is not _KEEP_IDLE and idle is not None and (type(idle) is not int or not 0 <= idle <= 86400):
         return _err(422, "idle_seconds must be a whole number of seconds from 0 to 86400")
     if (not isinstance(sha, str) or not _SHA.match(sha) or not isinstance(records, list) or not records or not isinstance(explain, bool)
             or not all(isinstance(r, dict) for r in records)

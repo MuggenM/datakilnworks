@@ -767,6 +767,8 @@ def section_idle():
         r4 = call(d, 1)
         check("a later call's limit replaces the worker's", c.get("/status", headers=H).json()["workers"] and
               {w["sha256"]: w["idle_limit_s"] for w in c.get("/status", headers=H).json()["workers"]}.get(sha_d) == 1, r4.text[:100])
+        post(c, tok, {"sha256": sha_d, "records": REC, "columns": None, "idle_seconds": None})
+        check("idle_seconds null = back to the runner's default", {w["sha256"]: w["idle_limit_s"] for w in c.get("/status", headers=H).json()["workers"]}.get(sha_d) == 600)
         for bad in (-1, 86401, 1.5, "10", True):
             r = post(c, tok, {"sha256": sha_b, "records": REC, "columns": None, "idle_seconds": bad})
             check(f"idle_seconds {bad!r} is refused (422)", r.status_code == 422, (r.status_code, r.text[:120]))
