@@ -56,6 +56,7 @@ from web.genie import (
     get_available_providers, extract_schema_context,
     load_chats, get_chat, create_chat, delete_chat, ask_genie
 )
+from web import warehouses as warehouses_mod  # noqa: E402  (catalog folder handling on create / delete)
 from web.warehouses import (
     CLUSTER_SIZES,
     load_sql_warehouses,
@@ -2407,6 +2408,8 @@ async def create_catalog_endpoint(
         raise HTTPException(status_code=400, detail="Catalog name and ID are required")
     desc = payload.get("description", "")
     try:
+        if current_user.get("role") != "admin":
+            warehouses_mod.check_new_catalog_folder(cat_id)
         new_cat = create_catalog(
             name=name,
             cat_id=cat_id,
@@ -2416,6 +2419,8 @@ async def create_catalog_endpoint(
         conn = get_duckrun_conn()
         sync_shared_catalogs(conn)
         return new_cat
+    except warehouses_mod.CatalogFolderInUse as e:
+        raise HTTPException(status_code=409, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -2440,8 +2445,16 @@ async def delete_catalog_endpoint(cat_id: str, request: Request):
             detail = f"Access denied: only administrators or the catalog owner can delete catalog '{cat_id}'."
         raise HTTPException(status_code=403, detail=detail)
 
+    # the catalog's own folder goes with it (it used to stay, and a NEW catalog of the same id, anyone's, read the old tables):
+    # moved aside first in one rename, so a failure deletes nothing, then removed after the catalog's grants, tags and definitions
+    try:
+        moved = warehouses_mod.move_catalog_folder_aside(warehouses_mod.get_catalog(cat_id))
+    except OSError as e_move:
+        logger.warning(f"Could not move the folder of catalog '{cat_id}' aside: {e_move}")
+        raise HTTPException(status_code=500, detail=f"The folder of catalog '{cat_id}' could not be removed; nothing was deleted.")
     ok = delete_catalog(cat_id)
     if not ok:
+        warehouses_mod.put_catalog_folder_back(moved, cat_id)
         raise HTTPException(status_code=400, detail="Cannot delete default catalog or catalog not found")
 
     try:
@@ -2467,6 +2480,11 @@ async def delete_catalog_endpoint(cat_id: str, request: Request):
             _lineage.purge_catalog(cat_id)
         except Exception as e_lin:
             logger.warning(f"Could not remove the column lineage of catalog '{cat_id}': {e_lin}")
+        try:
+            from web.governance import tags as _gov_tags
+            _gov_tags.drop_object(cat_id, actor=current_user.get("username", "system"))
+        except Exception as e_tags:
+            logger.warning(f"Could not remove the governance tags of catalog '{cat_id}': {e_tags}")
     except Exception as e:
         logger.warning(f"Failed cleaning permissions for deleted catalog {cat_id}: {e}")
 
@@ -2475,6 +2493,9 @@ async def delete_catalog_endpoint(cat_id: str, request: Request):
         sync_shared_catalogs(conn)
     except Exception as e:
         logger.warning(f"Failed syncing duckrun after catalog deletion: {e}")
+    await asyncio.to_thread(warehouses_mod.remove_moved_folder, moved)
+    from web import table_changes as _table_changes
+    _table_changes.mark()          # its views leave the listings at the next hand-out of the shared connection
 
     return {"success": True, "deleted_id": cat_id}
 

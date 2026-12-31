@@ -549,6 +549,9 @@
    "name": "metric_views"
   },
   {
+   "name": "catalog_cleanup"
+  },
+  {
    "name": "quality_checks"
   },
   {

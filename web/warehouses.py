@@ -581,7 +581,7 @@ def create_catalog(
     if any(c["id"] == cid for c in catalogs):
         raise ValueError(f"Catalog '{cid}' already exists.")
 
-    cpath = path or os.path.join(WAREHOUSE_DIR, "catalogs", cid)
+    cpath = path or managed_catalog_dir(cid)
     os.makedirs(os.path.join(cpath, "dbo"), exist_ok=True)
 
     now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -600,6 +600,66 @@ def create_catalog(
     catalogs.append(new_cat)
     save_catalogs(catalogs)
     return new_cat
+
+class CatalogFolderInUse(ValueError):
+    """A catalog id whose managed folder still holds data of an earlier catalog."""
+
+
+def check_new_catalog_folder(cat_id: str) -> None:
+    """For a catalog a NON-admin creates: refuses an id whose managed folder already holds data (left by a deletion before deletion
+    removed the folder): its creator would own, and read, someone else's tables. An admin may register an existing folder as a catalog."""
+    cid = (cat_id or "").strip().lower().replace("-", "_").replace(" ", "_")
+    if re.fullmatch(r"[a-z0-9_]+", cid) and _holds_data(managed_catalog_dir(cid)):
+        raise CatalogFolderInUse(f"The folder of an earlier catalog '{cid}' still holds data (catalogs/{cid}): an administrator must "
+                                 "remove it first, or choose another id.")
+
+
+def managed_catalog_dir(cat_id: str) -> str:
+    return os.path.join(WAREHOUSE_DIR, "catalogs", cat_id)
+
+
+def _holds_data(path: str) -> bool:
+    """True when anything but empty folders lies below `path` (links count, nothing is followed)."""
+    if os.path.islink(path):
+        return True
+    if not os.path.isdir(path):
+        return os.path.lexists(path)
+    for _root, dirs, files in os.walk(path, followlinks=False):
+        if files or any(os.path.islink(os.path.join(_root, d)) for d in dirs):
+            return True
+    return False
+
+
+def move_catalog_folder_aside(cat: Optional[Dict[str, Any]]) -> Optional[str]:
+    """Renames a local catalog's OWN folder (catalogs/<id>; never a path given at creation, which is the caller's data elsewhere) to a
+    hidden name in the same directory, in one step, so nothing can read it under the catalog's name any more; returns the new path
+    (None = nothing to move). Raises OSError when it cannot be moved: the caller then deletes nothing."""
+    if not cat or cat.get("is_default") or cat.get("id") == "warehouse":
+        return None
+    own = managed_catalog_dir(cat["id"])
+    if os.path.realpath(cat.get("path") or "") != os.path.realpath(own) or os.path.islink(own) or not os.path.isdir(own):
+        return None
+    hidden = os.path.join(os.path.dirname(own), f".deleted-{cat['id']}-{uuid.uuid4().hex[:12]}")
+    os.rename(own, hidden)
+    return hidden
+
+
+def put_catalog_folder_back(hidden: Optional[str], cat_id: str) -> None:
+    if hidden and not os.path.lexists(managed_catalog_dir(cat_id)):
+        os.rename(hidden, managed_catalog_dir(cat_id))
+
+
+def remove_moved_folder(hidden: Optional[str]) -> None:
+    """Deletes a folder moved aside by move_catalog_folder_aside (shutil.rmtree follows no link; a failure only leaves a hidden folder
+    no catalog reads, logged)."""
+    if not hidden:
+        return
+    import shutil
+    try:
+        shutil.rmtree(hidden)
+    except Exception as exc:
+        logger.warning(f"Could not remove the folder of a deleted catalog ({os.path.basename(hidden)}): {exc}")
+
 
 def delete_catalog(cat_id: str) -> bool:
     catalogs = load_catalogs()
