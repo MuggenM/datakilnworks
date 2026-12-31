@@ -261,6 +261,9 @@
    "name": "model_runner"
   },
   {
+   "name": "idle_endpoints"
+  },
+  {
    "name": "ai_query_llm"
   },
   {
@@ -709,6 +712,9 @@
   },
   {
    "name": "deliveries_ui"
+  },
+  {
+   "name": "idle_endpoints_ui"
   },
   {
    "name": "time_travel_ui"
