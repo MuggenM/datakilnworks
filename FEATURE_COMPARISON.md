@@ -57,7 +57,7 @@ Snowflake at their scale, and it is not fully compatible with either.
 | Topic | Databricks | Snowflake | Data Kiln Works |
 |---|---|---|---|
 | Three-level names | ✅ [Catalog, schema, object][dbx-uc] | ✅ [Database, schema, object][sf-names] | ✅ |
-| File volumes | ✅ [Volumes][dbx-vol] | ⚠️ [Stages][sf-stage] | ⚠️ List, upload, download, preview and delete. **No presigned links**; an external location must be inside the warehouse folder |
+| File volumes | ✅ [Volumes][dbx-vol] | ⚠️ [Stages][sf-stage] | ⚠️ List, upload, download, preview and delete, plus temporary download links (anyone with the link, expiry and use limit, every use re-checks the creator's rights and the file; audited, revocable). An external location must be inside the warehouse folder |
 | Table lineage | ✅ [Recorded automatically][dbx-lineage] | ✅ [Lineage tab][sf-lineage] | ✅ From SQL, jobs, dbt, dashboards, Auto Loader and streams, including the files a query reads. Not every SQL statement can be analysed. Names after a `USE` resolve where the `USE` points |
 | Column lineage | ✅ [With gaps, such as UDFs and path-based references][dbx-lineage] | ✅ [Per column, also through GET_LINEAGE][sf-lineage] | ✅ In the lineage view's details panel: where a column comes from and what uses it, through every step, for SQL editor statements, job SQL tasks and dbt models (`web/lineage.py` `column_links`, `table_columns_lineage`); not traced: notebooks, a `SELECT *` over unknown columns |
 | Lineage follows access rights | ✅ [Without access, only a masked node][dbx-lineage] | ✅ [Without access, a grayed or masked node][sf-lineage] | ✅ Tables, jobs, saved queries, dashboards, SQL text and the counts are filtered |

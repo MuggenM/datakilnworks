@@ -77,7 +77,10 @@ views make the assistants and the dashboards give the same answer to the same qu
 - **Rules:** defining one needs the same rights as describing the tables it names; a metric view is shown only when every table it
   names is readable (`semantics.block_for`).
 
-### 3.4 Temporary download links for volume files (small)
+### 3.4 Temporary download links for volume files (small) — done 2026-12-31
+
+Built as designed in `docs/superpowers/specs/2026-12-31-volume-download-links-design.md` (a random token stored as a hash instead of an HMAC link, so a link can be listed and revoked).
+
 
 - **Now:** download needs a signed-in session with READ on the catalog.
 - **Proposal:** *Copy link* next to *Download*: an HMAC-signed link (catalog, schema, volume, path, expiry, creator) valid for at most
