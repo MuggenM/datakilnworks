@@ -111,32 +111,15 @@ def save_config(config: Dict[str, Any]) -> bool:
         return False
 
 
-def load_history(limit: int = 100) -> List[Dict[str, Any]]:
-    """Load webhook execution history."""
-    if os.path.exists(WEBHOOK_HISTORY_FILE):
-        try:
-            with open(WEBHOOK_HISTORY_FILE, "r") as f:
-                history = json.load(f)
-                return history[-limit:] if len(history) > limit else history
-        except Exception as e:
-            print(f"Error loading webhook history: {e}")
-            return []
-    return []
-
-
-def save_history_entry(entry: Dict[str, Any]) -> bool:
-    """Save a webhook execution history entry."""
-    try:
-        history = load_history(limit=1000)  # Keep last 1000 entries
-        history.append(entry)
-
-        os.makedirs(METADATA_DIR, exist_ok=True)
-        with open(WEBHOOK_HISTORY_FILE, "w") as f:
-            json.dump(history, f, indent=2)
-        return True
-    except Exception as e:
-        print(f"Error saving webhook history: {e}")
-        return False
+def load_history(limit: int = 100, user: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+    """The webhook and Teams entries of the delivery history (web/deliveries.py) that `user` may see (their own; admins all),
+    oldest first like the old file. Never a title, a message or the receiver's answer."""
+    from web import deliveries
+    rows = [r for ch in ("webhook", "teams") for r in deliveries.list_for(user or {}, channel=ch, limit=limit)]
+    rows.sort(key=lambda r: r["id"])
+    return [{"webhook_name": r["target"], "channel": r["channel"], "timestamp": r["at"], "success": r["outcome"] == "sent",
+             "error": r["reason"] or None, "source": r["source"], "source_id": r["source_id"], "owner": r["owner"]}
+            for r in rows[-limit:]]
 
 
 def add_webhook(
@@ -282,31 +265,43 @@ def send_webhook(
     message: str,
     data: Optional[Dict[str, Any]] = None,
     severity: str = "info",
-    color: Optional[str] = None
+    color: Optional[str] = None,
+    delivery: Optional[Dict[str, Any]] = None
 ) -> Dict[str, Any]:
-    """Send a webhook notification."""
+    """Send a webhook notification. Its final outcome (after the retries) is one entry of the delivery history (web/deliveries.py):
+    channel teams or webhook from the webhook's type, target = its name (never the URL), `delivery` = {source, source_id, owner};
+    the title, the message and the receiver's answer are never recorded."""
+    from web import deliveries
+    state = {"target": webhook_id or "", "channel": "webhook"}
+
+    def done(result: Dict[str, Any], reason: str = "") -> Dict[str, Any]:
+        deliveries.record(state["channel"], state["target"], delivery, bool(result.get("success")), reason)
+        return result
+
     config = load_config()
 
     if not config.get("enabled", False):
-        return {
+        return done({
             "success": False,
             "error": "Webhook integration is not enabled"
-        }
+        }, deliveries.NOT_CONFIGURED)
 
     # Find webhook
     webhook = next((w for w in config.get("webhooks", []) if w["id"] == webhook_id), None)
 
     if not webhook:
-        return {
+        return done({
             "success": False,
             "error": "Webhook not found"
-        }
+        }, deliveries.NOT_CONFIGURED)
+    state["target"] = webhook.get("name") or webhook_id
+    state["channel"] = "teams" if webhook.get("type") == "teams" else "webhook"
 
     if not webhook.get("enabled", True):
-        return {
+        return done({
             "success": False,
             "error": f"Webhook '{webhook['name']}' is disabled"
-        }
+        }, deliveries.NOT_CONFIGURED)
 
     # Prepare variables for template interpolation
     severity_colors = {
@@ -361,6 +356,7 @@ def send_webhook(
     timeout = config.get("timeout", 30)
 
     last_error = None
+    last_reason = "failed"
     start_time = time.time()
 
     for attempt in range(max_retries):
@@ -374,41 +370,31 @@ def send_webhook(
 
             duration = time.time() - start_time
 
-            # Log history
-            history_entry = {
-                "webhook_id": webhook_id,
-                "webhook_name": webhook["name"],
-                "title": title,
-                "timestamp": datetime.now().isoformat(),
-                "status_code": response.status_code,
-                "success": 200 <= response.status_code < 300,
-                "attempt": attempt + 1,
-                "duration": round(duration, 3),
-                "error": None if 200 <= response.status_code < 300 else response.text
-            }
-            save_history_entry(history_entry)
-
             if 200 <= response.status_code < 300:
                 # Update webhook stats
                 webhook["success_count"] = webhook.get("success_count", 0) + 1
                 webhook["last_triggered"] = datetime.now().isoformat()
                 save_config(config)
 
-                return {
+                return done({
                     "success": True,
                     "status_code": response.status_code,
                     "duration": round(duration, 3),
                     "attempt": attempt + 1
-                }
+                })
             else:
                 last_error = f"HTTP {response.status_code}: {response.text}"
+                last_reason = deliveries.http_reason(response.status_code)
 
         except requests.exceptions.Timeout:
             last_error = f"Request timed out after {timeout}s"
+            last_reason = "timed out"
         except requests.exceptions.RequestException as e:
             last_error = f"Connection error: {str(e)}"
+            last_reason = "connection failed"
         except Exception as e:
             last_error = f"Unexpected error: {str(e)}"
+            last_reason = deliveries.reason_of(e)
 
         # Wait before retry (except on last attempt)
         if attempt < max_retries - 1:
@@ -417,32 +403,18 @@ def send_webhook(
     # All retries failed
     duration = time.time() - start_time
 
-    # Log failure
-    history_entry = {
-        "webhook_id": webhook_id,
-        "webhook_name": webhook["name"],
-        "title": title,
-        "timestamp": datetime.now().isoformat(),
-        "status_code": 0,
-        "success": False,
-        "attempt": max_retries,
-        "duration": round(duration, 3),
-        "error": last_error
-    }
-    save_history_entry(history_entry)
-
     # Update webhook stats
     webhook["failure_count"] = webhook.get("failure_count", 0) + 1
     save_config(config)
 
-    return {
+    return done({
         "success": False,
         "error": last_error,
         "attempts": max_retries
-    }
+    }, last_reason)
 
 
-def test_webhook(webhook_id: str) -> Dict[str, Any]:
+def test_webhook(webhook_id: str, delivery: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Test a webhook by sending a test notification."""
     return send_webhook(
         webhook_id=webhook_id,
@@ -452,7 +424,8 @@ def test_webhook(webhook_id: str) -> Dict[str, Any]:
             "test": True,
             "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         },
-        severity="info"
+        severity="info",
+        delivery=delivery
     )
 
 
@@ -474,7 +447,7 @@ def get_webhook_types() -> Dict[str, Any]:
 
 
 def clear_history() -> bool:
-    """Clear webhook execution history."""
+    """Removes the old history file of an earlier version (the delivery history in web/deliveries.py replaces it)."""
     try:
         if os.path.exists(WEBHOOK_HISTORY_FILE):
             os.remove(WEBHOOK_HISTORY_FILE)

@@ -1311,6 +1311,8 @@ def _notify(job: Dict[str, Any], run: Dict[str, Any]) -> List[Dict[str, Any]]:
     if not rules:
         return sent
     if not _owner_may_notify(job):
+        from web import deliveries
+        deliveries.record_refused(rules, {"source": "job", "source_id": job.get("id", ""), "owner": job.get("owner") or ""})
         return [{"channel": r["channel"], "target": r.get("target", ""), "ok": False,
                  "error": "Not sent: only a job whose owner is an administrator or power user sends messages."} for r in rules]
     bad = [t for t in run["task_runs"] if t["status"] == "FAILED"]
@@ -1319,21 +1321,23 @@ def _notify(job: Dict[str, Any], run: Dict[str, Any]) -> List[Dict[str, Any]]:
         lines.append(f"- {t['task_name']}: {(t.get('output_log') or '')[:300].strip().splitlines()[-1] if (t.get('output_log') or '').strip() else 'failed'}")
     text = "\n".join(lines)
     title = f"Job {job['name']}: {run['status']}"
+    delivery = {"source": "job", "source_id": job.get("id", ""), "owner": job.get("owner") or ""}
     for rule in rules:
         entry = {"channel": rule["channel"], "target": rule.get("target", ""), "ok": False, "error": None}
         try:
             if rule["channel"] == "email":
                 from web import email_reports
                 res = email_reports.send_email([a.strip() for a in rule["target"].split(",") if a.strip()], title,
-                                               "<pre style='font-family:monospace'>" + text.replace("&", "&amp;").replace("<", "&lt;") + "</pre>", text)
+                                               "<pre style='font-family:monospace'>" + text.replace("&", "&amp;").replace("<", "&lt;") + "</pre>", text,
+                                               delivery=delivery)
             elif rule["channel"] == "slack":
                 from web import slack_integration
                 res = slack_integration.send_notification(text, webhook_id=rule["target"] or None, title=title,
-                                                          color="#36a64f" if event == "success" else "#d9534f")
+                                                          color="#36a64f" if event == "success" else "#d9534f", delivery=delivery)
             else:
                 from web import webhook_alerts
                 res = webhook_alerts.send_webhook(rule["target"], title, text, data={"job_id": job["id"], "run_id": run["run_id"], "status": run["status"]},
-                                                  severity="info" if event == "success" else "error")
+                                                  severity="info" if event == "success" else "error", delivery=delivery)
             entry["ok"] = bool((res or {}).get("success"))
             entry["error"] = None if entry["ok"] else str((res or {}).get("error") or "not delivered")[:200]
         except Exception as exc:
@@ -1786,6 +1790,8 @@ async def cron_scheduler_loop():
             await asyncio.to_thread(remote_logs.prune)
             from web import app_forms
             await asyncio.to_thread(app_forms.prune)
+            from web import deliveries
+            await asyncio.to_thread(deliveries.prune)
         except Exception as e:
             logger.error(f"Error in scheduler loop: {e}")
 

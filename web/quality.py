@@ -944,6 +944,8 @@ def _notify(row: Dict[str, Any], old_state: str, new_state: str, failing: List[s
         return
     owner = auth.get_user_by_username(row.get("owner") or "") if row.get("owner") else None
     if not owner or owner.get("is_active", 1) != 1 or owner.get("deleted_at") or owner.get("role") not in alerts.NOTIFY_ROLES:
+        from web import deliveries                    # the owner may not send messages (any more): recorded, nothing sent
+        deliveries.record_refused(rules, {"source": "quality", "source_id": row.get("ref", ""), "owner": row.get("owner") or ""})
         return
     import html
     ref = row["ref"]
@@ -951,19 +953,21 @@ def _notify(row: Dict[str, Any], old_state: str, new_state: str, failing: List[s
     text = f"The quality checks of {ref} are {new_state} (they were {old_state})."
     if failing:
         text += " Not passing: " + "; ".join(f for f in failing if f)[:1500] + "."
+    delivery = {"source": "quality", "source_id": ref, "owner": owner.get("username", "")}
     for rule in rules:
         try:
             if rule.get("channel") == "email":
                 from web import email_reports
-                res = email_reports.send_email([a.strip() for a in rule["target"].split(",")], title, f"<p>{html.escape(text)}</p>", text)
+                res = email_reports.send_email([a.strip() for a in rule["target"].split(",")], title, f"<p>{html.escape(text)}</p>", text,
+                                               delivery=delivery)
             elif rule.get("channel") == "slack":
                 from web import slack_integration
                 res = slack_integration.send_notification(text, webhook_id=rule.get("target") or None, title=title,
-                                                          color="#36a64f" if new_state == "OK" else "#d9534f")
+                                                          color="#36a64f" if new_state == "OK" else "#d9534f", delivery=delivery)
             else:
                 from web import webhook_alerts
                 res = webhook_alerts.send_webhook(rule["target"], title, text, data={"table": ref, "state": new_state},
-                                                  severity="info" if new_state == "OK" else "error")
+                                                  severity="info" if new_state == "OK" else "error", delivery=delivery)
             if not (res or {}).get("success"):
                 logger.warning("quality %s: the %s message was not delivered", ref, rule.get("channel"))
         except Exception as exc:

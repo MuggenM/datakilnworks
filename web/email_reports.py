@@ -275,20 +275,29 @@ def send_email(
     body_text: Optional[str] = None,
     attachments: Optional[List[str]] = None,
     cc: Optional[List[str]] = None,
-    bcc: Optional[List[str]] = None
+    bcc: Optional[List[str]] = None,
+    delivery: Optional[Dict[str, Any]] = None
 ) -> Dict[str, Any]:
-    """Send an email with optional attachments."""
+    """Send an email with optional attachments. Every attempt is one entry of the delivery history (web/deliveries.py): `delivery`
+    says what it is for ({source, source_id, owner}); the subject and the text are never recorded."""
+    from web import deliveries
+    target = ", ".join(list(recipients or []) + list(cc or []) + list(bcc or []))
+
+    def done(result: Dict[str, Any], reason: str = "") -> Dict[str, Any]:
+        deliveries.record("email", target, delivery, bool(result.get("success")), reason)
+        return result
+
     load_email_config()
 
     if not EMAIL_CONFIG.get("enabled"):
-        return {"success": False, "error": "Email is not enabled"}
+        return done({"success": False, "error": "Email is not enabled"}, deliveries.NOT_CONFIGURED)
 
     problem = config_problem(EMAIL_CONFIG)
     if problem:
-        return {"success": False, "error": problem}
+        return done({"success": False, "error": problem}, deliveries.NOT_CONFIGURED)
 
     if not recipients:
-        return {"success": False, "error": "No recipients specified"}
+        return done({"success": False, "error": "No recipients specified"}, deliveries.NOT_CONFIGURED)
 
     try:
         # Create message
@@ -329,34 +338,10 @@ def send_email(
             except Exception:  # noqa: BLE001
                 server.close()
 
-        # Record in history
-        load_email_history()
-        EMAIL_HISTORY.append({
-            "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            "recipients": recipients,
-            "cc": cc,
-            "bcc": bcc,
-            "subject": subject,
-            "status": "sent",
-            "attachments": len(attachments) if attachments else 0
-        })
-        save_email_history()
-
-        return {"success": True, "message": f"Email sent to {len(all_recipients)} recipient(s)"}
+        return done({"success": True, "message": f"Email sent to {len(all_recipients)} recipient(s)"})
 
     except Exception as e:
-        # Record failure in history
-        load_email_history()
-        EMAIL_HISTORY.append({
-            "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            "recipients": recipients,
-            "subject": subject,
-            "status": "failed",
-            "error": str(e) or type(e).__name__
-        })
-        save_email_history()
-
-        return {"success": False, "error": str(e) or type(e).__name__}
+        return done({"success": False, "error": str(e) or type(e).__name__}, deliveries.reason_of(e))
 
 
 def send_dashboard_report(
@@ -369,7 +354,8 @@ def send_dashboard_report(
     custom_message: Optional[str] = None,
     cc: Optional[List[str]] = None,
     bcc: Optional[List[str]] = None,
-    attachments: Optional[List[str]] = None
+    attachments: Optional[List[str]] = None,
+    delivery: Optional[Dict[str, Any]] = None
 ) -> Dict[str, Any]:
     """Send a dashboard report email. Files: `attachments`, else every file in `export_dir`. The name and the message are escaped in
     the HTML (they are users' text); the mail mentions attachments only when there are some."""
@@ -499,11 +485,15 @@ Sent from Data Kiln Works
         body_text=body_text,
         attachments=files or None,
         cc=cc,
-        bcc=bcc
+        bcc=bcc,
+        delivery=delivery
     )
 
 
-def get_email_history(limit: int = 50) -> List[Dict[str, Any]]:
-    """Get email send history."""
-    load_email_history()
-    return EMAIL_HISTORY[-limit:] if len(EMAIL_HISTORY) > limit else EMAIL_HISTORY
+def get_email_history(limit: int = 50, user: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+    """The e-mail entries of the delivery history that `user` may see (their own; admins all), oldest first like the old file."""
+    from web import deliveries
+    rows = deliveries.list_for(user or {}, channel="email", limit=limit)
+    return [{"timestamp": r["at"], "recipients": [a.strip() for a in r["target"].split(",") if a.strip()],
+             "status": r["outcome"], "error": r["reason"] or None, "source": r["source"], "source_id": r["source_id"],
+             "owner": r["owner"]} for r in reversed(rows)]

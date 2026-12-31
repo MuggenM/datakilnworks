@@ -97,7 +97,8 @@ def send(dashboard: Dict[str, Any], user: Dict[str, Any], req: DashboardEmailReq
         result = send_dashboard_report(
             dashboard_id=dashboard["id"], dashboard_name=dashboard.get("name", "Dashboard"), recipients=req.recipients,
             include_attachments=bool(files), attachment_format=req.attachment_format, attachments=files,
-            custom_message=req.custom_message or None, cc=req.cc or None)
+            custom_message=req.custom_message or None, cc=req.cc or None,
+            delivery={"source": "dashboard_email", "source_id": dashboard["id"], "owner": (user or {}).get("username", "")})
         result["attachments"] = len(files) if result.get("success") else 0
         return result
     finally:

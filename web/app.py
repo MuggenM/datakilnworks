@@ -6514,7 +6514,8 @@ async def send_email_report(payload: EmailSendRequest, current_user: dict = Depe
     """Send an email (admin / power user). The SMTP call runs in a worker thread."""
     from web.email_reports import send_email
     return await asyncio.to_thread(send_email, recipients=payload.recipients, subject=payload.subject, body_html=payload.body,
-                                   cc=payload.cc, bcc=payload.bcc)
+                                   cc=payload.cc, bcc=payload.bcc,
+                                   delivery={"source": "manual", "owner": current_user.get("username", "")})
 
 
 @app.post("/api/dashboards/{dashboard_id}/email")
@@ -6534,10 +6535,21 @@ async def email_dashboard_report(
 
 @app.get("/api/email/history")
 async def get_email_history(limit: int = 50, current_user: dict = Depends(require_role(["admin", "power_user"]))):
-    """Get email send history."""
+    """The e-mail entries of the delivery history: the caller's own, an admin's all (web/deliveries.py)."""
     from web.email_reports import get_email_history
-    history = get_email_history(limit)
+    history = await asyncio.to_thread(get_email_history, limit, current_user)
     return {"success": True, "history": history}
+
+
+@app.get("/api/deliveries")
+async def list_deliveries_endpoint(request: Request, channel: Optional[str] = None, source: Optional[str] = None,
+                                   source_id: Optional[str] = None, outcome: Optional[str] = None, limit: int = 200):
+    """Every message send attempt the caller may see (web/deliveries.py): their own alerts', quality checks', jobs', exports' and
+    hand sends; an admin's every entry, the supplier portal's too. Never a message text."""
+    from web import deliveries
+    user = await resolve_principal(request)
+    rows = await asyncio.to_thread(deliveries.list_for, user, channel, source, source_id, outcome, limit)
+    return {"deliveries": rows, "days": deliveries.days()}
 
 
 # ==================== SLACK INTEGRATION APIS ====================
@@ -6669,7 +6681,8 @@ async def send_slack_notification(request: Request, current_user: dict = Depends
         title=data.get("title"),
         fields=data.get("fields"),
         color=data.get("color", "#36a64f"),
-        footer=data.get("footer")
+        footer=data.get("footer"),
+        delivery={"source": "manual", "owner": current_user.get("username", "")}
     )
 
     return result
@@ -6689,7 +6702,8 @@ async def send_slack_alert(request: Request, current_user: dict = Depends(requir
         dashboard_name=data.get("dashboard_name"),
         query_name=data.get("query_name"),
         severity=data.get("severity", "warning"),
-        webhook_id=data.get("webhook_id")
+        webhook_id=data.get("webhook_id"),
+        delivery={"source": "manual", "owner": current_user.get("username", "")}
     )
 
     return result
@@ -6820,7 +6834,7 @@ async def list_webhooks(current_user: dict = Depends(get_current_user)):
 async def test_webhook_endpoint(webhook_id: str, current_user: dict = Depends(require_role("admin"))):
     """Test a webhook (admin only)."""
     from web.webhook_alerts import test_webhook
-    result = test_webhook(webhook_id)
+    result = await asyncio.to_thread(test_webhook, webhook_id, {"source": "manual", "owner": current_user.get("username", "")})
     return result
 
 
@@ -6836,7 +6850,8 @@ async def send_webhook_notification(webhook_id: str, request: Request, current_u
         message=data.get("message", ""),
         data=data.get("data"),
         severity=data.get("severity", "info"),
-        color=data.get("color")
+        color=data.get("color"),
+        delivery={"source": "manual", "owner": current_user.get("username", "")}
     )
 
     return result
@@ -6844,9 +6859,9 @@ async def send_webhook_notification(webhook_id: str, request: Request, current_u
 
 @app.get("/api/webhooks/history")
 async def get_webhook_history(limit: int = 100, current_user: dict = Depends(require_role(["admin", "power_user"]))):
-    """Get webhook execution history."""
+    """The webhook and Teams entries of the delivery history: the caller's own, an admin's all (web/deliveries.py)."""
     from web.webhook_alerts import load_history
-    history = load_history(limit)
+    history = await asyncio.to_thread(load_history, limit, current_user)
     return {"success": True, "history": history}
 
 
