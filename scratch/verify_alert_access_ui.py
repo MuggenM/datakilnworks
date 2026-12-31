@@ -53,7 +53,8 @@ try:
         row("shared-one").locator("button[title*=Run]").click()
         page.wait_for_function("() => Alpine.$data(document.body).alerts.find(a => a.name === 'shared-one').last_value === '4242'", timeout=30000)
         check("the owner sees the value", "4242" in row("shared-one").inner_text(), row("shared-one").inner_text())
-        check("the owner has all five buttons", row("shared-one").locator("button:visible").count() == 5)
+        check("the owner has all six buttons (Deliveries included)", row("shared-one").locator("button:visible").count() == 6
+              and row("shared-one").locator("[data-testid=alert-deliveries]").is_visible())
         row("failing-one").locator("button[title*=Run]").click()
         page.wait_for_function("() => Alpine.$data(document.body).alerts.find(a => a.name === 'failing-one').state === 'ERROR'", timeout=30000)
         row("failing-one").click()

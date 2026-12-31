@@ -555,6 +555,9 @@
    "name": "volume_links"
   },
   {
+   "name": "deliveries"
+  },
+  {
    "name": "quality_checks"
   },
   {
@@ -703,6 +706,9 @@
   },
   {
    "name": "volume_links_ui"
+  },
+  {
+   "name": "deliveries_ui"
   },
   {
    "name": "time_travel_ui"

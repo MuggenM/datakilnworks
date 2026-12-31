@@ -69,6 +69,7 @@ services:
       - LLM_MAX_TOKENS=${LLM_MAX_TOKENS:-4096}
       # ai_query and the text AI functions (web/ai_llm.py): per query 100 calls / 300 s by default; a query may raise its own
       # limit with {'max_calls': n} up to the ceiling, its time limit grows with it (300 s per 100 calls) up to the time ceiling
+      - DELIVERY_HISTORY_DAYS=${DELIVERY_HISTORY_DAYS:-30}
       - VOLUME_LINKS=${VOLUME_LINKS:-on}
       - VOLUME_LINK_ROLES=${VOLUME_LINK_ROLES:-admin,power_user}
       - VOLUME_LINK_MAX_HOURS=${VOLUME_LINK_MAX_HOURS:-24}

@@ -339,27 +339,32 @@ def _send_notifications(alert: Dict[str, Any], old_state: str, new_state: str) -
     if not rules or alert.get("is_muted") or not (changed or (new_state == "TRIGGERED" and not alert.get("notify_on_state_change_only", 1))):
         return
     try:
-        if _owner_account(alert.get("user_id")).get("role") not in NOTIFY_ROLES:
-            return
+        allowed = _owner_account(alert.get("user_id")).get("role") in NOTIFY_ROLES
     except AlertError:
+        allowed = False
+    if not allowed:                          # the owner may not send messages (any more): recorded, nothing sent
+        from web import deliveries
+        deliveries.record_refused(rules, {"source": "alert", "source_id": alert.get("id", ""), "owner": alert.get("user_id") or ""})
         return
     import html
     title = f"Alert {alert.get('name')}: {new_state}".replace("\n", " ").replace("\r", " ")
     text = (f"Alert '{alert.get('name')}' is {new_state} (it was {old_state}). "
             f"Condition: {alert.get('target_column')} {alert.get('operator')} {alert.get('threshold_value')}.")
+    delivery = {"source": "alert", "source_id": alert.get("id", ""), "owner": alert.get("user_id") or ""}
     for rule in rules:
         try:
             if rule["channel"] == "email":
                 from web import email_reports
-                res = email_reports.send_email([a.strip() for a in rule["target"].split(",")], title, f"<p>{html.escape(text)}</p>", text)
+                res = email_reports.send_email([a.strip() for a in rule["target"].split(",")], title, f"<p>{html.escape(text)}</p>", text,
+                                               delivery=delivery)
             elif rule["channel"] == "slack":
                 from web import slack_integration
                 res = slack_integration.send_notification(text, webhook_id=rule["target"] or None, title=title,
-                                                          color="#36a64f" if new_state == "OK" else "#d9534f")
+                                                          color="#36a64f" if new_state == "OK" else "#d9534f", delivery=delivery)
             else:
                 from web import webhook_alerts
                 res = webhook_alerts.send_webhook(rule["target"], title, text, data={"alert_id": alert["id"], "state": new_state},
-                                                  severity="info" if new_state == "OK" else "error")
+                                                  severity="info" if new_state == "OK" else "error", delivery=delivery)
             if not (res or {}).get("success"):
                 logger.warning(f"Alert {alert['id']}: the {rule['channel']} notification was not delivered")
         except Exception as exc:

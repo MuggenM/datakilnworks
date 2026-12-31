@@ -240,6 +240,9 @@ def execute_scheduled_export(schedule_id: str):
         from web.alerts import NOTIFY_ROLES
         if schedule.get("email_enabled") and schedule.get("email_recipients") and owner.get("role") not in NOTIFY_ROLES:
             schedule["last_email_status"] = "refused"       # the creator's role now, not when it was saved
+            from web import deliveries
+            deliveries.record("email", ", ".join(schedule.get("email_recipients") or []), {"source": "export", "source_id": schedule_id,
+                              "owner": owner.get("username", "")}, False, deliveries.REFUSED)
             schedule["last_email_error"] = "Not sent: only an administrator's or power user's export sends e-mail."
         elif schedule.get("email_enabled") and schedule.get("email_recipients"):
             try:
@@ -253,7 +256,8 @@ def execute_scheduled_export(schedule_id: str):
                     attachment_format=export_format,
                     export_dir=export_dir,
                     custom_message=schedule.get("email_message"),
-                    cc=schedule.get("email_cc")
+                    cc=schedule.get("email_cc"),
+                    delivery={"source": "export", "source_id": schedule_id, "owner": owner.get("username", "")}
                 )
 
                 if email_result.get("success"):

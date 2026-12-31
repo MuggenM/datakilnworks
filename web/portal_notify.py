@@ -126,17 +126,19 @@ def _preparer_email(dataset: Dict[str, Any]) -> Optional[str]:
     return None
 
 
-def _deliver(kind: str, target: str, subject: str, text: str, body_html: str) -> None:
-    """Raises on failure (an answer with success False counts as a failure)."""
+def _deliver(kind: str, target: str, subject: str, text: str, body_html: str, release_id: str = "") -> None:
+    """Raises on failure (an answer with success False counts as a failure). Recorded in the delivery history without an owner, so
+    only admins see it (web/deliveries.py)."""
+    delivery = {"source": "portal", "source_id": release_id, "owner": ""}
     if kind == "email":
         from web import email_reports
-        out = email_reports.send_email([target], subject, body_html, text)
+        out = email_reports.send_email([target], subject, body_html, text, delivery=delivery)
     elif kind == "slack":
         from web import slack_integration
-        out = slack_integration.send_notification(text, webhook_id=target, title=subject)
+        out = slack_integration.send_notification(text, webhook_id=target, title=subject, delivery=delivery)
     else:
         from web import webhook_alerts
-        out = webhook_alerts.send_webhook(target, subject, text)
+        out = webhook_alerts.send_webhook(target, subject, text, delivery=delivery)
     if isinstance(out, dict) and out.get("success") is False:
         raise RuntimeError("DeliveryFailed")
 
@@ -160,7 +162,7 @@ def notify(event: str, dataset: Dict[str, Any], actor: Any) -> Dict[str, int]:
                 targets.append(("email", mail))
     for kind, target in targets:
         try:
-            _deliver(kind, target, subject, text, body_html)
+            _deliver(kind, target, subject, text, body_html, str(dataset.get("id") or ""))
             out["sent"] += 1
             portal_store.audit("system", "notification_sent", audience=dataset["audience_group_id"], dataset=dataset["id"],
                                detail={"event": event, "channel": kind})

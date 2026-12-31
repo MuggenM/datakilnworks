@@ -175,16 +175,22 @@ def send_notification(
     title: Optional[str] = None,
     fields: Optional[List[Dict[str, str]]] = None,
     color: str = "#36a64f",
-    footer: Optional[str] = None
+    footer: Optional[str] = None,
+    delivery: Optional[Dict[str, Any]] = None
 ) -> Dict[str, Any]:
-    """Send a notification to Slack."""
+    """Send a notification to Slack. Every attempt is one entry of the delivery history (web/deliveries.py), target = the webhook's
+    name (never its URL), `delivery` = {source, source_id, owner}; the text is never recorded."""
+    from web import deliveries
+    state = {"target": webhook_id or "(default)"}
+
+    def done(result: Dict[str, Any], reason: str = "") -> Dict[str, Any]:
+        deliveries.record("slack", state["target"], delivery, bool(result.get("success")), reason)
+        return result
+
     config = load_config()
 
     if not config.get("enabled", False):
-        return {
-            "success": False,
-            "error": "Slack integration is not enabled"
-        }
+        return done({"success": False, "error": "Slack integration is not enabled"}, deliveries.NOT_CONFIGURED)
 
     # Find webhook to use
     webhook = None
@@ -197,16 +203,11 @@ def send_notification(
             webhook = next((w for w in config.get("webhooks", []) if w["id"] == default_id), None)
 
     if not webhook:
-        return {
-            "success": False,
-            "error": "No webhook configured"
-        }
+        return done({"success": False, "error": "No webhook configured"}, deliveries.NOT_CONFIGURED)
+    state["target"] = webhook.get("name") or webhook_id or ""
 
     if not webhook.get("enabled", True):
-        return {
-            "success": False,
-            "error": f"Webhook '{webhook['name']}' is disabled"
-        }
+        return done({"success": False, "error": f"Webhook '{webhook['name']}' is disabled"}, deliveries.NOT_CONFIGURED)
 
     try:
         # Build Slack message payload
@@ -262,23 +263,23 @@ def send_notification(
         response = requests.post(webhook["webhook_url"], json=payload, timeout=10)
 
         if response.status_code == 200:
-            return {
+            return done({
                 "success": True,
                 "message": "Notification sent successfully",
                 "webhook_name": webhook["name"],
                 "channel": webhook.get("channel", "#general")
-            }
+            })
         else:
-            return {
+            return done({
                 "success": False,
                 "error": f"Slack API returned status {response.status_code}"
-            }
+            }, deliveries.http_reason(response.status_code))
 
     except Exception as e:
-        return {
+        return done({
             "success": False,
             "error": str(e)
-        }
+        }, deliveries.reason_of(e))
 
 
 def send_alert(
@@ -289,7 +290,8 @@ def send_alert(
     dashboard_name: Optional[str] = None,
     query_name: Optional[str] = None,
     severity: str = "warning",
-    webhook_id: Optional[str] = None
+    webhook_id: Optional[str] = None,
+    delivery: Optional[Dict[str, Any]] = None
 ) -> Dict[str, Any]:
     """Send an alert notification to Slack."""
 
@@ -344,7 +346,8 @@ def send_alert(
         title=title,
         fields=fields,
         color=color,
-        footer=footer
+        footer=footer,
+        delivery=delivery
     )
 
 
@@ -354,7 +357,8 @@ def send_query_result(
     execution_time: float,
     dashboard_name: Optional[str] = None,
     webhook_id: Optional[str] = None,
-    sample_data: Optional[List[Dict[str, Any]]] = None
+    sample_data: Optional[List[Dict[str, Any]]] = None,
+    delivery: Optional[Dict[str, Any]] = None
 ) -> Dict[str, Any]:
     """Send query execution result to Slack."""
 
@@ -392,7 +396,8 @@ def send_query_result(
         title=title,
         fields=fields,
         color="#10b981",  # green
-        footer=footer
+        footer=footer,
+        delivery=delivery
     )
 
 

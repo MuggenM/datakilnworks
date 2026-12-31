@@ -115,7 +115,10 @@ Built as designed in `docs/superpowers/specs/2026-12-31-volume-download-links-de
 - **Channels:** Slack and Teams through the existing integrations (image + link), with the same role checks as today
   (`alerts.NOTIFY_ROLES`).
 
-### 3.8 One delivery history for all channels (small)
+### 3.8 One delivery history for all channels (small) — done 2026-12-31
+
+Built as designed in `docs/superpowers/specs/2026-12-31-delivery-history-design.md`; the list is in the user menu (Settings is admin-only), not in Settings.
+
 
 - **Now:** webhook deliveries keep about 1,000 entries; job runs record their own messages; email and Slack sends are logged only.
 - **Proposal:** one table of delivery attempts (time, channel, target id, source: alert / job / export / portal, outcome, error class;
