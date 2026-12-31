@@ -81,7 +81,15 @@ with sync_playwright() as p:
           r.headers.get("content-disposition"))
 
     print("the Links list and Revoke")
+    page.evaluate("() => { const d = Alpine.$data(document.body); d.vlink.list = [{id: 'stale', catalog: 'x', schema: 'x', volume: 'x', path: 'old', "
+                  "created_at: '', expires_at: '', uses: 0, max_uses: 100, state: 'live', creator: 'pat'}]; }")
+    page.evaluate("() => { window.__f = window.fetch; window.fetch = (u, o) => String(u).includes('/api/volume-links') "
+                  "? new Promise(r => setTimeout(() => r(window.__f(u, o)), 1500)) : window.__f(u, o); }")
     page.locator("[data-testid=volume-links-open]").click()
+    page.wait_for_timeout(300)
+    check("while the list loads it shows no earlier rows, and says it is loading",
+          page.locator("[data-testid=vlinks-row]").count() == 0 and page.locator("[data-testid=vlinks-loading]").is_visible())
+    page.evaluate("() => { window.fetch = window.__f; }")
     row = page.locator("[data-testid=vlinks-row]").first
     row.wait_for(state="visible", timeout=20000)
     check("the list shows the link: live, 1 download", "live" in row.inner_text() and "1 / 100" in row.inner_text(), row.inner_text())

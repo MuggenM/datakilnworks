@@ -109,6 +109,11 @@ try:
     r = ADMIN.post("/api/volumes/warehouse/landing/drops/upload", files={"file": ("orders 2026.csv", b"id,amount\n9,99\n")}, data={"overwrite": "true"})
     check("setup: the file is replaced", r.status_code == 200, r.text[:200])
     dead(lk, "a replaced file is not served")
+    rid = LAST["id"]
+    dead(lk, "...asked again")
+    mine = {x["id"]: x for x in PAT.get("/api/volume-links").json()["links"]}
+    check("refused downloads do not count as uses", mine[rid]["uses"] == 0, mine[rid])
+    check("...and the list says the file changed", mine[rid]["state"] == "file changed or gone", mine[rid]["state"])
     lk = fresh()
     fp = os.path.join(WH, "volumes", "warehouse", "landing", "drops", "orders 2026.csv")
     if not os.path.exists(fp):
@@ -152,6 +157,13 @@ try:
     check("an admin (exempt) still can", ADMIN.post(URL, json={"path": "orders 2026.csv", "hours": 1}).status_code == 200)
 
     print("5. limits, lists, off switch")
+    ADMIN.post("/api/volumes/warehouse/landing/drops/upload", files={"file": ("gone.csv", b"a\n1\n")})
+    r = ADMIN.post(URL, json={"path": "gone.csv", "hours": 1}); gone_id = r.json().get("id")
+    r = ADMIN.delete("/api/volumes/warehouse/landing/drops/files", params={"path": "gone.csv"})
+    check("setup: a linked file is deleted", r.status_code == 200, r.text[:200])
+    st = {x["id"]: x["state"] for x in ADMIN.get("/api/volume-links").json()["links"]}
+    check("the list says its file is gone", st.get(gone_id) == "file changed or gone", st.get(gone_id))
+    check("a link whose file is still there stays live", "live" in st.values(), sorted(set(st.values())))
     os.environ["VOLUME_LINK_MAX_PER_USER"] = "2"
     codes = [ADMIN.post(URL, json={"path": "orders 2026.csv", "hours": 1}).status_code for _ in range(2)]
     check("the live links per user are capped (the third is 429 or 409)", codes[-1] in (409, 429), codes)

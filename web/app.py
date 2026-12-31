@@ -10769,7 +10769,7 @@ async def volume_link_download(token: str, request: Request):
 
     def dead():
         return PlainTextResponse(volume_links.DEAD, status_code=404, headers=no_ref)
-    link = await asyncio.to_thread(volume_links.take, token)
+    link = await asyncio.to_thread(volume_links.find, token)
     if link is None:
         volume_links.missed(addr)
         return dead()
@@ -10784,10 +10784,14 @@ async def volume_link_download(token: str, request: Request):
     if not volume_links.same_file(link, os.fstat(fd)):
         os.close(fd)
         return dead()
+    use = await asyncio.to_thread(volume_links.count_use, link["id"])
+    if use is None:                       # revoked or used up while it was being checked
+        os.close(fd)
+        return dead()
     try:
         await asyncio.to_thread(_audit_volume_link, f"link:{link['creator']}", "VOLUME_LINK_USE",
                                 f"volume:{rec['catalog']}.{rec['schema']}.{rec['name']}",
-                                {"link": link["id"], "path": link["path"], "client": addr, "bytes": size, "use": link["uses"]})
+                                {"link": link["id"], "path": link["path"], "client": addr, "bytes": size, "use": use})
     except Exception:
         os.close(fd)
         logger.exception("volume link: the audit row could not be written")

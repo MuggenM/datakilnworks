@@ -156,20 +156,40 @@ def create(user: Dict[str, Any], catalog: str, schema: str, volume: str, path: s
     return {"id": lid, "token": token, "expires_at": _iso(expires), "max_uses": max_uses()}
 
 
-def _state(r: sqlite3.Row) -> str:
+FILE_GONE = "file changed or gone"
+
+
+def _file_is_there(r: sqlite3.Row) -> bool:
+    """The link's file still exists and is the one linked (same inode, size, modification time), read through the volume's
+    checked directory chain like a download."""
+    try:
+        from web.volumes import open_volume_file
+        fd, _name, _size = open_volume_file(r["catalog"], r["schema_name"], r["volume"], r["path"])
+    except Exception:
+        return False
+    try:
+        st = os.fstat(fd)
+    finally:
+        os.close(fd)
+    return (st.st_ino, st.st_size, st.st_mtime_ns) == (r["inode"], r["size"], r["mtime_ns"])
+
+
+def _state(r: sqlite3.Row, check_file: bool = False) -> str:
     if r["revoked_at"]:
         return "revoked"
     if r["expires_at"] <= _iso(_now()):
         return "expired"
     if r["uses"] >= r["max_uses"]:
         return "used up"
+    if check_file and not _file_is_there(r):
+        return FILE_GONE
     return "live"
 
 
-def _public(r: sqlite3.Row) -> Dict[str, Any]:
+def _public(r: sqlite3.Row, check_file: bool = False) -> Dict[str, Any]:
     return {"id": r["id"], "creator": r["creator"], "catalog": r["catalog"], "schema": r["schema_name"], "volume": r["volume"],
             "path": r["path"], "created_at": r["created_at"], "expires_at": r["expires_at"], "uses": r["uses"],
-            "max_uses": r["max_uses"], "revoked_at": r["revoked_at"], "revoked_by": r["revoked_by"], "state": _state(r)}
+            "max_uses": r["max_uses"], "revoked_at": r["revoked_at"], "revoked_by": r["revoked_by"], "state": _state(r, check_file)}
 
 
 def list_for(user: Dict[str, Any], all_users: bool = False) -> List[Dict[str, Any]]:
@@ -179,7 +199,7 @@ def list_for(user: Dict[str, Any], all_users: bool = False) -> List[Dict[str, An
             rows = c.execute("SELECT * FROM links ORDER BY created_at DESC, rowid DESC LIMIT 1000").fetchall()
         else:
             rows = c.execute("SELECT * FROM links WHERE creator = ? ORDER BY created_at DESC, rowid DESC LIMIT 1000", (user["username"],)).fetchall()
-        return [_public(r) for r in rows]
+        return [_public(r, check_file=True) for r in rows]
     finally:
         c.close()
 
@@ -202,22 +222,35 @@ def revoke(user: Dict[str, Any], link_id: str) -> Optional[Dict[str, Any]]:
 
 # ---------------------------------------------------------------- use
 
-def take(token: str) -> Optional[Dict[str, Any]]:
-    """The live link for `token` with one use counted (expiry, revoke and the use limit checked in the same transaction), or None."""
+def find(token: str) -> Optional[Dict[str, Any]]:
+    """The live link for `token` (not revoked, not expired, uses left), or None. Counts nothing: `count_use` does, once the
+    download is about to be served, so a refused download never spends a use."""
     if not enabled() or not token or len(token) > 200:
         return None
+    c = _conn()
+    try:
+        r = c.execute("SELECT * FROM links WHERE token_sha256 = ? AND revoked_at IS NULL AND expires_at > ? AND uses < max_uses",
+                      (hash_token(token), _iso(_now()))).fetchone()
+        return {**_public(r), "inode": r["inode"], "size": r["size"], "mtime_ns": r["mtime_ns"]} if r else None
+    finally:
+        c.close()
+
+
+def count_use(link_id: str) -> Optional[int]:
+    """Counts one use when the link is still live at this moment (expiry, revoke and the limit checked in the same statement);
+    returns the use number, or None when it no longer is (revoked or used up meanwhile)."""
     with _LOCK:
         c = _conn()
         try:
             c.execute("BEGIN IMMEDIATE")
-            cur = c.execute("UPDATE links SET uses = uses + 1 WHERE token_sha256 = ? AND revoked_at IS NULL AND expires_at > ?"
-                            " AND uses < max_uses", (hash_token(token), _iso(_now())))
+            cur = c.execute("UPDATE links SET uses = uses + 1 WHERE id = ? AND revoked_at IS NULL AND expires_at > ? AND uses < max_uses",
+                            (link_id, _iso(_now())))
             if cur.rowcount != 1:
                 c.rollback()
                 return None
-            r = c.execute("SELECT * FROM links WHERE token_sha256 = ?", (hash_token(token),)).fetchone()
+            n = c.execute("SELECT uses FROM links WHERE id = ?", (link_id,)).fetchone()[0]
             c.commit()
-            return {**_public(r), "inode": r["inode"], "size": r["size"], "mtime_ns": r["mtime_ns"]}
+            return n
         finally:
             c.close()
 
