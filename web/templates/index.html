@@ -11542,8 +11542,8 @@
                       <span class="text-[10px]">Next: <span x-text="schedule.next_run"></span></span>
                     </div>
                     <div class="flex items-center space-x-1.5" x-show="schedule.last_run_status">
-                      <i class="ph ph-check-circle text-xs" :class="schedule.last_run_status === 'success' ? 'text-emerald-400' : 'text-red-400'"></i>
-                      <span class="text-[10px]" :class="schedule.last_run_status === 'success' ? 'text-emerald-400' : 'text-red-400'" x-text="schedule.last_run_status === 'success' ? (schedule.last_run_files + ' files') : 'Error'"></span>
+                      <i class="ph text-xs" :class="schedule.last_run_status === 'success' ? 'ph-check-circle text-emerald-400' : schedule.last_run_status === 'partial' ? 'ph-warning text-amber-400' : 'ph-x-circle text-red-400'"></i>
+                      <span data-testid="sched-status" class="text-[10px]" :class="schedule.last_run_status === 'success' ? 'text-emerald-400' : schedule.last_run_status === 'partial' ? 'text-amber-400' : 'text-red-400'" x-text="scheduleRunText(schedule)"></span>
                     </div>
                   </div>
                 </div>
@@ -11635,10 +11635,14 @@
 
         <div>
           <label class="block text-xs font-semibold text-slate-300 mb-1">Export Format</label>
-          <select x-model="newSchedule.format" class="w-full bg-slate-900 border border-dbx-border rounded px-3 py-1.5 text-xs text-white focus:outline-none focus:border-indigo-500">
+          <select data-testid="sched-format" x-model="newSchedule.format" class="w-full bg-slate-900 border border-dbx-border rounded px-3 py-1.5 text-xs text-white focus:outline-none focus:border-indigo-500">
             <option value="csv">CSV</option>
             <option value="parquet">Parquet</option>
+            <option value="png">Charts in the mail (PNG)</option>
           </select>
+          <p data-testid="sched-png-note" x-show="newSchedule.format === 'png'" class="mt-1 text-[11px] text-slate-400">
+            Bar, line, area, pie, scatter, KPI and table widgets are drawn in the mail (and attached); the other widget types are listed as not shown, with a link to the dashboard.
+          </p>
         </div>
 
         <div class="flex items-center space-x-2">
@@ -20400,6 +20404,7 @@
         // RBAC & Authentication State
         currentUser: null,
         isAuthenticated: false,
+        pendingDashboard: '',          // a dashboard id from /?dashboard=, opened after sign-in
         // Bumped when a sign-out starts and on every sign-in (onUserChanged): a load compares it after its fetch and drops an answer
         // that belongs to an earlier session (a 401 from the revoked session, or the previous user's data). Not shown in the UI.
         authEpoch: 0,
@@ -22841,6 +22846,12 @@
           await Promise.allSettled(tasks);
           if (epoch !== this.authEpoch) return;   // the session changed meanwhile (see above)
           await this.loadCoreData();
+          if (epoch !== this.authEpoch) return;
+          if (this.pendingDashboard && this.isAuthenticated) {
+            const id = this.pendingDashboard;
+            this.pendingDashboard = '';
+            await this.openDashboardApp(id);
+          }
         },
 
         // The rest of what the views need for the signed-in user (the part onUserChanged does not already fetch). Before the API
@@ -25406,6 +25417,12 @@
         },
 
         async initApp() {
+          // a report mail's "Open the dashboard" link (web/email_reports.py): opened once the user is signed in (onUserChanged)
+          const dashLink = new URLSearchParams(window.location.search).get('dashboard');
+          if (dashLink && /^[A-Za-z0-9_.-]{1,100}$/.test(dashLink)) {
+            this.pendingDashboard = dashLink;
+            history.replaceState({}, '', window.location.pathname);
+          }
           this.installSessionWatch();
           this.startVersionWatch();
           await this.checkAuth();
@@ -29583,6 +29600,15 @@
         },
 
         // ==================== SCHEDULED EXPORTS ====================
+
+        scheduleRunText(s) {
+          const errs = s.last_run_errors || [];
+          const titles = errs.map(e => e.title).join(', ');
+          if (s.last_run_status === 'success') return (s.last_run_files || 0) + ' files';
+          if (s.last_run_status === 'partial') return `${errs.length} of ${s.last_run_widgets || errs.length} widgets could not run: ${titles}`;
+          if (s.last_run_status === 'failed') return 'No widget could run: ' + titles;
+          return 'Error';
+        },
 
         async fetchScheduledExports() {
           try {

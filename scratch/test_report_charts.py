@@ -128,7 +128,14 @@ def run(fmt):
     scheduled_exports.load_schedules()
     return scheduled_exports.SCHEDULED_EXPORTS[sid], (email.message_from_string(MAILS[0]) if MAILS else None)
 
+from web import report_charts as _rc
+_render = _rc.render
+def _render_with_refresh(*a, **k):          # the page lists the schedules while a run is going: that reloads the file
+    scheduled_exports.list_schedules()
+    return _render(*a, **k)
+_rc.render = _render_with_refresh
 sched, msg = run("png")
+_rc.render = _render
 check("the png export sent a mail", msg is not None, sched)
 parts = list(msg.walk()) if msg else []
 html = next((p.get_payload(decode=True).decode() for p in parts if p.get_content_type() == "text/html"), "")

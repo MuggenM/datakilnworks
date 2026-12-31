@@ -6367,6 +6367,14 @@ class SchedulePayload(BaseModel):
     email_message: Optional[str] = Field(default=None, max_length=5000)
 
 
+EXPORT_FORMATS = ("csv", "parquet", "png")        # png = the charts drawn in the mail (web/report_charts.py)
+
+
+def _check_export_format(fields: Dict[str, Any]) -> None:
+    if "format" in fields and fields["format"] not in EXPORT_FORMATS:
+        raise HTTPException(status_code=400, detail="format must be csv, parquet or png (charts in the mail)")
+
+
 class ScheduleCreatePayload(SchedulePayload):
     dashboard_id: str
     name: str = Field(min_length=1, max_length=200)
@@ -6397,6 +6405,7 @@ async def create_schedule(payload: ScheduleCreatePayload, current_user: dict = D
     from web.scheduled_exports import create_schedule as create_schedule_func
     _dashboard_level(payload.dashboard_id, current_user, "viewer")
     fields = payload.model_dump(exclude_none=True)
+    _check_export_format(fields)
     _check_schedule_email(fields, {}, current_user, current_user)
     return {"success": True, "schedule_id": create_schedule_func(created_by=current_user["username"], **fields)}
 
@@ -6407,6 +6416,7 @@ async def update_schedule(schedule_id: str, payload: SchedulePayload, current_us
     from web.scheduled_exports import update_schedule as update_schedule_func
     stored = _own_schedule(schedule_id, current_user)
     fields = payload.model_dump(exclude_none=True)
+    _check_export_format(fields)
     if any(f.startswith("email_") for f in fields):
         creator = current_user if stored.get("created_by") == current_user["username"] else (get_user_by_username(stored.get("created_by") or "") or {})
         _check_schedule_email(fields, stored, current_user, creator)

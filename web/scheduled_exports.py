@@ -6,6 +6,7 @@ monthly intervals or custom cron expressions.
 """
 
 import os
+import threading
 import re
 import json
 import time
@@ -78,6 +79,21 @@ def save_schedules():
             json.dump(SCHEDULED_EXPORTS, f, indent=2)
     except Exception as e:
         print(f"Error saving scheduled exports: {e}")
+
+
+_RUN_LOCK = threading.Lock()
+
+
+def _save_run(schedule_id: str, schedule: Dict[str, Any]) -> None:
+    """Store a run's results (last_* and next_run) into the schedules AS THEY ARE NOW. Every list request reloads the file and
+    replaces SCHEDULED_EXPORTS, so the dict a run holds can be stale: saving the global wrote a reloaded copy without the run's
+    results (the list kept showing no run), and saving the run's copy would undo changes made meanwhile."""
+    with _RUN_LOCK:
+        current = load_schedules().get(schedule_id)
+        if current is None:          # deleted while it ran
+            return
+        current.update({k: v for k, v in schedule.items() if k.startswith("last_") or k == "next_run"})
+        save_schedules()
 
 
 def _add_job_to_scheduler(schedule_id: str, schedule: Dict[str, Any]):
@@ -304,7 +320,7 @@ def execute_scheduled_export(schedule_id: str):
             if job and job.next_run_time:
                 schedule["next_run"] = job.next_run_time.strftime("%Y-%m-%d %H:%M:%S")
 
-        save_schedules()
+        _save_run(schedule_id, schedule)
 
         print(f"Successfully exported {len(exported_files)} files for schedule {schedule_id}")
 
@@ -313,7 +329,7 @@ def execute_scheduled_export(schedule_id: str):
         schedule["last_run"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         schedule["last_run_status"] = "error"
         schedule["last_run_error"] = str(e)
-        save_schedules()
+        _save_run(schedule_id, schedule)
 
 
 def _export_to_csv(result: Dict[str, Any], filepath: str):
