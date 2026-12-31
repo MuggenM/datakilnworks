@@ -115,6 +115,16 @@ with sync_playwright() as p:
     page.wait_for_function("() => [...document.querySelectorAll('[data-testid=vlinks-row]')].some(r => r.innerText.includes('pat'))", timeout=20000)
     check("an admin's Everyone's list shows pat's link", True)
     page.keyboard.press("Escape")
+    page.evaluate("() => { const d = Alpine.$data(document.body); d.currentView = 'governance'; d.govTab = 'audit'; d.fetchGovAudit(); }")
+    sel = page.locator("select[x-model=govAuditFilter]")
+    sel.wait_for(state="visible", timeout=20000)
+    opts = sel.locator("option").all_inner_texts()
+    check("the Audit filter offers the volume events", all(x in opts for x in ("VOLUME_DOWNLOAD", "VOLUME_LINK_CREATE", "VOLUME_LINK_USE", "VOLUME_LINK_REVOKE")), opts[-8:])
+    for ev, n in (("VOLUME_LINK_CREATE", 1), ("VOLUME_LINK_USE", 1), ("VOLUME_LINK_REVOKE", 1)):
+        if ev in opts:
+            sel.select_option(ev)
+            page.wait_for_function(f"() => {{ const d = Alpine.$data(document.body); return d.govAudit.length >= {n} && d.govAudit.every(e => e.action === '{ev}'); }}", timeout=20000)
+            check(f"choosing {ev} lists only those events", True)
     sign_in(page, "plain", "plainpass1234")
     open_volume(page)
     check("a plain user sees no Copy link and no Links button", not page.locator("[data-testid=volume-file-link]").first.is_visible()
