@@ -1079,6 +1079,12 @@
                 <span>Two-factor authentication</span>
               </button>
 
+              <button @click="userMenuOpen = false; openDeliveries()" data-testid="menu-deliveries"
+                      class="w-full flex items-center space-x-2 px-3 py-2 rounded text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-dbx-hover transition text-left">
+                <i class="ph ph-paper-plane-tilt text-sm text-indigo-500"></i>
+                <span>Message deliveries</span>
+              </button>
+
               <button @click="userMenuOpen = false; openSessions()" data-testid="menu-sessions"
                       class="w-full flex items-center space-x-2 px-3 py-2 rounded text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-dbx-hover transition text-left">
                 <i class="ph ph-devices text-sm text-sky-500"></i>
@@ -6247,6 +6253,9 @@
                             </button>
 
                             <!-- History -->
+                            <button x-show="alert.can_manage" @click="openDeliveries({ source: 'alert', source_id: alert.id, label: 'alert ' + alert.name })" data-testid="alert-deliveries" class="p-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-dbx-hover/80 dark:hover:bg-dbx-hover text-slate-500 hover:text-slate-800 dark:hover:text-white rounded border border-slate-300 dark:border-dbx-border transition" title="Message deliveries of this alert">
+                              <i class="ph ph-paper-plane-tilt text-xs"></i>
+                            </button>
                             <button @click="openAlertHistory(alert)" class="p-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-dbx-hover/80 dark:hover:bg-dbx-hover text-slate-500 hover:text-slate-800 dark:hover:text-white rounded border border-slate-300 dark:border-dbx-border transition" title="Evaluation Audit History">
                               <i class="ph ph-clock-counter-clockwise text-xs"></i>
                             </button>
@@ -8549,6 +8558,9 @@
                   <button x-show="jobCan(selectedJob, 'manage')" @click="editJob(selectedJob)" data-testid="job-edit" class="px-3 py-1.5 bg-dbx-panel hover:bg-dbx-hover border border-dbx-border text-slate-300 rounded text-xs transition">
                     <i class="ph ph-pencil-simple mr-1"></i>
                     <span>Edit</span>
+                  </button>
+                  <button x-show="jobCan(selectedJob, 'manage')" @click="openDeliveries({ source: 'job', source_id: selectedJob.id, label: 'job ' + selectedJob.name })" data-testid="job-deliveries" title="Message deliveries of this job" class="px-3 py-1.5 bg-dbx-panel hover:bg-dbx-hover border border-dbx-border text-slate-300 rounded text-xs transition flex items-center space-x-1">
+                    <i class="ph ph-paper-plane-tilt"></i><span>Deliveries</span>
                   </button>
                   <button x-show="jobShareable(selectedJob)" @click="openShare('job', selectedJob.id, selectedJob.name)" data-testid="job-share" title="Share with users and groups: View or Run (it always runs with the owner's rights)" class="px-3 py-1.5 bg-dbx-panel hover:bg-dbx-hover border border-dbx-border text-slate-300 rounded text-xs transition flex items-center space-x-1">
                     <i class="ph ph-share-network"></i><span>Share</span>
@@ -11528,6 +11540,9 @@
                 <div class="flex items-center space-x-1">
                   <button @click="toggleScheduleEnabled(schedule)" class="p-1.5 hover:bg-dbx-hover rounded text-slate-400 hover:text-white transition" :title="schedule.enabled ? 'Disable' : 'Enable'">
                     <i class="ph text-sm" :class="schedule.enabled ? 'ph-pause-circle' : 'ph-play-circle'"></i>
+                  </button>
+                  <button @click="openDeliveries({ source: 'export', source_id: schedule.id, label: 'export ' + (schedule.name || schedule.id) })" data-testid="export-deliveries" class="p-1.5 hover:bg-dbx-hover rounded text-slate-400 hover:text-indigo-400 transition" title="Message deliveries of this export">
+                    <i class="ph ph-paper-plane-tilt text-sm"></i>
                   </button>
                   <button @click="triggerScheduleNow(schedule.id)" class="p-1.5 hover:bg-dbx-hover rounded text-slate-400 hover:text-indigo-400 transition" title="Run Now">
                     <i class="ph ph-play text-sm"></i>
@@ -19465,6 +19480,52 @@
   </div>
 
   <!-- Modal: the account holder's own signed-in sessions (server-side sessions, web/sessions.py) -->
+  <!-- Message deliveries (web/deliveries.py): every send attempt the user may see -->
+  <div x-show="dlv.open" x-cloak class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4" @keydown.escape.window="dlv.open = false" data-testid="deliveries-modal">
+    <div class="bg-white dark:bg-dbx-panel border border-slate-200 dark:border-dbx-border rounded-xl shadow-2xl w-full max-w-5xl max-h-[85vh] flex flex-col text-xs text-slate-800 dark:text-slate-200">
+      <div class="flex items-center justify-between px-5 py-3 border-b border-slate-200 dark:border-dbx-border">
+        <div>
+          <h3 class="text-sm font-bold">Message deliveries<span x-show="dlv.label" class="font-normal text-slate-500" x-text="' of ' + dlv.label"></span></h3>
+          <p class="text-[11px] text-slate-500" x-text="(currentUser?.role === 'admin' ? 'Every message the studio tried to send' : 'Messages of your alerts, quality checks, jobs and exports') + ', the last ' + dlv.days + ' days. The text of a message is never kept.'"></p>
+        </div>
+        <button @click="dlv.open = false" class="text-slate-400 hover:text-slate-200"><i class="ph ph-x text-lg"></i></button>
+      </div>
+      <div class="flex flex-wrap items-center gap-2 px-5 py-2 border-b border-slate-200 dark:border-dbx-border">
+        <select x-model="dlv.channel" @change="loadDeliveries()" data-testid="dlv-channel" class="bg-white dark:bg-slate-950 border border-slate-300 dark:border-dbx-border rounded px-2 py-1">
+          <option value="">All channels</option><option value="email">E-mail</option><option value="slack">Slack</option><option value="teams">Teams</option><option value="webhook">Webhook</option>
+        </select>
+        <select x-model="dlv.source" @change="dlv.source_id = ''; dlv.label = ''; loadDeliveries()" data-testid="dlv-source" class="bg-white dark:bg-slate-950 border border-slate-300 dark:border-dbx-border rounded px-2 py-1">
+          <option value="">All sources</option><option value="alert">Alerts</option><option value="quality">Quality checks</option><option value="job">Jobs</option><option value="export">Scheduled exports</option><option value="dashboard_email">Dashboard e-mail</option><option value="manual">Sent by hand</option><option value="portal" x-show="currentUser?.role === 'admin'">Supplier portal</option><option value="unknown">Other</option>
+        </select>
+        <label class="flex items-center gap-1"><input type="checkbox" x-model="dlv.failedOnly" @change="loadDeliveries()" data-testid="dlv-failed"><span>Failed only</span></label>
+        <button x-show="dlv.source_id" @click="dlv.source_id = ''; dlv.label = ''; loadDeliveries()" data-testid="dlv-all-items" class="px-2 py-1 rounded border border-slate-300 dark:border-dbx-border">Show all items</button>
+        <button @click="loadDeliveries()" class="ml-auto px-2 py-1 rounded border border-slate-300 dark:border-dbx-border"><i class="ph ph-arrow-clockwise"></i></button>
+      </div>
+      <div class="flex-1 overflow-auto p-5">
+        <div x-show="dlv.error" class="text-rose-500 mb-2" x-text="dlv.error"></div>
+        <p x-show="dlv.loading" class="text-slate-500 italic" data-testid="dlv-loading">Loading…</p>
+        <div class="overflow-x-auto" x-show="!dlv.loading && dlv.rows.length">
+          <table class="w-full text-left">
+            <thead class="text-[10px] uppercase text-slate-500"><tr><th class="p-2">When</th><th class="p-2">Channel</th><th class="p-2">To</th><th class="p-2">From</th><th class="p-2" x-show="currentUser?.role === 'admin'">Owner</th><th class="p-2">Outcome</th></tr></thead>
+            <tbody>
+              <template x-for="r in dlv.rows" :key="r.id">
+                <tr class="border-t border-slate-100 dark:border-dbx-border" data-testid="dlv-row">
+                  <td class="p-2 whitespace-nowrap" x-text="isoWhen(r.at)"></td>
+                  <td class="p-2" x-text="dlvChannel(r.channel)"></td>
+                  <td class="p-2 break-all" x-text="r.target"></td>
+                  <td class="p-2" x-text="dlvSource(r.source) + (r.source_id ? ' ' + r.source_id : '')"></td>
+                  <td class="p-2" x-show="currentUser?.role === 'admin'" x-text="r.owner || '—'"></td>
+                  <td class="p-2" data-testid="dlv-outcome" :class="r.outcome === 'sent' ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'" x-text="r.outcome === 'sent' ? 'sent' : 'failed: ' + r.reason"></td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+        </div>
+        <p x-show="!dlv.loading && !dlv.rows.length && !dlv.error" class="text-slate-500 italic" data-testid="dlv-empty">No messages.</p>
+      </div>
+    </div>
+  </div>
+
   <div x-show="sess.open" x-cloak class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4" @keydown.escape.window="sess.open = false" data-testid="sessions-modal">
     <div class="bg-white dark:bg-dbx-panel border border-slate-200 dark:border-dbx-border rounded-2xl w-full max-w-2xl shadow-2xl p-5 space-y-4 text-xs max-h-[90vh] overflow-y-auto" @click.outside="sess.open = false">
       <div class="flex items-center justify-between">
@@ -20397,6 +20458,7 @@
         dbtCfg: { open: false, tab: 'profiles.yml', files: { 'profiles.yml': { content: '', orig: '', versions: [] }, 'dbt_project.yml': { content: '', orig: '', versions: [] } }, s3Mounts: [], s3Mount: '', git: { configured: false, connected: false, ahead: 0, behind: 0, unpushed: 0, dirty: false, changes: [], head: null, mode: 'direct', on_base: true, remote_has_base: false, pull_request: null }, gitMsg: '', gitBranchName: '', prTitle: '', prBody: '', gitBusy: false, gitNote: '', gitError: '', settings: null, form: { storage: 'local', schema: '', threads: 2, folders: [] }, applied: [], busy: false, errors: [], warnings: [], ok: null, message: '' },
         cloneModal: { open: false, source: '', schema: '', name: '', catalog: 'warehouse', srcSchema: '', srcTable: '', version: '', replace: false, busy: false, error: '' },
         sess: { open: false, rows: [], busy: false, error: '', idleMinutes: 0 },
+        dlv: { open: false, rows: [], loading: false, error: '', channel: '', source: '', source_id: '', label: '', failedOnly: false, days: 30 },
         atok: { open: false, loaded: false, rows: [], info: {}, busy: false, error: '', name: '', days: '90', password: '', created: '',
                 needsPassword() { return false; } },
         utok: { open: false, user: null, rows: [], busy: false, error: '' },
@@ -22531,6 +22593,34 @@
         },
 
         async openSessions() { this.sess.open = true; this.sess.error = ''; await this.loadSessions(); },
+        async openDeliveries(filter = null) {
+          const f = filter || {};
+          Object.assign(this.dlv, { open: true, channel: '', failedOnly: false, source: f.source || '', source_id: f.source_id || '', label: f.label || '' });
+          await this.loadDeliveries();
+        },
+        async loadDeliveries() {
+          const epoch = this.authEpoch;
+          const p = new URLSearchParams({ limit: '500' });
+          if (this.dlv.channel) p.set('channel', this.dlv.channel);
+          if (this.dlv.source) p.set('source', this.dlv.source);
+          if (this.dlv.source_id) p.set('source_id', this.dlv.source_id);
+          if (this.dlv.failedOnly) p.set('outcome', 'failed');
+          this.dlv.rows = []; this.dlv.loading = true; this.dlv.error = '';
+          try {
+            const res = await fetch('/api/deliveries?' + p.toString());
+            const d = await res.json().catch(() => ({}));
+            if (epoch !== this.authEpoch) return;
+            if (!res.ok) { this.dlv.error = d.detail || 'Could not load the deliveries.'; return; }
+            this.dlv.rows = d.deliveries || [];
+            this.dlv.days = d.days || 30;
+          } catch (e) {
+            this.dlv.error = 'Could not load the deliveries.';
+          } finally {
+            this.dlv.loading = false;
+          }
+        },
+        dlvChannel(c) { return ({ email: 'E-mail', slack: 'Slack', teams: 'Teams', webhook: 'Webhook' })[c] || c; },
+        dlvSource(s) { return ({ alert: 'Alert', quality: 'Quality check', job: 'Job', export: 'Export', dashboard_email: 'Dashboard e-mail', portal: 'Supplier portal', manual: 'Sent by hand', unknown: 'Other' })[s] || s; },
 
         async loadSessions() {
           this.sess.busy = true;
