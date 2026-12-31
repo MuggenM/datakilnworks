@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Scheduled reports with chart images in the page (Playwright, /usr/bin/python3): the export dialog offers "Charts in the mail" (saved
 as png) with a note on what is drawn, a run with a failing widget shows "1 of 2 widgets could not run: <title>" in the schedules list,
-and the mail's link /?dashboard=<id> opens that dashboard after sign-in; zero page errors. Starts its own throwaway studio `rcui` on 8165
+and the mail's link /?dashboard=<id> opens that dashboard after sign-in; zero page errors. Starts its own throwaway studio `rptui` on 8165
 (locally with DOCKER_NETWORK=datakilnworks_default).
     python scratch/verify_report_charts_ui.py"""
 import os, sys, time
@@ -15,7 +15,7 @@ dashboards.save_dashboards_store([{"id": "dash_rc", "name": "Weekly sales", "wid
     {"id": "w1", "type": "bar", "title": "By region", "query": "SELECT * FROM (VALUES ('north', 120), ('south', 80)) t(region, amount)"},
     {"id": "w2", "type": "line", "title": "Broken widget", "query": "SELECT x FROM no_such_table_xyz"}]}])
 """
-BASE, STUDIO = _ui_studio.self_started("rcui", 8165, SETUP)
+BASE, STUDIO = _ui_studio.self_started("rptui", 8165, SETUP)
 FAIL = []
 def check(n, c, d=""):
     print(f"  [{'PASS' if c else 'FAIL'}] {n}" + (f" -> {str(d)[:300]}" if d != "" and not c else ""), flush=True)

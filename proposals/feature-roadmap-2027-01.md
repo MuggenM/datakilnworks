@@ -106,7 +106,10 @@ Built as designed in `docs/superpowers/specs/2026-12-31-volume-download-links-de
 - **Rules:** read-only on the source (a read-only session where the database has one); credentials encrypted like other connections;
   TLS with a pinned CA as for LDAP; quality checks while loading apply. No CDC from transaction logs in this item.
 
-### 3.7 Scheduled reports with real chart images (medium)
+### 3.7 Scheduled reports with real chart images (medium) — done 2027-01-01 (e-mail only)
+
+Built as designed in `docs/superpowers/specs/2027-01-01-report-chart-images-design.md` (matplotlib on the server); Slack and Teams are not
+built (owner decision: e-mail only for now).
 
 - **Now:** a scheduled export with "PNG" sends a CSV file; email is the only channel.
 - **Proposal:** render each chart widget to PNG on the server (headless Chromium is in the CI image, but too heavy for the studio; a

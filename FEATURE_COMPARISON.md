@@ -87,7 +87,7 @@ Snowflake at their scale, and it is not fully compatible with either.
 | Themes and branding | ✅ [Colours, fonts and backgrounds per dashboard; custom account URL][dbx-theme] | Not checked | ⚠️ Title, logo, icon, sign-in message and footer. Dashboards have a light and a dark theme, and your own accent colour and chart palette: organisation-wide or per dashboard, also in the embedded view and the supplier portal (`web/dashboard_style.py`); no own fonts or backgrounds |
 | Forms that write rows | ⚠️ With code in an app (for example Streamlit) † | ⚠️ With code in Streamlit in Snowflake † | ✅ Form and editable-table blocks on app pages, no code: one Delta commit per submit as the viewer (write access, masks and row filters checked), double submits and changed rows refused. Dashboards stay read-only |
 | Embedding | ✅ [Iframe; people without an account in preview][dbx-embed] | Not checked | ⚠️ Iframe, only for signed-in users with access |
-| Reports by email on a schedule | ✅ [Email, Slack and Teams][dbx-export] | Not checked | ⚠️ Email with exported files, set up by admins and power users. "PNG" sends a CSV file. Before this revision, creating an export in the studio failed |
+| Reports by email on a schedule | ✅ [Email, Slack and Teams][dbx-export] | Not checked | ⚠️ Email only, set up by admins and power users: exported files (CSV / Parquet) or the charts drawn as pictures in the mail (*Charts in the mail*: bar, line, area, pie, scatter, KPI and table; other widget types are listed as not shown, with a link to the dashboard), in the dashboard's colours, as the creator's governed result; a widget that could not run is named in the mail and in the list. No Slack or Teams |
 
 ## 4. Notebooks and development
 
