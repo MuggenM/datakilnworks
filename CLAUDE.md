@@ -484,6 +484,17 @@ docker compose exec datakilnworks-studio python scratch/test_sql_native_inferenc
   own text stays in the runner log. `MODEL_PICKLE_LOADING` is gone (ignored, logged); `MODEL_RUNNER=off` (Helm) = "the model runner is
   not available". scikit-learn, xgboost-cpu and lightgbm are in the image. Tests: `scratch/test_model_runner.py` (worker, runner,
   client), `scratch/test_model_runner_compose.py` (host: the service's lockdown in `docker compose config`).
+  **Idle endpoints** (design `docs/superpowers/specs/2026-12-31-idle-model-endpoints-design.md`): a worker is stopped after its own limit
+  without a call (`/predict` takes `idle_seconds`: absent = keep the worker's, null = the runner's `MODEL_RUNNER_IDLE_SECONDS`, 0 = never
+  for idleness; a new, shorter limit wakes the idle loop), the call that started a worker gets `cold_start_s`, `GET /status` (token) lists
+  loaded SHA-256s with idle seconds and limit, never paths or uids. Studio: `serving_endpoints.idle_stop_minutes` (NULL default, 0 off,
+  1..1440), `last_cold_start_s/_at`; `score_model` refuses a PAUSED endpoint (`state` STOPPED) before anything is opened, on every path
+  (score route, SQL functions, notebooks); `create_or_update_serving_endpoint` changes only the fields sent (`clean_endpoint_settings`:
+  a state toggle used to reset stage and version); the models list adds `serving_endpoint.runtime` (formula | running | stopped | unknown,
+  `add_runtimes`, one `model_runner_client.status()` call, in a worker thread). UI: `ep-status`, `ep-detail`, `ep-idle`, `ep-toggle`,
+  `ep-cold`, `score-cold` (the card's fixed "Avg Latency ~1.4 ms" was no measurement and is gone). Tests: `section_idle` of
+  `test_model_runner.py`, `scratch/test_idle_endpoints.py`, `scratch/verify_idle_endpoints_ui.py` (`ieui` on 8164, copies the checkout's
+  runner into the studio and starts it there; `_ui_studio.self_started(..., env=)`).
   **Invented sample data is marked too** (`experiments._label_samples`, at every start, only while it still matches what was seeded):
   traces and runs are named `DEMO: ...`, tagged `demo`, and neither they nor the sample ratings name a real account. The demo
   experiments have their own names: they used to add runs to a user's experiment of the same name. The sample traces are added only

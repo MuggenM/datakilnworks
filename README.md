@@ -365,7 +365,10 @@ docker compose up -d
 * **In-Process HTTP Scoring Endpoint**:
   - Real-time scoring endpoint (`POST /api/models/{name}/score`): the studio passes the model file to the `model-runner` container and never loads it itself.
   - Flexible payload formats: Pandas-compatible DataFrame records (`{"dataframe_records": [...]}`), split format (`{"dataframe_split": {"columns": [...], "data": [...]}}`), `{"inputs": [...]}` or `{"instances": [...]}`, always with the names of the inputs.
-  - Serving lifecycle toggle: One-click Start/Pause endpoint controls with live request counters and moving average latency gauges.
+  - Serving lifecycle: *Pause Endpoint* refuses every call (score URL, SQL model functions, notebooks) until *Start Endpoint*; a request counter.
+  - Stop when idle: the model is loaded on the first call and stopped after a time without calls (per endpoint: the default 10 min, 5, 30,
+    60 min or off); the next call starts it again and reports `cold_start_s`. The card shows Running / Stopped when idle / Paused and the
+    last cold start.
 * **Interactive In-Studio Scoring Playground**:
   - Test inference queries interactively without leaving Data Kiln Works.
   - 1-click test scenario presets (e.g. *High Risk Attrition*, *Low Risk / Retained*, *Imminent Failure*, *Healthy Machine*).

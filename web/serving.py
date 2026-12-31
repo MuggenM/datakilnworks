@@ -109,6 +109,10 @@ def init_serving_db():
             );
         """)
         conn.execute("CREATE INDEX IF NOT EXISTS idx_ep_model ON serving_endpoints(model_name);")
+        have = {r[1] for r in conn.execute("PRAGMA table_info(serving_endpoints)")}
+        for col, typ in (("idle_stop_minutes", "INTEGER"), ("last_cold_start_s", "REAL"), ("last_cold_start_at", "TEXT")):
+            if col not in have:
+                conn.execute(f"ALTER TABLE serving_endpoints ADD COLUMN {col} {typ} DEFAULT NULL")
 
         # Check if seed models exist; if not, seed them
         cursor = conn.execute("SELECT COUNT(*) FROM registered_models;")
@@ -788,17 +792,49 @@ def get_serving_endpoint(endpoint_id_or_name: str) -> Optional[Dict[str, Any]]:
         return dict(row) if row else None
 
 
+ENDPOINT_STATES = ("READY", "STOPPED")          # STOPPED = paused: every call is refused
+IDLE_MINUTES_MAX = 1440
+_KEEP = object()
+
+
+def clean_endpoint_settings(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """The fields of a serving POST that were sent, checked (ValueError with the reason). A field that is not sent is kept."""
+    out: Dict[str, Any] = {}
+    if "state" in payload:
+        if payload["state"] not in ENDPOINT_STATES:
+            raise ValueError("state must be READY or STOPPED")
+        out["state"] = payload["state"]
+    if "idle_stop_minutes" in payload:
+        m = payload["idle_stop_minutes"]
+        if m is not None and (type(m) is not int or not 0 <= m <= IDLE_MINUTES_MAX):
+            raise ValueError(f"idle_stop_minutes must be empty (the default), 0 (off) or a whole number of minutes up to {IDLE_MINUTES_MAX}")
+        out["idle_stop_minutes"] = m
+    if "stage" in payload:
+        if not isinstance(payload["stage"], str) or not payload["stage"].strip() or len(payload["stage"]) > 50:
+            raise ValueError("stage must be a short name")
+        out["stage"] = payload["stage"]
+    if "version" in payload:
+        ver = payload["version"]
+        if ver is not None and (type(ver) is not int or ver < 1):
+            raise ValueError("version must be a positive whole number or empty")
+        out["version"] = ver
+    return out
+
+
 def create_or_update_serving_endpoint(
     model_name: str,
-    stage: str = "Production",
-    version: Optional[int] = None,
-    state: str = "READY",
-    endpoint_name: Optional[str] = None
+    stage: Any = _KEEP,
+    version: Any = _KEEP,
+    state: Any = _KEEP,
+    endpoint_name: Optional[str] = None,
+    idle_stop_minutes: Any = _KEEP,
 ) -> Dict[str, Any]:
+    """Creates the model's endpoint (READY, Production, the champion, the runner's idle default) or changes only the fields given."""
     init_serving_db()
     now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     ep_name = endpoint_name or f"{model_name.replace('_', '-')}-service"
     ep_id = f"ep_{uuid.uuid4().hex[:8]}"
+    given = {k: v for k, v in (("stage", stage), ("version", version), ("state", state), ("idle_stop_minutes", idle_stop_minutes)) if v is not _KEEP}
 
     with get_db() as conn:
         existing = conn.execute(
@@ -807,18 +843,17 @@ def create_or_update_serving_endpoint(
         ).fetchone()
 
         if existing:
-            conn.execute("""
-                UPDATE serving_endpoints
-                SET stage = ?, version = ?, state = ?, updated_at = ?
-                WHERE endpoint_id = ?;
-            """, (stage, version, state, now_str, existing["endpoint_id"]))
             ep_id = existing["endpoint_id"]
+            sets = ", ".join(f"{k} = ?" for k in given)
+            conn.execute(f"UPDATE serving_endpoints SET {sets + ', ' if sets else ''}updated_at = ? WHERE endpoint_id = ?;",
+                         (*given.values(), now_str, ep_id))
         else:
+            row = {"stage": "Production", "version": None, "state": "READY", "idle_stop_minutes": None, **given}
             conn.execute("""
                 INSERT INTO serving_endpoints (
-                    endpoint_id, name, model_name, version, stage, state, request_count, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?);
-            """, (ep_id, ep_name, model_name, version, stage, state, now_str, now_str))
+                    endpoint_id, name, model_name, version, stage, state, idle_stop_minutes, request_count, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?);
+            """, (ep_id, ep_name, model_name, row["version"], row["stage"], row["state"], row["idle_stop_minutes"], now_str, now_str))
 
     return get_serving_endpoint(ep_id)
 
@@ -918,7 +953,7 @@ def _plain(value: Any) -> Any:
 
 
 def _score_with_trained_model(opened: Any, records: List[Dict[str, Any]], selected_version: Dict[str, Any],
-                              explain: bool = False) -> List[Dict[str, Any]]:
+                              explain: bool = False, idle_seconds: Any = None) -> Tuple[List[Dict[str, Any]], Optional[float]]:
     """The model's own predictions from the model runner, or PredictionError. Only what the model itself returns: a probability comes
     from predict_proba (a decision value is none), and without one there is no confidence and no alert level. With `explain` each
     prediction also carries its SHAP explanation (computed in the runner's worker; refused there with a fixed text)."""
@@ -928,7 +963,7 @@ def _score_with_trained_model(opened: Any, records: List[Dict[str, Any]], select
     if isinstance(selected_version.get("signature"), dict):
         inputs = selected_version["signature"].get("inputs")
         names = [i["name"] for i in inputs if isinstance(i, dict) and "name" in i] if isinstance(inputs, list) else None
-    answer = model_runner_client.predict(opened, records, names or None, explain=explain)
+    answer = model_runner_client.predict(opened, records, names or None, explain=explain, idle_seconds=idle_seconds)
     _require_inputs(records, answer["features"] or names or list(dict.fromkeys(k for rec in records for k in rec)))
     preds, probs = answer["predictions"], answer["probabilities"]
 
@@ -961,7 +996,7 @@ def _score_with_trained_model(opened: Any, records: List[Dict[str, Any]], select
             contributions.sort(key=lambda c: abs(c["contribution"]), reverse=True)
             results[-1]["explanation"] = {"base_value": float(e["base"]), "measure": e["measure"], "class": e["class"],
                                           "contributions": contributions}
-    return results
+    return results, answer.get("cold_start_s")
 
 
 def _demo_predictions(name: str, records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -993,6 +1028,50 @@ def _demo_predictions(name: str, records: List[Dict[str, Any]]) -> List[Dict[str
     return out
 
 
+def _endpoint_of(model_name: str) -> Optional[Dict[str, Any]]:
+    with get_db() as conn:
+        row = conn.execute("SELECT * FROM serving_endpoints WHERE model_name = ?;", (model_name,)).fetchone()
+    return dict(row) if row else None
+
+
+def endpoint_runtime(model_name: str, loaded: Optional[Dict[str, Dict[str, float]]]) -> Dict[str, Any]:
+    """Whether the model behind an endpoint is loaded in the model runner, from one status() answer (`loaded`, None = the runner did not
+    answer): formula (a sample model: nothing to load), running (last_call_s, idle_limit_s), stopped (the next call starts it), unknown."""
+    from web import model_runner_client
+    model, version = resolve_model_and_version(model_name)
+    if not model or not version:
+        return {"state": "stopped"}
+    try:
+        opened = _open_model_artifact(version, model["name"])
+    except Exception:
+        opened = None
+    if opened is None:
+        return {"state": "formula" if (model["name"], version.get("run_id")) in DEMO_VERSIONS else "stopped"}
+    if loaded is None:
+        opened.close()
+        return {"state": "unknown"}
+    with opened:
+        info = loaded.get(model_runner_client.sha_of(opened))
+    if info is None:
+        return {"state": "stopped"}
+    return {"state": "running", "last_call_s": info.get("idle_s"), "idle_limit_s": info.get("idle_limit_s")}
+
+
+def add_runtimes(models: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Adds serving_endpoint.runtime to every model with an endpoint (one status call to the runner; blocking: call it in a thread)."""
+    from web import model_runner_client
+    with_ep = [m for m in models if m.get("serving_endpoint")]
+    if with_ep:
+        loaded = model_runner_client.status()
+        for m in with_ep:
+            try:
+                m["serving_endpoint"]["runtime"] = endpoint_runtime(m["name"], loaded)
+            except Exception as e:
+                logger.debug(f"endpoint runtime of {m.get('name')}: {e}")
+                m["serving_endpoint"]["runtime"] = {"state": "unknown"}
+    return models
+
+
 def score_model(
     model_name: str,
     payload: Dict[str, Any],
@@ -1012,6 +1091,11 @@ def score_model(
 
     # Use canonized model name for telemetry and feature scoring
     clean_model_name = model["name"]
+    ep = _endpoint_of(clean_model_name)
+    if ep and ep.get("state") == "STOPPED":
+        raise PredictionError(f"the endpoint for {clean_model_name} is paused")
+    idle_seconds = None if not ep else "default" if ep.get("idle_stop_minutes") is None else int(ep["idle_stop_minutes"]) * 60
+    cold_start_s = None
 
     if "dataframe_split" in payload:
         split = payload["dataframe_split"]
@@ -1035,7 +1119,7 @@ def score_model(
         raise PredictionError("no model file was found for this version")
     else:
         with opened:
-            predictions = _score_with_trained_model(opened, records, selected_version, explain)
+            predictions, cold_start_s = _score_with_trained_model(opened, records, selected_version, explain, idle_seconds)
 
     elapsed_ms = round((time.perf_counter() - start_time) * 1000, 2)
     now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -1048,6 +1132,9 @@ def score_model(
                 SET request_count = request_count + ?, last_served_at = ?
                 WHERE model_name = ?;
             """, (len(records), now_str, clean_model_name))
+            if cold_start_s is not None:
+                conn.execute("UPDATE serving_endpoints SET last_cold_start_s = ?, last_cold_start_at = ? WHERE model_name = ?;",
+                             (cold_start_s, now_str, clean_model_name))
     except Exception as e:
         logger.debug(f"Telemetry update notice: {e}")
 
@@ -1063,5 +1150,6 @@ def score_model(
         "algorithm": selected_version.get("algorithm"),
         "latency_ms": elapsed_ms,
         "served_at": now_str,
-        "record_count": len(predictions)
+        "record_count": len(predictions),
+        "cold_start_s": cold_start_s,
     }

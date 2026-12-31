@@ -116,7 +116,8 @@ EXPLAIN_MAX_ROWS = 256          # rows per explanation request: each one gets th
 EXPLAIN_MAX_VALUES = 60_000     # rows x inputs per request: ~1.5 MB of contributions, far below the runner's 8 MB answer limit
 
 
-def predict(opened, records: List[Dict[str, Any]], columns: Optional[List[str]], explain: bool = False) -> Dict[str, Any]:
+def predict(opened, records: List[Dict[str, Any]], columns: Optional[List[str]], explain: bool = False,
+            idle_seconds: Any = None) -> Dict[str, Any]:
     """{"predictions", "probabilities", "features", "explanations", "explain_inputs"} from the runner, or PredictionError. The two
     explanation keys are None unless `explain` (ai_explain: SHAP contributions, computed in the runner's worker). Explanations are
     asked for in parts (EXPLAIN_MAX_ROWS, EXPLAIN_MAX_VALUES): a notebook sends 2,048 rows at once, and 300 inputs of them are
@@ -125,18 +126,20 @@ def predict(opened, records: List[Dict[str, Any]], columns: Optional[List[str]],
         width = max(1, len(columns) if columns else max((len(r) for r in records), default=1))
         step = max(1, min(EXPLAIN_MAX_ROWS, EXPLAIN_MAX_VALUES // width))
         if len(records) > step:
-            parts = [_predict_once(opened, records[i:i + step], columns, True, offset=i) for i in range(0, len(records), step)]
+            parts = [_predict_once(opened, records[i:i + step], columns, True, offset=i, idle_seconds=idle_seconds) for i in range(0, len(records), step)]
             if any(pt["explain_inputs"] != parts[0]["explain_inputs"] for pt in parts):
                 raise _error("the model failed: it returned no usable explanation")
             probs = [pt["probabilities"] for pt in parts]
             return {"predictions": [v for pt in parts for v in pt["predictions"]],
                     "probabilities": None if any(p is None for p in probs) else [row for p in probs for row in p],
                     "features": parts[0]["features"], "explain_inputs": parts[0]["explain_inputs"],
-                    "explanations": [e for pt in parts for e in pt["explanations"]]}
-    return _predict_once(opened, records, columns, explain)
+                    "explanations": [e for pt in parts for e in pt["explanations"]],
+                    "cold_start_s": next((pt["cold_start_s"] for pt in parts if pt["cold_start_s"] is not None), None)}
+    return _predict_once(opened, records, columns, explain, idle_seconds=idle_seconds)
 
 
-def _predict_once(opened, records: List[Dict[str, Any]], columns: Optional[List[str]], explain: bool, offset: int = 0) -> Dict[str, Any]:
+def _predict_once(opened, records: List[Dict[str, Any]], columns: Optional[List[str]], explain: bool, offset: int = 0,
+                  idle_seconds: Any = None) -> Dict[str, Any]:
     if not enabled():
         raise _error(NOT_AVAILABLE)
     limit = max_model_mb()
@@ -153,6 +156,8 @@ def _predict_once(opened, records: List[Dict[str, Any]], columns: Optional[List[
     body = {"sha256": sha, "records": records, "columns": columns}
     if explain:
         body["explain"] = True
+    if idle_seconds is not None:          # "default" = null: the runner's own limit; a number = the endpoint's
+        body["idle_seconds"] = None if idle_seconds == "default" else int(idle_seconds)
     try:
         payload = json.dumps(body, default=_jsonable).encode()
     except (TypeError, ValueError) as e:
@@ -201,4 +206,40 @@ def _predict_once(opened, records: List[Dict[str, Any]], columns: Optional[List[
                         and all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in e["values"] + [e.get("base")])
                         and e.get("measure") in ("prediction", "probability", "log-odds", "raw score") for e in explanations)):
             raise _error("the model failed: it returned no usable explanation")
-    return {"predictions": preds, "probabilities": probs, "features": feats, "explanations": explanations, "explain_inputs": inputs}
+    cold = answer.get("cold_start_s")
+    cold = cold if isinstance(cold, (int, float)) and not isinstance(cold, bool) and math.isfinite(cold) and cold >= 0 else None
+    return {"predictions": preds, "probabilities": probs, "features": feats, "explanations": explanations, "explain_inputs": inputs,
+            "cold_start_s": cold}
+
+
+def sha_of(opened) -> str:
+    """The SHA-256 the runner knows the opened model file by."""
+    return _sha_for(opened)
+
+
+STATUS_TIMEOUT = 2.0
+
+
+def status() -> Optional[Dict[str, Dict[str, float]]]:
+    """{sha256: {"idle_s", "idle_limit_s"}} of the models the runner has loaded, or None when it cannot be asked. A short timeout:
+    the models list calls it (in a worker thread)."""
+    if not enabled():
+        return None
+    sock, token = _socket(), _token()
+    if not os.path.exists(sock) or not token:
+        return None
+    import httpx
+    try:
+        with httpx.Client(transport=httpx.HTTPTransport(uds=sock), base_url="http://model-runner", timeout=STATUS_TIMEOUT) as c:
+            r = c.get("/status", headers={"Authorization": f"Bearer {token}"})
+        workers = r.json().get("workers") if r.status_code == 200 else None
+    except (httpx.HTTPError, OSError, ValueError, AttributeError):
+        return None
+    if not isinstance(workers, list):
+        return None
+    out: Dict[str, Dict[str, float]] = {}
+    for w in workers:
+        if isinstance(w, dict) and isinstance(w.get("sha256"), str) and len(w["sha256"]) == 64:
+            out[w["sha256"]] = {k: float(w[k]) for k in ("idle_s", "idle_limit_s")
+                                if isinstance(w.get(k), (int, float)) and not isinstance(w.get(k), bool)}
+    return out

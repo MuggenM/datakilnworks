@@ -10134,9 +10134,9 @@ async def test_mount_endpoint(payload: Dict[str, Any], current_user: Dict[str, A
 
 @app.get("/api/2.0/mlflow/registered-models")
 async def list_registered_models_endpoint():
-    from web.serving import list_registered_models
+    from web.serving import add_runtimes, list_registered_models
     try:
-        models = list_registered_models()
+        models = await asyncio.to_thread(lambda: add_runtimes(list_registered_models()))
         return {"registered_models": models}
     except Exception as e:
         logger.error(f"Error listing registered models: {e}")
@@ -10316,19 +10316,18 @@ async def list_serving_endpoints_api():
 
 @app.post("/api/models/{name}/serving")
 async def configure_model_serving_endpoint(name: str, payload: Dict[str, Any], current_user: Dict[str, Any] = Depends(require_role(["admin", "power_user"]))):
-    from web.serving import create_or_update_serving_endpoint
+    from web.serving import clean_endpoint_settings, create_or_update_serving_endpoint, resolve_model_and_version
     try:
-        stage = payload.get("stage", "Production")
-        version = payload.get("version")
-        state = payload.get("state", "READY")
-        ep = create_or_update_serving_endpoint(
-            model_name=name,
-            stage=stage,
-            version=int(version) if version is not None else None,
-            state=state,
-            endpoint_name=payload.get("endpoint_name")
-        )
+        settings = clean_endpoint_settings(payload if isinstance(payload, dict) else {})
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    try:
+        if not resolve_model_and_version(name)[0]:
+            raise HTTPException(status_code=404, detail=f"Model '{name[:100]}' not found.")
+        ep = create_or_update_serving_endpoint(model_name=name, endpoint_name=payload.get("endpoint_name"), **settings)
         return {"endpoint": ep}
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error configuring model serving: {e}")
         raise HTTPException(status_code=400, detail=str(e))

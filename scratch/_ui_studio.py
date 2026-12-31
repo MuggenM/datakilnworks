@@ -119,14 +119,14 @@ def _stop_and_report(st):
         st.stop()
 
 
-def self_started(name, port, setup=""):
+def self_started(name, port, setup="", env=None):
     """A self-contained browser script's studio: GIT_UI_URL = one you started and prepared yourself (returns (url, None)); otherwise a
     throwaway one on `port` (network DOCKER_NETWORK, else Docker's default bridge), `setup` (Python, after _PRELUDE) run inside it, and
     removed when the script exits (its log printed when the script failed: pass `failed`, a callable). Exits 1 when it does not start."""
     import atexit
     if os.getenv("GIT_UI_URL"):
         return os.environ["GIT_UI_URL"].rstrip("/"), None
-    st = Studio(name, port=port, network=os.getenv("DOCKER_NETWORK") or None)
+    st = Studio(name, env=env, port=port, network=os.getenv("DOCKER_NETWORK") or None)
     if not st.start():
         print("the throwaway studio did not start:\n" + st.logs()); st.stop(); sys.exit(1)
     atexit.register(_stop_and_report, st)

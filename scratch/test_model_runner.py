@@ -718,6 +718,64 @@ def section_explain_runner():
         stop()
 
 
+def section_idle():
+    """Stop when idle, per model: each call may carry the endpoint's limit (idle_seconds), the runner stops each worker after its own limit
+    (0 = never for idleness), a call that started the worker says how long that took (cold_start_s), and /status lists what is loaded."""
+    print("== idle", flush=True)
+    from sklearn.linear_model import LinearRegression, LogisticRegression
+    sock, tok, stop = start_runner(os.path.join(TMP, "ri"), MODEL_RUNNER_IDLE_SECONDS="600")
+    try:
+        c = client(sock)
+        H = {"Authorization": f"Bearer {tok}"}
+        a = open(dump(LogisticRegression().fit(X, Y), "i_a.pkl"), "rb").read()
+        b = open(dump(LinearRegression().fit(X, Y), "i_b.pkl"), "rb").read()
+        d = open(dump(LogisticRegression(C=0.5).fit(X, Y), "i_d.pkl"), "rb").read()
+        sha_a, sha_b, sha_d = (hashlib.sha256(x).hexdigest() for x in (a, b, d))
+        def call(data, idle):
+            sha = hashlib.sha256(data).hexdigest()
+            body = {"sha256": sha, "records": REC, "columns": None}
+            if idle is not None:
+                body["idle_seconds"] = idle
+            r = post(c, tok, body)
+            if r.status_code == 409:
+                upload(c, tok, sha, data)
+                r = post(c, tok, body)
+            return r
+        check("status needs the token", c.get("/status").status_code == 401)
+        check("status: nothing loaded yet", c.get("/status", headers=H).json() == {"workers": []}, c.get("/status", headers=H).text)
+        r1 = call(a, 2)
+        cs = r1.json().get("cold_start_s")
+        check("cold_start_s on the call that started the worker", r1.status_code == 200 and isinstance(cs, (int, float)) and 0 <= cs < 120, (r1.status_code, r1.text[:200]))
+        r2 = call(a, 2)
+        check("...and not on the next call", r2.status_code == 200 and r2.json().get("cold_start_s") is None, r2.text[:200])
+        check("a never-stop worker (0)", call(b, 0).status_code == 200)
+        check("a worker with the runner's default (600 s)", call(d, None).status_code == 200)
+        st = c.get("/status", headers=H).json()["workers"]
+        by = {w["sha256"]: w for w in st}
+        check("status lists the three models with their limits and nothing else",
+              set(by) == {sha_a, sha_b, sha_d} and all(set(w) == {"sha256", "idle_s", "idle_limit_s"} for w in st)
+              and by[sha_a]["idle_limit_s"] == 2 and by[sha_b]["idle_limit_s"] == 0 and by[sha_d]["idle_limit_s"] == 600
+              and all(isinstance(w["idle_s"], (int, float)) and w["idle_s"] >= 0 for w in st), st)
+        deadline = time.time() + 20
+        while time.time() < deadline and sha_a in {w["sha256"] for w in c.get("/status", headers=H).json()["workers"]}:
+            time.sleep(0.5)
+        left = {w["sha256"] for w in c.get("/status", headers=H).json()["workers"]}
+        check("the 2 s worker is stopped after its own limit", sha_a not in left, left)
+        check("...the never-stop and the default workers stay", {sha_b, sha_d} <= left, left)
+        r3 = call(a, 2)
+        check("the next call starts it again: cold start reported", r3.status_code == 200 and isinstance(r3.json().get("cold_start_s"), (int, float)), r3.text[:200])
+        r4 = call(d, 1)
+        check("a later call's limit replaces the worker's", c.get("/status", headers=H).json()["workers"] and
+              {w["sha256"]: w["idle_limit_s"] for w in c.get("/status", headers=H).json()["workers"]}.get(sha_d) == 1, r4.text[:100])
+        post(c, tok, {"sha256": sha_d, "records": REC, "columns": None, "idle_seconds": None})
+        check("idle_seconds null = back to the runner's default", {w["sha256"]: w["idle_limit_s"] for w in c.get("/status", headers=H).json()["workers"]}.get(sha_d) == 600)
+        for bad in (-1, 86401, 1.5, "10", True):
+            r = post(c, tok, {"sha256": sha_b, "records": REC, "columns": None, "idle_seconds": bad})
+            check(f"idle_seconds {bad!r} is refused (422)", r.status_code == 422, (r.status_code, r.text[:120]))
+    finally:
+        stop()
+
+
 def ask_x(c, tok, data, records):
     sha = hashlib.sha256(data).hexdigest()
     r = post(c, tok, {"sha256": sha, "records": records, "columns": None, "explain": True})
@@ -727,7 +785,7 @@ def ask_x(c, tok, data, records):
     return r
 
 
-SECTIONS = {"worker": section_worker, "explain_worker": section_explain_worker, "explain_runner": section_explain_runner, "runner": section_runner, "pool": section_pool, "client": section_client}
+SECTIONS = {"worker": section_worker, "explain_worker": section_explain_worker, "explain_runner": section_explain_runner, "runner": section_runner, "pool": section_pool, "client": section_client, "idle": section_idle}
 for name, fn in SECTIONS.items():
     if len(sys.argv) > 1 and name not in sys.argv[1:]: continue
     fn()

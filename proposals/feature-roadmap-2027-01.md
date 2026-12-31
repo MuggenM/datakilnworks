@@ -124,7 +124,10 @@ Built as designed in `docs/superpowers/specs/2026-12-31-delivery-history-design.
 - **Proposal:** one table of delivery attempts (time, channel, target id, source: alert / job / export / portal, outcome, error class;
   never the message text), shown to admins in Settings and to an owner for their own alerts, jobs and exports; kept 30 days.
 
-### 3.9 Stop idle model endpoints (small)
+### 3.9 Stop idle model endpoints (small) — done 2026-12-31
+
+Built as in `docs/superpowers/specs/2026-12-31-idle-model-endpoints-design.md`. The runner already stopped idle workers for all models alike; added: a limit per endpoint, the cold start in the answer, the state on the card, and a paused endpoint now refuses calls (owner decision; before, pausing changed only the label).
+
 
 - **Now:** an endpoint's state can be changed by hand; the runner keeps a worker per model file until it needs the slot.
 - **Proposal:** `idle_stop_minutes` per endpoint (default off); the runner stops the worker when no call came in that time, the next call
