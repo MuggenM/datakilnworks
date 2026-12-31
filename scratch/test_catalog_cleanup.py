@@ -104,6 +104,37 @@ try:
           (res.get("error"), got))
     res = genie.execute_genie_sql("SELECT count(*) AS n FROM saleslab.dbo.orders", principal=auth.get_user_by_username("pat"))
     check("...and still refuses someone without access to it", not res.get("rows") and res.get("error"), (res.get("rows"), res.get("error")))
+    print("5. self-refreshing views in a deleted catalog")
+    r = PAT.post("/api/catalogs", json={"name": "View lab", "id": "viewlab"})
+    check("pat creates catalog viewlab", r.status_code == 200, r.text[:200])
+    d = sql(PAT, "CREATE TABLE viewlab.dbo.src AS SELECT * FROM (VALUES (1, 'a'), (2, 'b')) v(id, k)")
+    check("...a table", d["_ok"], err(d))
+    d = sql(PAT, "CREATE MATERIALIZED VIEW viewlab.dbo.v REFRESH EVERY '1 hours' AS SELECT k, count(*) AS n FROM viewlab.dbo.src GROUP BY k")
+    check("...and a self-refreshing view on it", d["_ok"], err(d))
+    from web import mviews, workflow
+    view = mviews.get("viewlab", "dbo", "v")
+    check("setup: the view and its refresh job exist", view is not None and workflow.get_job(mviews.job_id_for(view["id"])) is not None)
+    mviews._RUNNING.add(view["id"])                         # as if its refresh were running right now
+    try:
+        r = PAT.delete("/api/catalogs/viewlab")
+        check("while it refreshes, deleting the catalog is refused (409)", r.status_code == 409, (r.status_code, r.text[:200]))
+        check("...and nothing changed (catalog, folder, view, job)", "viewlab" in [c["id"] for c in ADMIN.get("/api/catalogs").json().get("catalogs", [])]
+              and os.path.isdir(os.path.join(CATS, "viewlab", "dbo", "src")) and mviews.get("viewlab", "dbo", "v") is not None
+              and workflow.get_job(mviews.job_id_for(view["id"])) is not None)
+    finally:
+        mviews._RUNNING.discard(view["id"])
+    r = PAT.delete("/api/catalogs/viewlab")
+    check("afterwards pat deletes the catalog", r.status_code == 200, r.text[:200])
+    check("its self-refreshing view is gone", mviews.get("viewlab", "dbo", "v") is None and not [v for v in mviews.list_all() if v["catalog"] == "viewlab"])
+    check("...and so is its refresh job", workflow.get_job(mviews.job_id_for(view["id"])) is None)
+    check("...and the folder", not os.path.exists(os.path.join(CATS, "viewlab")))
+    from web.governance import store as _store
+    c = _store.get_db()
+    try:
+        acts = [a for (a,) in c.execute("SELECT action FROM governance_audit WHERE action = 'MVIEW_DROP' AND object LIKE 'viewlab.%'").fetchall()]
+    finally:
+        c.close()
+    check("the view's removal is audited", acts == ["MVIEW_DROP"], acts)
 except BaseException:
     import traceback
     traceback.print_exc()

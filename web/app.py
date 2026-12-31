@@ -2446,16 +2446,25 @@ async def delete_catalog_endpoint(cat_id: str, request: Request):
         raise HTTPException(status_code=403, detail=detail)
 
     # the catalog's own folder goes with it (it used to stay, and a NEW catalog of the same id, anyone's, read the old tables):
-    # moved aside first in one rename, so a failure deletes nothing, then removed after the catalog's grants, tags and definitions
+    # moved aside first in one rename, so a failure deletes nothing, then removed after the catalog's grants, tags and definitions.
+    # Its self-refreshing views go too (their jobs kept refreshing into a catalog that no longer existed); while one of them
+    # refreshes, nothing is deleted: its write would bring the folder back.
+    from web import mviews as _mviews
     try:
-        moved = warehouses_mod.move_catalog_folder_aside(warehouses_mod.get_catalog(cat_id))
-    except OSError as e_move:
-        logger.warning(f"Could not move the folder of catalog '{cat_id}' aside: {e_move}")
-        raise HTTPException(status_code=500, detail=f"The folder of catalog '{cat_id}' could not be removed; nothing was deleted.")
-    ok = delete_catalog(cat_id)
-    if not ok:
-        warehouses_mod.put_catalog_folder_back(moved, cat_id)
-        raise HTTPException(status_code=400, detail="Cannot delete default catalog or catalog not found")
+        with _mviews.catalog_views_held(cat_id) as cat_views:
+            try:
+                moved = warehouses_mod.move_catalog_folder_aside(warehouses_mod.get_catalog(cat_id))
+            except OSError as e_move:
+                logger.warning(f"Could not move the folder of catalog '{cat_id}' aside: {e_move}")
+                raise HTTPException(status_code=500, detail=f"The folder of catalog '{cat_id}' could not be removed; nothing was deleted.")
+            ok = delete_catalog(cat_id)
+            if not ok:
+                warehouses_mod.put_catalog_folder_back(moved, cat_id)
+                raise HTTPException(status_code=400, detail="Cannot delete default catalog or catalog not found")
+            _mviews.drop_catalog_views(cat_views, current_user.get("username", "system"))
+    except _mviews.MviewConflict:
+        raise HTTPException(status_code=409, detail=f"A self-refreshing view in catalog '{cat_id}' is refreshing right now; nothing was "
+                                                    "deleted. Try again when it is done.")
 
     try:
         delete_all_catalog_permissions(cat_id)

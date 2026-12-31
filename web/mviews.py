@@ -766,6 +766,25 @@ def delete_job(vid: str) -> None:
         logger.warning("could not delete the job of view %s: %s", vid, type(exc).__name__)
 
 
+@contextlib.contextmanager
+def catalog_views_held(catalog: str):
+    """Holds the slot of every self-refreshing view that lives in `catalog` (MviewConflict, nothing held, when one is refreshing:
+    its write would bring the deleted catalog's folder back) and yields them; `drop_catalog_views` inside it removes them."""
+    views = [v for v in list_all() if v["catalog"] == (catalog or "").lower()]
+    with contextlib.ExitStack() as stack:
+        for v in views:
+            stack.enter_context(_slot(v["id"]))
+        yield views
+
+
+def drop_catalog_views(views: List[Dict[str, Any]], actor: str) -> None:
+    """The views of a deleted catalog: their refresh jobs and their records (the catalog's deletion removes the folders and tags)."""
+    for v in views:
+        delete_job(v["id"])
+        delete(v["id"])
+        _audit(actor, "MVIEW_DROP", v, {"reason": "catalog deleted"})
+
+
 def may_manage(user: Dict[str, Any], view: Dict[str, Any]) -> bool:
     from web.permissions import can_user_manage_catalog
     return (user.get("role") == "admin" or (user.get("username") or "") == view.get("owner")
