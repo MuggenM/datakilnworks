@@ -133,6 +133,10 @@ def _check_shape(tree) -> None:
             raise MviewError(f"A view reads lakehouse tables only: '{t.sql(dialect='duckdb')}' is a system table.")
         if not (t.catalog and t.db) and not (not t.db and t.name.lower() in ctes):
             raise MviewError(f"Name every table of the view's query in full: catalog.schema.table ('{t.sql(dialect='duckdb')}' is not).")
+        if t.catalog and t.db:
+            from web import metric_views
+            if f"{t.catalog}.{t.db}.{t.name}".lower() in metric_views.all_views():
+                raise MviewError(f"A self-refreshing view cannot read metric view {t.catalog}.{t.db}.{t.name}: read its source tables.")
 
 
 def parse(sql: str) -> Optional[Dict[str, Any]]:

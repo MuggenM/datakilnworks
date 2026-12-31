@@ -2431,6 +2431,17 @@
                           </button>
                         </template>
 
+                        <!-- Metric views (web/metric_views.py): defined measures, queried with MEASURE() -->
+                        <template x-for="mv in metricViewsIn(cat.id, schema.name)" :key="'mv:' + mv.name">
+                          <button type="button" @click="openMetricView(mv.name)" data-testid="metric-view-row" :data-name="mv.name" class="w-full flex items-center justify-between px-2 py-1 rounded text-left text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-dbx-hover/40 hover:text-slate-900 dark:hover:text-slate-200 transition" :title="mv.description || 'Metric view: query it with MEASURE()'">
+                            <div class="flex items-center space-x-1.5 truncate">
+                              <i class="ph ph-chart-bar text-fuchsia-600 dark:text-fuchsia-400 text-sm" data-testid="metric-view-icon"></i>
+                              <span class="truncate" x-text="mv.name.split('.')[2]"></span>
+                            </div>
+                            <span class="text-[10px] px-1 bg-fuchsia-50 text-fuchsia-700 border border-fuchsia-200 dark:bg-fuchsia-950 dark:text-fuchsia-300 dark:border-fuchsia-800/60 rounded font-mono shrink-0">METRICS</span>
+                          </button>
+                        </template>
+
                         <!-- Registered ML Models (3-Level catalog Governance) -->
                         <template x-for="mdl in (schema.models || [])" :key="mdl.name">
                           <button @click="selectModel(mdl, cat.id, schema.name); catPhoneDetail = true" :class="selectedModel && selectedModel.name === mdl.name && (selectedModel.catalog_name || 'warehouse') === cat.id ? 'bg-purple-50 dark:bg-purple-950/40 text-purple-900 dark:text-purple-200 border-l-2 border-purple-500' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-dbx-hover/50'" class="w-full flex items-center justify-between px-2 py-1 rounded text-left transition text-xs">
@@ -14221,13 +14232,13 @@
       <div class="flex items-center justify-between px-5 py-3 border-b border-slate-200 dark:border-dbx-border">
         <div>
           <h3 class="text-sm font-bold">Knowledge for Ask Data and the SQL copilot</h3>
-          <p class="text-[11px] text-slate-500">Joins, business terms and example questions. Each one is used only for people who may read every table it names. Table and column descriptions are in the catalog, on a table's Descriptions tab.</p>
+          <p class="text-[11px] text-slate-500">Joins, business terms, example questions and metric views. Each one is used only for people who may read every table it names. Table and column descriptions are in the catalog, on a table's Descriptions tab.</p>
         </div>
         <button @click="semKnow.open = false" class="text-slate-400 hover:text-slate-200"><i class="ph ph-x text-lg"></i></button>
       </div>
       <div class="flex space-x-4 px-5 border-b border-slate-200 dark:border-dbx-border">
-        <template x-for="t in [['examples', 'Examples'], ['terms', 'Terms'], ['joins', 'Joins']]" :key="t[0]">
-          <button @click="semKnow.tab = t[0]; semKnow.formOpen = false" :data-testid="'knowledge-tab-' + t[0]" :class="semKnow.tab === t[0] ? 'border-b-2 border-fuchsia-500 font-semibold' : 'text-slate-500'" class="py-2" x-text="t[1] + ' (' + ((semKnow.data && semKnow.data[t[0]]) || []).length + ')'"></button>
+        <template x-for="t in [['examples', 'Examples'], ['terms', 'Terms'], ['joins', 'Joins'], ['metric_views', 'Metric views']]" :key="t[0]">
+          <button @click="semKnow.tab = t[0]; semKnow.formOpen = false; mvx.form = null; if (t[0] === 'metric_views') loadMetricViews()" :data-testid="'knowledge-tab-' + t[0]" :class="semKnow.tab === t[0] ? 'border-b-2 border-fuchsia-500 font-semibold' : 'text-slate-500'" class="py-2" x-text="t[1] + ' (' + semTabCount(t[0]) + ')'"></button>
         </template>
       </div>
       <div class="flex-1 overflow-y-auto p-5 space-y-3">
@@ -14283,7 +14294,7 @@
           </div>
         </template>
 
-        <div x-show="!semKnow.formOpen && semKnow.data && (semKnow.tab !== 'joins' ? semKnow.data.edit_shared : ['admin', 'power_user'].includes(currentUser?.role))">
+        <div x-show="semKnow.tab !== 'metric_views' && !semKnow.formOpen && semKnow.data && (semKnow.tab !== 'joins' ? semKnow.data.edit_shared : ['admin', 'power_user'].includes(currentUser?.role))">
           <button @click="semNewEntry(semKnow.tab)" data-testid="knowledge-add" class="px-3 py-1.5 rounded bg-fuchsia-700 hover:bg-fuchsia-600 text-white" x-text="{examples: 'Add example', terms: 'Add term', joins: 'Add join'}[semKnow.tab]"></button>
         </div>
 
@@ -14303,7 +14314,100 @@
             </div>
           </div>
         </template>
-        <p x-show="semKnow.data && !((semKnow.data[semKnow.tab] || []).length) && !semKnow.formOpen" class="text-slate-500 italic">Nothing here yet.</p>
+        <p x-show="semKnow.tab !== 'metric_views' && semKnow.data && !((semKnow.data[semKnow.tab] || []).length) && !semKnow.formOpen" class="text-slate-500 italic">Nothing here yet.</p>
+
+        <!-- Metric views (web/metric_views.py) -->
+        <template x-if="semKnow.tab === 'metric_views'">
+          <div class="space-y-3" data-testid="metric-views-panel">
+            <p class="text-[11px] text-slate-500">A metric view defines a number once. Query it with <code class="font-mono">SELECT region, MEASURE(revenue) FROM catalog.schema.metric_view GROUP BY ALL</code>; Ask Data and the SQL copilot use it too. It is shown only to people who may read every table it uses, and masks and row filters apply to it as to any query.</p>
+            <div x-show="mvx.error" class="text-rose-500" data-testid="mv-error" x-text="mvx.error"></div>
+            <button x-show="!mvx.form && ['admin', 'power_user'].includes(currentUser?.role)" @click="mvNew(null)" data-testid="mv-add" class="px-3 py-1.5 rounded bg-fuchsia-700 hover:bg-fuchsia-600 text-white">Add metric view</button>
+
+            <template x-if="mvx.form">
+              <div class="border border-fuchsia-800/60 rounded-lg p-3 space-y-3 bg-slate-50 dark:bg-slate-950/60" data-testid="mv-form">
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-2">
+                  <div><label class="block text-[10px] uppercase text-slate-500 font-semibold">Name (catalog.schema.name)</label>
+                    <input x-model="mvx.form.name" data-testid="mv-name" placeholder="warehouse.sales.revenue_metrics" class="w-full font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-dbx-border rounded px-2 py-1.5"></div>
+                  <div><label class="block text-[10px] uppercase text-slate-500 font-semibold">Source table</label>
+                    <input x-model="mvx.form.source" list="sem-tables" data-testid="mv-source" class="w-full font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-dbx-border rounded px-2 py-1.5"></div>
+                  <div class="md:col-span-2"><label class="block text-[10px] uppercase text-slate-500 font-semibold">Description</label>
+                    <input x-model="mvx.form.description" maxlength="1000" data-testid="mv-description" class="w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-dbx-border rounded px-2 py-1.5"></div>
+                  <div class="md:col-span-2"><label class="block text-[10px] uppercase text-slate-500 font-semibold">Always filter (optional, one condition over the source's columns)</label>
+                    <input x-model="mvx.form.filter" data-testid="mv-filter" placeholder="status <> 'test'" class="w-full font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-dbx-border rounded px-2 py-1.5"></div>
+                </div>
+                <div>
+                  <p class="text-[10px] uppercase text-slate-500 font-semibold">Joins (from the Joins tab; many-to-one and one-to-one only)</p>
+                  <template x-for="j in mvJoinChoices()" :key="mvJoinKey(j)">
+                    <label class="flex items-center gap-2 font-mono text-[11px]"><input type="checkbox" data-testid="mv-join" :checked="mvHasJoin(j)" @change="mvToggleJoin(j)">
+                      <span x-text="j.left_table + '.' + j.left_column + ' = ' + j.right_table + '.' + j.right_column"></span></label>
+                  </template>
+                  <p x-show="!mvJoinChoices().length" class="text-slate-500 italic text-[11px]">No joins to choose: add them on the Joins tab first.</p>
+                </div>
+                <div class="space-y-1.5">
+                  <p class="text-[10px] uppercase text-slate-500 font-semibold">Measures</p>
+                  <template x-for="(m, i) in mvx.form.measures" :key="i">
+                    <div class="flex flex-wrap items-center gap-1.5" data-testid="mv-measure">
+                      <input x-model="m.name" placeholder="revenue" data-testid="mv-measure-name" class="w-32 font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-dbx-border rounded px-2 py-1">
+                      <select x-model="m.kind" data-testid="mv-measure-kind" class="bg-white dark:bg-slate-950 border border-slate-300 dark:border-dbx-border rounded px-1.5 py-1"><option value="formula">formula</option><option value="ratio">ratio of two</option></select>
+                      <input x-show="m.kind === 'formula'" x-model="m.expr" placeholder="sum(amount)" data-testid="mv-measure-expr" class="flex-1 min-w-[10rem] font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-dbx-border rounded px-2 py-1">
+                      <template x-if="m.kind === 'ratio'"><span class="flex items-center gap-1">
+                        <input x-model="m.numerator" placeholder="revenue" data-testid="mv-measure-num" class="w-28 font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-dbx-border rounded px-2 py-1"><span>/</span>
+                        <input x-model="m.denominator" placeholder="order_count" data-testid="mv-measure-den" class="w-28 font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-dbx-border rounded px-2 py-1"></span></template>
+                      <input x-model="m.description" placeholder="what it means" class="flex-1 min-w-[8rem] bg-white dark:bg-slate-950 border border-slate-300 dark:border-dbx-border rounded px-2 py-1">
+                      <button type="button" @click="mvx.form.measures.splice(i, 1)" class="px-1.5 py-1 text-rose-500" title="Remove"><i class="ph ph-x"></i></button>
+                    </div>
+                  </template>
+                  <button type="button" @click="mvx.form.measures.push({ name: '', description: '', kind: 'formula', expr: '', numerator: '', denominator: '' })" data-testid="mv-add-measure" class="px-2 py-1 rounded border border-slate-300 dark:border-dbx-border">Add measure</button>
+                </div>
+                <div class="space-y-1.5">
+                  <p class="text-[10px] uppercase text-slate-500 font-semibold">Dimensions (the ways to break the measures down)</p>
+                  <template x-for="(d, i) in mvx.form.dimensions" :key="i">
+                    <div class="flex flex-wrap items-center gap-1.5" data-testid="mv-dimension">
+                      <input x-model="d.name" placeholder="region" data-testid="mv-dim-name" class="w-32 font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-dbx-border rounded px-2 py-1">
+                      <input x-model="d.expr" placeholder="column or expression (default: the name)" data-testid="mv-dim-expr" class="flex-1 min-w-[10rem] font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-dbx-border rounded px-2 py-1">
+                      <template x-for="g in ['day', 'week', 'month', 'quarter', 'year']" :key="g">
+                        <label class="flex items-center gap-0.5 text-[10px]"><input type="checkbox" :data-testid="'mv-grain-' + g" :checked="d.grains.includes(g)" @change="d.grains = d.grains.includes(g) ? d.grains.filter(x => x !== g) : [...d.grains, g]"><span x-text="g"></span></label>
+                      </template>
+                      <input x-model="d.description" placeholder="what it means" class="flex-1 min-w-[8rem] bg-white dark:bg-slate-950 border border-slate-300 dark:border-dbx-border rounded px-2 py-1">
+                      <button type="button" @click="mvx.form.dimensions.splice(i, 1)" class="px-1.5 py-1 text-rose-500" title="Remove"><i class="ph ph-x"></i></button>
+                    </div>
+                  </template>
+                  <button type="button" @click="mvx.form.dimensions.push({ name: '', description: '', expr: '', grains: [] })" data-testid="mv-add-dimension" class="px-2 py-1 rounded border border-slate-300 dark:border-dbx-border">Add dimension</button>
+                  <p class="text-[10px] text-slate-500">Grains (date and timestamp columns) add dimensions such as <code class="font-mono">order_date_month</code>.</p>
+                </div>
+                <div class="flex items-center gap-2">
+                  <button @click="mvSave()" :disabled="mvx.saving" data-testid="mv-save" class="px-3 py-1.5 bg-fuchsia-700 hover:bg-fuchsia-600 text-white rounded disabled:opacity-50">Save</button>
+                  <button @click="mvx.form = null; mvx.error = ''" class="px-3 py-1.5 rounded border border-slate-300 dark:border-dbx-border">Cancel</button>
+                </div>
+              </div>
+            </template>
+
+            <template x-for="v in (mvx.list || [])" :key="'mvl:' + v.id">
+              <div class="border rounded-lg p-3 space-y-1.5" :class="mvx.open === v.name ? 'border-fuchsia-500' : 'border-slate-200 dark:border-dbx-border'" data-testid="mv-entry" :data-name="v.name">
+                <div class="flex items-start justify-between gap-3">
+                  <div class="min-w-0">
+                    <p class="font-mono font-semibold" x-text="v.name"></p>
+                    <p x-show="v.description" class="text-slate-600 dark:text-slate-300" x-text="v.description"></p>
+                    <p class="text-[11px] text-slate-500"><span>from </span><span class="font-mono" x-text="v.source"></span><span x-show="v.joins.length" x-text="' + ' + v.joins.map(j => j.right_table).join(', ')"></span><span x-show="v.filter" x-text="' · always ' + v.filter"></span></p>
+                  </div>
+                  <div class="flex gap-1.5 shrink-0">
+                    <button @click="mvOpenInEditor(v)" data-testid="mv-open-sql" class="px-2 py-1 rounded border border-slate-300 dark:border-dbx-border">Open in SQL editor</button>
+                    <button x-show="v.can_edit" @click="mvNew(v)" data-testid="mv-edit" class="px-2 py-1 rounded border border-slate-300 dark:border-dbx-border">Edit</button>
+                    <button x-show="v.can_edit" @click="mvDelete(v)" data-testid="mv-delete" class="px-2 py-1 rounded border border-rose-400 text-rose-500">Delete</button>
+                  </div>
+                </div>
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-2 text-[11px]">
+                  <div><p class="text-[10px] uppercase text-slate-500 font-semibold">Measures</p>
+                    <template x-for="m in v.measures" :key="m.name"><p><span class="font-mono font-semibold" x-text="m.name"></span> <span class="font-mono text-amber-600 dark:text-amber-300" x-text="m.ratio ? m.ratio.numerator + ' / ' + m.ratio.denominator : m.expr"></span><span x-show="m.description" class="text-slate-500" x-text="' · ' + m.description"></span></p></template></div>
+                  <div><p class="text-[10px] uppercase text-slate-500 font-semibold">Dimensions</p>
+                    <template x-for="d in v.dimensions" :key="d.name"><p><span class="font-mono font-semibold" x-text="d.name"></span><span x-show="d.grains && d.grains.length" class="text-slate-500" x-text="' (by ' + (d.grains || []).join(', ') + ')'"></span><span x-show="d.description" class="text-slate-500" x-text="' · ' + d.description"></span></p></template>
+                    <p x-show="!v.dimensions.length" class="text-slate-500 italic">none: totals only</p></div>
+                </div>
+              </div>
+            </template>
+            <p x-show="!(mvx.list || []).length && !mvx.form" class="text-slate-500 italic">No metric views yet.</p>
+          </div>
+        </template>
       </div>
     </div>
   </div>
@@ -20019,6 +20123,7 @@
           try { localStorage.setItem('dkwNavCollapsed', this.navCollapsed ? '1' : '0'); } catch (e) {}
         },
         activeCatalogTab: 'schema',
+        mvx: { list: [], form: null, saving: false, error: '', open: '' },
         semKnow: { open: false, loading: false, error: '', data: null, tab: 'examples', form: { kind: 'examples', id: null }, formOpen: false, saving: false, test: { running: false, result: '', error: '' } },
         semDesc: { loading: false, error: '', data: null, edit: { description: '', synonyms: '', columns: {} }, saving: false, saved: false, ref: '' },
         embedTest: { testing: false, ok: false, message: '' },
@@ -26705,6 +26810,7 @@
             const res = await fetch('/api/catalogs');
             const data = await res.json();
             this.catalogs = data.catalogs || [];
+            this.loadMetricViews();
             // Auto-select first table if none selected
             if (!this.selectedTable && !this.selectedModel && this.catalogs.length > 0) {
               const firstCat = this.catalogs[0];
@@ -26718,6 +26824,93 @@
           } catch (e) {
             console.error('Catalog fetch failed:', e);
           }
+        },
+
+        async loadMetricViews() {
+          const epoch = this.authEpoch;
+          try {
+            const res = await fetch('/api/metric-views');
+            const data = await res.json().catch(() => ({}));
+            if (epoch !== this.authEpoch) return;
+            if (res.ok) this.mvx.list = data.metric_views || [];
+          } catch (e) { /* the tree simply shows none */ }
+        },
+        metricViewsIn(cat, schema) {
+          const prefix = (String(cat) + '.' + String(schema) + '.').toLowerCase();
+          return (this.mvx.list || []).filter(v => v.name.startsWith(prefix));
+        },
+        async openMetricView(name) {
+          this.mvx.open = name;
+          this.mvx.form = null;
+          await this.openSemKnow('metric_views');
+        },
+        semTabCount(tab) {
+          return tab === 'metric_views' ? (this.mvx.list || []).length : ((this.semKnow.data && this.semKnow.data[tab]) || []).length;
+        },
+        mvNew(v) {
+          const src = v ? JSON.parse(JSON.stringify(v)) : null;
+          this.mvx.error = '';
+          this.mvx.form = {
+            id: src ? src.id : null, name: src ? src.name : '', description: src ? src.description : '', source: src ? src.source : '',
+            filter: src ? src.filter : '', joins: src ? src.joins : [],
+            measures: src ? src.measures.map(m => ({ name: m.name, description: m.description || '', kind: m.ratio ? 'ratio' : 'formula',
+                                                     expr: m.expr || '', numerator: m.ratio ? m.ratio.numerator : '', denominator: m.ratio ? m.ratio.denominator : '' }))
+                          : [{ name: '', description: '', kind: 'formula', expr: '', numerator: '', denominator: '' }],
+            dimensions: src ? src.dimensions.map(d => ({ name: d.name, description: d.description || '', expr: d.expr || '', grains: [...(d.grains || [])] })) : [],
+          };
+        },
+        mvJoinChoices() {
+          const f = this.mvx.form;
+          return ((this.semKnow.data && this.semKnow.data.joins) || []).filter(j => ['many_to_one', 'one_to_one'].includes(j.kind) && f && f.source);
+        },
+        mvJoinKey(j) { return j.left_table + '.' + j.left_column + '=' + j.right_table + '.' + j.right_column; },
+        mvHasJoin(j) { return (this.mvx.form?.joins || []).some(x => this.mvJoinKey(x) === this.mvJoinKey(j)); },
+        mvToggleJoin(j) {
+          const f = this.mvx.form;
+          if (this.mvHasJoin(j)) f.joins = f.joins.filter(x => this.mvJoinKey(x) !== this.mvJoinKey(j));
+          else f.joins = [...f.joins, { left_table: j.left_table, left_column: j.left_column, right_table: j.right_table, right_column: j.right_column, kind: j.kind }];
+        },
+        async mvSave() {
+          const f = this.mvx.form;
+          if (!f || this.mvx.saving) return;
+          const body = {
+            name: f.name, description: f.description, source: f.source, filter: f.filter, joins: f.joins,
+            measures: f.measures.map(m => m.kind === 'ratio' ? { name: m.name, description: m.description, ratio: { numerator: m.numerator, denominator: m.denominator } }
+                                                             : { name: m.name, description: m.description, expr: m.expr }),
+            dimensions: f.dimensions.map(d => ({ name: d.name, description: d.description, expr: d.expr || d.name, grains: d.grains })),
+          };
+          this.mvx.saving = true; this.mvx.error = '';
+          try {
+            const res = await fetch('/api/metric-views' + (f.id ? '/' + f.id : ''), { method: f.id ? 'PUT' : 'POST',
+                                     headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) { this.mvx.error = data.detail || 'Could not save the metric view.'; return; }
+            this.mvx.form = null;
+            this.mvx.open = data.name || '';
+            await this.loadMetricViews();
+          } catch (e) {
+            this.mvx.error = 'Could not save the metric view.';
+          } finally {
+            this.mvx.saving = false;
+          }
+        },
+        async mvDelete(v) {
+          if (!confirm('Delete metric view ' + v.name + '? Queries that use it stop working.')) return;
+          const res = await fetch('/api/metric-views/' + v.id, { method: 'DELETE' });
+          if (!res.ok) { const d = await res.json().catch(() => ({})); this.mvx.error = d.detail || 'Could not delete the metric view.'; return; }
+          await this.loadMetricViews();
+        },
+        mvStarter(v) {
+          const dim = (v.dimensions || [])[0];
+          const m = (v.measures || [])[0];
+          const cols = (dim ? dim.name + ', ' : '') + 'MEASURE(' + (m ? m.name : 'measure') + ')';
+          return '-- ' + v.name + (v.description ? ': ' + v.description : '') + '\nSELECT ' + cols + '\nFROM ' + v.name + '\nGROUP BY ALL' + (dim ? '\nORDER BY 1' : '') + ';';
+        },
+        mvOpenInEditor(v) {
+          const q = this.mvStarter(v);
+          this.semKnow.open = false;
+          this.currentView = 'sql';
+          this.$nextTick(() => { this.setEditorValue(q); });
         },
 
         async openSemKnow(tab) {

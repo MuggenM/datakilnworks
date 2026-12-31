@@ -26,7 +26,7 @@ These gaps in the comparison do not fit a self-hosted product without a JVM, or 
 |---|---|---|---|---|
 | 1 | Share a job (**done** 2026-12-30: View and Run, no edit level; design `docs/superpowers/specs/2026-12-30-share-a-job-design.md`) | small | Access to jobs | Today only the owner and admins see a job; a team cannot share one |
 | 2 | Result cache in the SQL editor (**done** 2026-12-30: on by default, off per warehouse; design `docs/superpowers/specs/2026-12-30-sql-result-cache-design.md`) | medium | Result cache | Only dashboard widgets are cached, in memory, lost at a restart |
-| 3 | Metric views (a semantic layer) | medium | Business terms and meaning | Ask Data, dashboards and SQL then agree on what a number means |
+| 3 | Metric views (a semantic layer) (**done** 2026-12-31 for SQL, Ask Data and the copilot; the dashboard picker later; design `docs/superpowers/specs/2026-12-31-metric-views-design.md`) | medium | Business terms and meaning | Ask Data, dashboards and SQL then agree on what a number means |
 | 4 | Temporary download links for volume files | small | File volumes | Hand a file to someone without the file browser |
 | 5 | One gateway for all LLM use | medium | Central gateway for LLM use | Budgets, rate limits and a usage log for every assistant, not `ai_query` alone |
 | 6 | Database sources for File Ingestion | medium | Connectors for business systems, Managed ingestion connectors | Postgres, MySQL and SQL Server are the most common sources missing |
@@ -65,7 +65,7 @@ views make the assistants and the dashboards give the same answer to the same qu
   `vector_search`, time functions (`now()`, `random()`), file scans, tables in a bucket (no cheap version check).
 - The answer says when it came from the cache ("from cache, 3 min old") and offers *Run again*.
 
-### 3.3 Metric views (medium)
+### 3.3 Metric views (medium) — done for SQL, Ask Data and the copilot (owner decision 2026-12-31); picking a measure in a dashboard comes later
 
 - **Now:** `web/semantics.py` has descriptions, synonyms, joins, terms (an SQL condition) and example questions; no measures.
 - **Proposal:** a metric view = one source (a table or a join from the business definitions) + measures (`sum(amount)`,

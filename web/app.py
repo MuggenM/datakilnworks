@@ -261,6 +261,8 @@ from web import apps as apps_module
 app.include_router(apps_module.router)                    # /apps/* + /api/apps* : embedded HTML apps, sandboxed-iframe only (web/apps.py)
 from web import semantics as semantics_module  # noqa: E402
 app.include_router(semantics_module.router)               # /api/semantics/* : business definitions for Ask Data and the copilot (web/semantics.py)
+from web import metric_views_routes as metric_views_routes_module  # noqa: E402
+app.include_router(metric_views_routes_module.router)     # /api/metric-views* : metric views, MEASURE() (web/metric_views.py)
 from web import quality as quality_module  # noqa: E402
 from web import vector_index as _vector_index_module  # noqa: E402
 app.include_router(_vector_index_module.router)           # /api/vector-indexes/* : search indexes of text columns (web/vector_index.py)

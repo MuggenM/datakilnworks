@@ -101,6 +101,15 @@ reason it does not need to. `file.py::*` covers every function in a file.
 | quality.py::update_rule | sqlite | Quality-check store: updates a rule row |
 | quality.py::view | sqlite | Quality-check store: reads a table's rules and history; values only for a viewer `show_values` allows |
 | semantics.py::visible_tables | metadata | Lists table names from information_schema.tables and keeps the ones `table_reader` allows; reads no rows |
+| metric_views.py::expand | sqlite | Renders the user's statement again with sqlglot after replacing each block that reads a metric view by its aggregate query over the source tables; reads only column metadata (catalog_meta) and executes nothing (it runs at the top of `enforce.govern`, so the result is governed like the same query written by hand; it checks READ on every source table itself) |
+| metric_views.py::_rewrite_block | sqlite | Builds that aggregate query's sqlglot nodes (`.sql()` text only); executes nothing |
+| metric_views.py::fix | sqlite | sqlglot transform callback of `_rewrite_block` (dimension / MEASURE() replacement); executes nothing |
+| metric_views.py::all_views | sqlite | Metric view definitions in semantics.db; no warehouse data |
+| metric_views.py::clean | metadata | Checks a definition with sqlglot and reads the source tables' columns (catalog_meta); reads no rows |
+| metric_views.py::save | sqlite | Writes a metric view definition to semantics.db; no warehouse data |
+| metric_views.py::get_by_id | sqlite | Reads a metric view definition from semantics.db |
+| metric_views.py::delete | sqlite | Deletes a metric view definition from semantics.db |
+| metric_views.py::purge | sqlite | Removes metric view definitions of a dropped table or catalog from semantics.db |
 | time_travel_sql.py::expand | sqlite | Renders the user's statement again with sqlglot after replacing `t VERSION AS OF n` by `delta_scan(<t's folder>, version => n)`; executes nothing (it runs inside `enforce.govern`, before the rewrite, so the scan is governed like any scan of t's files) |
 | time_travel_sql.py::_scan_for | sqlite | Builds the `delta_scan(...)` table node with sqlglot; executes nothing |
 | time_travel_sql.py::_table_path | metadata | Reads the table's view definition from duckdb_views() to find its folder; reads no rows |

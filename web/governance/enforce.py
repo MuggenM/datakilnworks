@@ -1479,7 +1479,13 @@ def govern(sql: str, principal: Principal, con, *, default_catalog: Optional[str
     The call every egress path makes: rewrite + audit + mode handling.
     In `audit` mode nothing is changed or blocked; what would have happened is recorded and the original SQL returned.
     """
-    from web import time_travel_sql, vector_search_sql
+    from web import metric_views, time_travel_sql, vector_search_sql
+    try:
+        # SELECT <dimensions>, MEASURE(m) FROM <metric view> -> the plain aggregate query over its source tables (web/metric_views.py),
+        # governed below like the same query written by hand; read rights on every source are checked in the expansion itself
+        sql = metric_views.expand(sql, principal, con)
+    except metric_views.MetricViewError as exc:
+        return RewriteResult(sql=sql, original_sql=sql, blocked=str(exc), blocked_by_policy=False)
     if vector_search_sql.mentions(sql):
         # vector_search(...) -> a plain read of the table limited to the caller's best-matching rows (web/vector_search_sql.py);
         # only the SQL editor and Ask Data's lookup, every other path refuses it

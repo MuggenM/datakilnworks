@@ -35,6 +35,9 @@ MAX_SYNONYM = 100
 MAX_NAME = 200
 MAX_SQL = 10_000
 MAX_EXAMPLES_IN_PROMPT = 5
+METRIC_VIEW_SECTION = ("Metric views (the agreed definitions of these numbers: for a defined measure ALWAYS query "
+                       "SELECT <dimensions>, MEASURE(<measure>) FROM <metric view> [WHERE <dimension conditions>] GROUP BY ALL, "
+                       "never write its formula yourself; in such a query use only its dimensions and MEASURE(...))")
 MAX_TERM_TABLES = 10
 JOIN_KINDS = ("many_to_one", "one_to_one", "one_to_many", "many_to_many")
 EDIT_ROLES = ("admin", "power_user")
@@ -466,6 +469,11 @@ def purge(catalog: str, schema: Optional[str] = None, table: Optional[str] = Non
                         removed += conn.execute(f"DELETE FROM {table_name} WHERE id=?", (r["id"],)).rowcount
     finally:
         conn.close()
+    try:
+        from web import metric_views
+        removed += metric_views.purge(prefix, exact)
+    except Exception as exc:
+        logger.warning(f"metric views not purged for {prefix}: {exc}")
     return removed
 
 
@@ -529,6 +537,22 @@ def context_for(user: Dict[str, Any], question: str, visible: Iterable[str]) -> 
             line += f"; as SQL: {t['sql_condition']}"
         line += f" (tables: {', '.join(t['tables'])})"
         items.append((score(t["name"] + " " + t["definition"]) * 2 + 1, 2, "Business terms", line))
+    try:
+        from web import metric_views
+        mviews = [v for v in metric_views.visible_for(user) if all(t in visible for t in metric_views.tables_of(v))]
+    except Exception as exc:
+        logger.warning(f"metric views not available: {exc}")
+        mviews = []
+    for v in mviews:
+        parts = [f"- {v['name']}" + (f": {_q(v['description'])}" if v["description"] else "")]
+        for m in v["measures"]:
+            formula = (f"{m['ratio']['numerator']} / {m['ratio']['denominator']}" if m.get("ratio") else m["expr"])
+            parts.append(f"  measure {m['name']} = {formula}" + (f": {_q(m['description'])}" if m["description"] else ""))
+        for d in v["dimensions"]:
+            grains = f" (also {', '.join(d['name'] + '_' + g for g in d['grains'])})" if d.get("grains") else ""
+            parts.append(f"  dimension {d['name']}{grains}" + (f": {_q(d['description'])}" if d["description"] else ""))
+        line = "\n".join(parts)
+        items.append((score(line) * 2 + 2, 4, METRIC_VIEW_SECTION, line))
     examples = sorted(know["examples"], key=lambda e: -score(e["question"] + " " + " ".join(e["tables"])))[:MAX_EXAMPLES_IN_PROMPT]
     for e in examples:
         sql = " ".join(e["sql"].split())

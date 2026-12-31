@@ -125,6 +125,7 @@ def _database_steps() -> List[tuple]:
             ("supplier portal published folder", "web.portal_publish:publish_at_start"),
             ("sandbox reads", "web.sandbox_reads:init_sandbox_reads_db"),
             ("business definitions", "web.semantics:init_semantics_db"),
+            ("metric views", "web.metric_views:init_metric_views_db"),
             ("data quality checks", "web.quality:init_quality_db")]
 
 
