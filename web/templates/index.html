@@ -9600,17 +9600,27 @@
             <div class="bg-white dark:bg-dbx-panel border border-slate-200 dark:border-dbx-border rounded-xl p-5 shadow-xs space-y-3">
               <div class="flex items-center justify-between">
                 <div class="flex items-center space-x-2">
-                  <span class="h-2.5 w-2.5 rounded-full" :class="selectedRegisteredModel?.serving_endpoint?.state === 'STOPPED' ? 'bg-amber-500' : 'bg-emerald-400 animate-pulse'"></span>
+                  <span class="h-2.5 w-2.5 rounded-full" :class="epDotClass(selectedRegisteredModel?.serving_endpoint)"></span>
                   <h4 class="text-xs font-bold text-slate-900 dark:text-white uppercase tracking-wider">Local HTTP Scoring Endpoint</h4>
-                  <span class="text-[10px] px-1.5 py-0.2 rounded font-mono" :class="selectedRegisteredModel?.serving_endpoint?.state === 'STOPPED' ? 'bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300 border border-amber-300 dark:border-amber-800' : 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800'" x-text="selectedRegisteredModel?.serving_endpoint?.state || 'READY'"></span>
+                  <span data-testid="ep-status" class="text-[10px] px-1.5 py-0.2 rounded font-mono border" :class="epBadgeClass(selectedRegisteredModel?.serving_endpoint)" x-text="epLabel(selectedRegisteredModel?.serving_endpoint)"></span>
                 </div>
 
-                <div class="flex items-center space-x-2">
-                  <button @click="toggleModelServing(selectedRegisteredModel.name, selectedRegisteredModel.serving_endpoint?.state)" class="px-2.5 py-1 text-[11px] rounded font-semibold border transition" :class="selectedRegisteredModel?.serving_endpoint?.state === 'STOPPED' ? 'bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-500' : 'bg-slate-100 dark:bg-slate-900 hover:bg-amber-600 hover:text-white text-slate-700 dark:text-slate-300 border-slate-300 dark:border-dbx-border'">
+                <div class="flex items-center space-x-2" x-show="['admin', 'power_user'].includes(currentUser?.role)">
+                  <label class="text-[11px] text-slate-600 dark:text-slate-400" for="ep-idle-select">Stop when idle after</label>
+                  <select id="ep-idle-select" data-testid="ep-idle" class="text-[11px] rounded border border-slate-300 dark:border-dbx-border bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 px-1.5 py-1"
+                          :value="epIdleValue(selectedRegisteredModel?.serving_endpoint)" @change="setEndpointIdle(selectedRegisteredModel.name, $event.target.value)">
+                    <option value="">Default (10 min)</option>
+                    <option value="5">5 min</option>
+                    <option value="30">30 min</option>
+                    <option value="60">60 min</option>
+                    <option value="0">Off</option>
+                  </select>
+                  <button data-testid="ep-toggle" @click="toggleModelServing(selectedRegisteredModel.name, selectedRegisteredModel.serving_endpoint?.state)" class="px-2.5 py-1 text-[11px] rounded font-semibold border transition" :class="selectedRegisteredModel?.serving_endpoint?.state === 'STOPPED' ? 'bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-500' : 'bg-slate-100 dark:bg-slate-900 hover:bg-amber-600 hover:text-white text-slate-700 dark:text-slate-300 border-slate-300 dark:border-dbx-border'">
                     <span x-text="selectedRegisteredModel?.serving_endpoint?.state === 'STOPPED' ? 'Start Endpoint' : 'Pause Endpoint'"></span>
                   </button>
                 </div>
               </div>
+              <p data-testid="ep-detail" class="text-[11px] text-slate-600 dark:text-slate-400" x-text="epDetail(selectedRegisteredModel?.serving_endpoint)"></p>
 
               <div class="grid grid-cols-1 md:grid-cols-3 gap-3 pt-1">
                 <!-- URL Box -->
@@ -9632,8 +9642,8 @@
                   </div>
                   <div class="h-6 w-px bg-slate-200 dark:bg-dbx-border"></div>
                   <div>
-                    <div class="text-[10px] text-slate-500 dark:text-slate-400 uppercase font-bold">Avg Latency</div>
-                    <div class="font-mono font-bold text-emerald-600 dark:text-emerald-400 text-sm">~1.4 ms</div>
+                    <div class="text-[10px] text-slate-500 dark:text-slate-400 uppercase font-bold">Last cold start</div>
+                    <div data-testid="ep-cold" class="font-mono font-bold text-emerald-600 dark:text-emerald-400 text-sm" x-text="epColdText(selectedRegisteredModel?.serving_endpoint)"></div>
                   </div>
                 </div>
               </div>
@@ -16720,7 +16730,10 @@
         <div class="space-y-1.5">
           <div class="flex items-center justify-between text-[11px]">
             <span class="font-bold text-slate-700 dark:text-slate-300 uppercase">Model Prediction Output</span>
-            <span x-show="scoreResult" class="font-mono text-emerald-400" x-text="scoreResult?.latency_ms + ' ms'"></span>
+            <span x-show="scoreResult" class="font-mono text-emerald-400">
+              <span x-text="scoreResult?.latency_ms + ' ms'"></span>
+              <span data-testid="score-cold" x-show="scoreResult?.cold_start_s != null" class="text-amber-300" x-text="' · cold start ' + (scoreResult?.cold_start_s ?? 0).toFixed(1) + ' s'"></span>
+            </span>
           </div>
           <div class="w-full h-56 bg-slate-900 border border-slate-800 rounded-lg p-3 overflow-y-auto font-mono text-[11px]">
             <div x-show="isScoringModel" class="flex items-center justify-center h-full text-slate-400 space-x-2">
@@ -37107,6 +37120,64 @@
           } catch (e) {
             this.showToast('Transition error: ' + e.message, 'error');
           }
+        },
+
+        epLabel(ep) {
+          if (!ep) return 'NOT SET UP';
+          if (ep.state === 'STOPPED') return 'PAUSED';
+          return { running: 'RUNNING', stopped: 'STOPPED WHEN IDLE', formula: 'FORMULA', unknown: 'STATUS UNKNOWN' }[ep.runtime?.state] || 'READY';
+        },
+        epDotClass(ep) {
+          if (ep?.state === 'STOPPED') return 'bg-amber-500';
+          const st = ep?.runtime?.state;
+          return st === 'running' ? 'bg-emerald-400 animate-pulse' : st === 'formula' ? 'bg-indigo-400' : 'bg-slate-400';
+        },
+        epBadgeClass(ep) {
+          if (ep?.state === 'STOPPED') return 'bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300 border-amber-300 dark:border-amber-800';
+          if (ep?.runtime?.state === 'running') return 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800';
+          return 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-600';
+        },
+        epMinutes(sec) {
+          if (sec == null) return '';
+          return sec < 90 ? Math.round(sec) + ' s' : Math.round(sec / 60) + ' min';
+        },
+        epDetail(ep) {
+          if (!ep) return 'No endpoint yet: calls are answered; set one up to pause it or choose when it stops.';
+          if (ep.state === 'STOPPED') return 'Paused: every call is refused (the score URL, predict() in SQL, notebooks).';
+          const rt = ep.runtime || {};
+          const limit = ep.idle_stop_minutes === 0 ? 'never stops for idleness'
+            : 'stops after ' + (ep.idle_stop_minutes == null ? 'the default 10 min' : ep.idle_stop_minutes + ' min') + ' without a call';
+          if (rt.state === 'running') return 'Model loaded, last call ' + this.epMinutes(rt.last_call_s) + ' ago; ' + limit + '.';
+          if (rt.state === 'stopped') return 'Not loaded: the next call starts it; ' + limit + '.';
+          if (rt.state === 'formula') return 'A sample formula: nothing to load or stop.';
+          if (rt.state === 'unknown') return 'The model runner did not answer, so it is not known whether the model is loaded.';
+          return '';
+        },
+        epColdText(ep) {
+          if (ep?.last_cold_start_s == null) return '—';
+          return Number(ep.last_cold_start_s).toFixed(1) + ' s';
+        },
+        epIdleValue(ep) {
+          const m = ep?.idle_stop_minutes;
+          return m == null ? '' : String(m);
+        },
+        async setEndpointIdle(modelName, value) {
+          const minutes = value === '' ? null : Number(value);
+          try {
+            const res = await fetch(`/api/models/${encodeURIComponent(modelName)}/serving`, {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ idle_stop_minutes: minutes })
+            });
+            if (res.ok) {
+              this.showToast(minutes === 0 ? 'The endpoint no longer stops when idle' : 'Idle stop saved', 'success');
+            } else {
+              const d = await res.json().catch(() => ({}));
+              this.showToast('Could not save: ' + (d.detail || res.status), 'error');
+            }
+          } catch (e) {
+            this.showToast('Could not save: ' + e.message, 'error');
+          }
+          await this.fetchRegisteredModels();
         },
 
         async toggleModelServing(modelName, currentState) {
