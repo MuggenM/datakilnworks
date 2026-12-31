@@ -923,6 +923,7 @@ SELECT name, region FROM warehouse.hr.employees;
             </tbody>
           </table>
         </div>
+        <p><strong>Message deliveries</strong> (user menu): every message the studio tried to send, kept 30 days (<code>DELIVERY_HISTORY_DAYS</code>): when, the channel (e-mail, Slack, Teams, webhook), the addresses or the webhook's name, what sent it (an alert, a quality check, a job, an export, a dashboard e-mail, the supplier portal, a send by hand) and whether it went out, with a short reason when it did not (<em>not configured</em>, <em>refused by policy</em> when the owner's role may no longer send messages, <em>timed out</em>, <em>connection failed</em>, <em>sign-in refused</em>, <em>HTTP 500</em> and so on). The text of a message and the other server's answer are never kept. You see the messages of what you own; administrators see every message, the supplier portal's too. An alert, a job and a scheduled export have a <em>Deliveries</em> button that opens the list for that item only.</p>
         <p>Only administrators and power users can send a message directly. To stop a job when data is bad, create a scheduled job with a SQL task that <strong>fails</strong> when something is wrong, and add a Slack or webhook notification for failed runs. For example: <code>SELECT CASE WHEN count(*) &gt; 0 THEN error('Late orders found') END FROM warehouse.dbo.orders WHERE status = 'late'</code>.</p>
 
         <h3 id="lakeview-dashboards">BI Dashboards</h3>

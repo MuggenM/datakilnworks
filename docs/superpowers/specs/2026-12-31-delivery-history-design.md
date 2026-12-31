@@ -42,8 +42,9 @@ server's whole answer to any power user.
 
 ## Page
 
-- Settings > **Message deliveries**: a table (time, channel, target, source + link, outcome, reason), filters for channel, source and
-  outcome, a *failed only* switch. Everyone signed in sees the tab with their own entries.
+- **Message deliveries** in the user menu (built there, not in Settings: Settings is admin-only, and everyone must reach their own):
+  a table (time, channel, target, source, outcome, reason; the owner for admins), filters for channel and source, a *failed only*
+  switch.
 - A **Deliveries** link on an alert, a job and a scheduled export opens the same list filtered to that item.
 
 ## Approaches considered
