@@ -2233,6 +2233,11 @@
                       <i class="ph ph-lightning text-sm"></i>
                       <span>Create Ingestion Pipeline</span>
                     </button>
+                    <button x-show="vlink.may || vlink.list.length" @click="openVolumeLinks()" data-testid="volume-links-open" title="Your temporary download links"
+                            class="px-3 py-1.5 border border-slate-300 dark:border-dbx-border text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-dbx-hover rounded text-xs font-semibold transition flex items-center space-x-1.5">
+                      <i class="ph ph-link text-sm"></i>
+                      <span>Links</span>
+                    </button>
                     <button x-show="['admin','power_user'].includes(currentUser?.role)" @click="deleteVolume(selectedVolume)" :disabled="deletingVolume" data-testid="volume-delete"
                             class="px-3 py-1.5 border border-rose-300 dark:border-rose-800 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 disabled:opacity-40 rounded text-xs font-semibold transition flex items-center space-x-1.5">
                       <i class="ph ph-trash text-sm"></i>
@@ -2301,6 +2306,9 @@
                               <a x-show="!f.is_directory" :href="volumeDownloadUrl(f)" :download="f.name" data-testid="volume-file-download" title="Download the file" class="inline-block px-2 py-1 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-emerald-700 dark:text-emerald-400 rounded text-[11px] font-semibold transition">
                                 Download
                               </a>
+                              <button x-show="!f.is_directory && vlink.may" @click="openVolumeLink(f)" data-testid="volume-file-link" title="Copy a temporary download link (works without signing in)" class="px-2 py-1 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-indigo-700 dark:text-indigo-300 rounded text-[11px] font-semibold transition">
+                                Copy link
+                              </button>
                               <button x-show="!f.is_directory" @click="previewVolumeFile(f)" data-testid="volume-file-preview" title="Preview Data Rows" class="px-2 py-1 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-sky-600 dark:text-sky-400 rounded text-[11px] font-semibold transition">
                                 Preview
                               </button>
@@ -13819,6 +13827,74 @@
   </div>
 
   <!-- Modal: Volume File Data Preview -->
+  <!-- Temporary download links (web/volume_links.py): make one for a file, and the list of your links -->
+  <div x-show="vlink.open" x-cloak class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs" @keydown.escape.window="vlink.open = false" data-testid="vlink-dialog">
+    <div class="bg-white dark:bg-dbx-panel border border-slate-200 dark:border-dbx-border rounded-xl shadow-2xl w-full max-w-lg p-5 space-y-3 text-xs text-slate-800 dark:text-slate-200">
+      <div class="flex items-center justify-between">
+        <h3 class="text-sm font-bold">Download link for <span class="font-mono" x-text="vlink.file?.name || ''"></span></h3>
+        <button @click="vlink.open = false" class="text-slate-400 hover:text-slate-200"><i class="ph ph-x text-lg"></i></button>
+      </div>
+      <p class="text-[11px] text-slate-500">Anyone who has the link can download this file, without signing in, until it expires or you revoke it. It stops working when the file changes, when you lose access to the volume, or after <span x-text="vlink.maxUses"></span> downloads. Every download is recorded.</p>
+      <template x-if="!vlink.link">
+        <div class="space-y-3">
+          <div><label class="block text-[10px] uppercase text-slate-500 font-semibold">Valid for</label>
+            <select x-model.number="vlink.hours" data-testid="vlink-hours" class="w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-dbx-border rounded px-2 py-1.5">
+              <template x-for="h in vlinkHourChoices()" :key="h"><option :value="h" x-text="h < 24 ? h + (h === 1 ? ' hour' : ' hours') : (h / 24) + (h === 24 ? ' day' : ' days')"></option></template>
+            </select></div>
+          <div x-show="vlink.error" class="text-rose-500" data-testid="vlink-error" x-text="vlink.error"></div>
+          <div class="flex gap-2">
+            <button @click="createVolumeLink()" :disabled="vlink.busy" data-testid="vlink-create" class="px-3 py-1.5 rounded bg-indigo-600 hover:bg-indigo-500 text-white disabled:opacity-50">Create link</button>
+            <button @click="vlink.open = false" class="px-3 py-1.5 rounded border border-slate-300 dark:border-dbx-border">Cancel</button>
+          </div>
+        </div>
+      </template>
+      <template x-if="vlink.link">
+        <div class="playground-code-block border border-indigo-300 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/40 rounded p-3 space-y-2" data-testid="vlink-box">
+          <div class="text-xs font-semibold">The link (shown once: copy it now)</div>
+          <code class="block text-[11px] break-all font-mono" x-text="vlink.link" data-testid="vlink-link"></code>
+          <div class="text-[11px] text-slate-500">Valid until <span x-text="isoWhen(vlink.expires)"></span>.</div>
+          <div class="flex gap-2">
+            <button type="button" data-copy-code data-testid="vlink-copy" class="px-2 py-0.5 rounded text-[11px] border border-slate-300 bg-white dark:bg-slate-800"><span>Copy</span></button>
+            <button type="button" @click="vlink.open = false" class="px-2 py-0.5 text-[11px] text-slate-500">Done</button>
+          </div>
+        </div>
+      </template>
+    </div>
+  </div>
+  <div x-show="vlink.listOpen" x-cloak class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs" @keydown.escape.window="vlink.listOpen = false" data-testid="vlinks-dialog">
+    <div class="bg-white dark:bg-dbx-panel border border-slate-200 dark:border-dbx-border rounded-xl shadow-2xl w-full max-w-4xl max-h-[85vh] flex flex-col text-xs text-slate-800 dark:text-slate-200">
+      <div class="flex items-center justify-between px-5 py-3 border-b border-slate-200 dark:border-dbx-border">
+        <h3 class="text-sm font-bold" x-text="vlink.all ? 'Everyone\'s download links' : 'Your download links'"></h3>
+        <div class="flex items-center gap-3">
+          <label x-show="currentUser?.role === 'admin'" class="flex items-center gap-1 text-[11px]"><input type="checkbox" x-model="vlink.all" @change="loadVolumeLinks()" data-testid="vlinks-all"><span>Everyone's</span></label>
+          <button @click="vlink.listOpen = false" class="text-slate-400 hover:text-slate-200"><i class="ph ph-x text-lg"></i></button>
+        </div>
+      </div>
+      <div class="flex-1 overflow-auto p-5 space-y-2">
+        <div x-show="vlink.listError" class="text-rose-500" x-text="vlink.listError"></div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left">
+            <thead class="text-[10px] uppercase text-slate-500"><tr><th class="p-2">File</th><th class="p-2" x-show="vlink.all">Made by</th><th class="p-2">Made</th><th class="p-2">Valid until</th><th class="p-2">Downloads</th><th class="p-2">State</th><th class="p-2"></th></tr></thead>
+            <tbody>
+              <template x-for="l in vlink.list" :key="l.id">
+                <tr class="border-t border-slate-100 dark:border-dbx-border" data-testid="vlinks-row" :data-id="l.id">
+                  <td class="p-2 font-mono break-all" x-text="l.catalog + '.' + l.schema + '.' + l.volume + ' / ' + l.path"></td>
+                  <td class="p-2" x-show="vlink.all" x-text="l.creator"></td>
+                  <td class="p-2 whitespace-nowrap" x-text="isoWhen(l.created_at)"></td>
+                  <td class="p-2 whitespace-nowrap" x-text="isoWhen(l.expires_at)"></td>
+                  <td class="p-2" x-text="l.uses + ' / ' + l.max_uses"></td>
+                  <td class="p-2" data-testid="vlinks-state" :class="l.state === 'live' ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-500'" x-text="l.state"></td>
+                  <td class="p-2 text-right"><button x-show="l.state === 'live'" @click="revokeVolumeLink(l)" data-testid="vlinks-revoke" class="px-2 py-1 rounded border border-rose-400 text-rose-500">Revoke</button></td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+        </div>
+        <p x-show="!vlink.list.length && !vlink.listError" class="text-slate-500 italic">No download links.</p>
+      </div>
+    </div>
+  </div>
+
   <div x-show="volumeFilePreviewModalOpen" class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4" @keydown.escape.window="volumeFilePreviewModalOpen = false">
     <div class="bg-white dark:bg-dbx-panel border border-slate-200 dark:border-dbx-border rounded-xl w-full max-w-4xl max-h-[85vh] flex flex-col shadow-2xl p-6 space-y-4" @click.outside="volumeFilePreviewModalOpen = false">
       <div class="flex items-center justify-between border-b border-dbx-border pb-3 shrink-0">
@@ -20228,6 +20304,8 @@
         // Volumes State
         volumesList: [],
         selectedVolume: null,
+        vlink: { open: false, file: null, hours: 24, link: '', expires: '', error: '', busy: false, may: false, maxHours: 24, maxUses: 100,
+                 listOpen: false, all: false, list: [], listError: '' },
         deletingVolume: false,
         volumeFiles: [],
         isLoadingVolumeFiles: false,
@@ -33600,6 +33678,7 @@
             if (res.ok) {
               const data = await res.json();
               this.volumesList = data.volumes || [];
+              if (!quiet) this.loadVolumeLinks();
               const sel = this.selectedVolume;
               const same = sel && this.volumesList.find(v => v.catalog === sel.catalog && v.schema === sel.schema && v.name === sel.name);
               if (same) {
@@ -33775,6 +33854,61 @@
         },
 
         // A plain link: the browser streams the file to disk itself (READ on the catalog, audited on the server).
+        async loadVolumeLinks() {
+          const epoch = this.authEpoch;
+          try {
+            const res = await fetch('/api/volume-links' + (this.vlink.all ? '?all=1' : ''));
+            const d = await res.json().catch(() => ({}));
+            if (epoch !== this.authEpoch) return;
+            if (!res.ok) { this.vlink.listError = d.detail || 'Could not load the links.'; return; }
+            this.vlink.listError = '';
+            this.vlink.list = d.links || [];
+            this.vlink.may = !!d.may_create;
+            this.vlink.maxHours = d.max_hours || 24;
+          } catch (e) {
+            this.vlink.listError = 'Could not load the links.';
+          }
+        },
+        vlinkHourChoices() {
+          const max = this.vlink.maxHours || 24;
+          const hours = [1, 4, 8, 24, 72, 168].filter(h => h <= max);
+          if (!hours.includes(max)) hours.push(max);
+          return hours;
+        },
+        openVolumeLink(file) {
+          this.vlink.file = file;
+          this.vlink.link = ''; this.vlink.expires = ''; this.vlink.error = '';
+          this.vlink.hours = Math.min(24, this.vlink.maxHours || 24);
+          this.vlink.open = true;
+        },
+        async createVolumeLink() {
+          const v = this.selectedVolume, f = this.vlink.file;
+          if (!v || !f || this.vlink.busy) return;
+          this.vlink.busy = true; this.vlink.error = '';
+          try {
+            const res = await fetch(`/api/volumes/${encodeURIComponent(v.catalog)}/${encodeURIComponent(v.schema)}/${encodeURIComponent(v.name)}/links`, {
+              method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: f.relative_path, hours: this.vlink.hours }) });
+            const d = await res.json().catch(() => ({}));
+            if (!res.ok) { this.vlink.error = d.detail || 'Could not create the link.'; return; }
+            this.vlink.link = d.link; this.vlink.expires = d.expires_at; this.vlink.maxUses = d.max_uses || this.vlink.maxUses;
+            this.loadVolumeLinks();
+          } catch (e) {
+            this.vlink.error = 'Could not create the link.';
+          } finally {
+            this.vlink.busy = false;
+          }
+        },
+        async openVolumeLinks() {
+          this.vlink.listOpen = true;
+          await this.loadVolumeLinks();
+        },
+        async revokeVolumeLink(l) {
+          if (!confirm('Revoke this link? It stops working at once.')) return;
+          const res = await fetch(`/api/volume-links/${encodeURIComponent(l.id)}/revoke`, { method: 'POST' });
+          if (!res.ok) { const d = await res.json().catch(() => ({})); this.vlink.listError = d.detail || 'Could not revoke the link.'; return; }
+          await this.loadVolumeLinks();
+        },
+
         volumeDownloadUrl(file) {
           const v = this.selectedVolume;
           if (!v || !file) return '#';
