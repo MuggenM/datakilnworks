@@ -617,11 +617,21 @@ def execute_genie_sql(sql: str, conn=None, principal=None) -> Dict[str, Any]:
     """
     if conn is None:
         import duckrun
+        from web.warehouses import sync_catalogs_with_duckrun
         conn = duckrun.connect(WAREHOUSE_DIR, read_only=True)
+        sync_catalogs_with_duckrun(conn)   # every catalog, as in the prompt: with `warehouse` alone a query on another one failed
 
     start_time = time.perf_counter()
     try:
         clean_sql = sql.strip().rstrip(";")
+        # the editor's catalog rule on the model's SQL: governance only masks and filters, it does not check catalogs (all of them are
+        # attached above). No account = the rules of a plain user without one (least privilege), never the shared admin.
+        from web.permissions import enforce_sql_permissions
+        asker = principal if isinstance(principal, dict) and principal.get("role") else {"username": "", "role": "user"}
+        try:
+            enforce_sql_permissions(clean_sql, asker, action="READ")
+        except Exception as e_perm:
+            raise ValueError(str(getattr(e_perm, "detail", None) or e_perm))
         from web.governance import gateway
         gateway.ensure_masks(conn)
         governed = gateway.govern_sql(clean_sql, principal, client="genie", con=conn.con.cursor())

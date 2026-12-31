@@ -22731,7 +22731,7 @@
             return;
           }
 
-          if (!confirm(`Are you sure you want to delete catalog '${catName}' (${catId})?\n\nThis will remove the catalog from the Lakehouse Studio. This action cannot be undone.`)) {
+          if (!confirm(`Are you sure you want to delete catalog '${catName}' (${catId})?\n\nEvery table in it is deleted with its data, and its grants, tags and descriptions go too (a catalog with its own storage path keeps that folder). This cannot be undone.`)) {
             return;
           }
 
