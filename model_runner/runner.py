@@ -197,6 +197,15 @@ class Worker:
         self.features = None
         self.last_used = time.monotonic()
         self.dead = False
+        self.idle_seconds = None        # the endpoint's own limit (the latest call's); None = IDLE_SECONDS, 0 = never stopped for idleness
+        self.cold_start_s = None        # how long this worker took to start, reported once to the call that started it
+
+    def idle_limit(self) -> float:
+        return IDLE_SECONDS if self.idle_seconds is None else self.idle_seconds
+
+    def is_idle(self, now: float) -> bool:
+        limit = self.idle_limit()
+        return limit > 0 and now - self.last_used > limit
 
     # -- process ----------------------------------------------------------------------------------------------------------------
     def start(self, staged: str):
@@ -450,8 +459,10 @@ def _acquire(sha: str):
                 _POOL[sha] = w
                 w.lock.acquire()
         if new:
+            began = time.monotonic()
             try:
                 w.start(staged)
+                w.cold_start_s = round(time.monotonic() - began, 3)
             except BaseException:
                 _discard_file(staged)
                 _drop(w)
@@ -479,11 +490,15 @@ def _drop(w: Worker):
     _stop_and_release(w)
 
 
-def predict(sha: str, records, columns, explain=False):
+def predict(sha: str, records, columns, explain=False, idle_seconds=None):
     w = _acquire(sha)
     try:
+        if idle_seconds is not None and idle_seconds != w.idle_seconds:
+            w.idle_seconds = idle_seconds
+            _IDLE_WAKE.set()            # the idle loop may be sleeping for a longer limit
         result = w.predict(records, columns, explain)
         result["features"] = w.features
+        result["cold_start_s"], w.cold_start_s = w.cold_start_s, None
         return result
     except Failed:
         _drop(w)
@@ -492,19 +507,25 @@ def predict(sha: str, records, columns, explain=False):
         w.lock.release()
 
 
+_IDLE_WAKE = threading.Event()
+
+
 def _idle_loop():
     while True:
-        time.sleep(max(1.0, min(30.0, IDLE_SECONDS / 4)))
+        with _POOL_LOCK:
+            limits = [w.idle_limit() for w in _POOL.values() if w.idle_limit() > 0] + [IDLE_SECONDS]
+        _IDLE_WAKE.wait(max(0.5, min(30.0, min(limits) / 4)))
+        _IDLE_WAKE.clear()
         now = time.monotonic()
         with _POOL_LOCK:
-            idle = [w for w in _POOL.values() if now - w.last_used > IDLE_SECONDS]
+            idle = [w for w in _POOL.values() if w.is_idle(now)]
             old = [sha for sha, (_, t) in _STAGED.items() if now - t > STAGED_SECONDS]
             for sha in old:
                 _discard_file(_STAGED.pop(sha)[0])
         for w in idle:
             if w.lock.acquire(blocking=False):
                 try:
-                    if time.monotonic() - w.last_used > IDLE_SECONDS:
+                    if w.is_idle(time.monotonic()):
                         _drop(w)
                         log.info("stopped idle worker %s", w.sha[:12])
                 finally:
@@ -546,6 +567,17 @@ def health(request: Request):
     if not _authorized(request):
         return _err(401, "unauthorized")
     return {"ok": True, "workers": len(_POOL)}
+
+
+@app.get("/status")
+def status(request: Request):
+    """Which models are loaded: SHA-256, seconds since the last call, the idle limit. No paths, uids or slots."""
+    if not _authorized(request):
+        return _err(401, "unauthorized")
+    now = time.monotonic()
+    with _POOL_LOCK:
+        live = [w for w in _POOL.values() if not w.dead]
+        return {"workers": [{"sha256": w.sha, "idle_s": round(max(0.0, now - w.last_used), 1), "idle_limit_s": w.idle_limit()} for w in live]}
 
 
 _UPLOADS = asyncio.Semaphore(2)          # model files being received at once (each is written to the tmpfs, which counts as memory)
@@ -611,12 +643,15 @@ async def predict_route(request: Request):
     except ValueError:
         return _err(422, "the request is not JSON")
     sha, records, columns, explain = req.get("sha256"), req.get("records"), req.get("columns"), req.get("explain", False)
+    idle = req.get("idle_seconds")
+    if idle is not None and (type(idle) is not int or not 0 <= idle <= 86400):
+        return _err(422, "idle_seconds must be a whole number of seconds from 0 to 86400")
     if (not isinstance(sha, str) or not _SHA.match(sha) or not isinstance(records, list) or not records or not isinstance(explain, bool)
             or not all(isinstance(r, dict) for r in records)
             or not (columns is None or (isinstance(columns, list) and all(isinstance(c, str) for c in columns)))):
         return _err(422, "a request needs sha256, records and optionally columns")
     try:
-        result = await asyncio.to_thread(predict, sha, records, columns, explain)
+        result = await asyncio.to_thread(predict, sha, records, columns, explain, idle)
     except NeedModel:
         return _err(409, "need_model")
     except ExplainError as e:
