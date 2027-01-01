@@ -932,7 +932,7 @@
           <span class="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
         </span>
         <span class="font-medium text-slate-200">local_warehouse</span>
-        <span class="text-slate-500 font-mono text-[10px]">(DuckDB 1.5.5)</span>
+        <span data-testid="header-duckdb-version" x-show="status.duckdb_version" class="text-slate-500 font-mono text-[10px]" x-text="'(DuckDB ' + status.duckdb_version + ')'"></span>
       </div>
     </div>
 
@@ -1317,7 +1317,7 @@
           </div>
           <div class="text-slate-400 flex justify-between">
             <span>DuckDB:</span>
-            <span class="font-mono text-slate-200" x-text="status.duckdb_version || '1.5.5'"></span>
+            <span class="font-mono text-slate-200" x-text="status.duckdb_version || '-'"></span>
           </div>
           <div class="text-slate-400 flex justify-between">
             <span>Delta Tables:</span>

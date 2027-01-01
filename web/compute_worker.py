@@ -203,7 +203,7 @@ def get_compute_status():
         "threads": THREADS,
         "max_memory": MAX_MEMORY,
         "duckdb_version": duckdb.__version__,
-        "duckrun_version": getattr(duckrun, "__version__", "0.4.68"),
+        "duckrun_version": getattr(duckrun, "__version__", "-"),
         "queries_total": metrics["queries_total"],
         "queries_active": metrics["queries_active"],
         "queries_failed": metrics["queries_failed"],

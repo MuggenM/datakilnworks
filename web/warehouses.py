@@ -67,6 +67,15 @@ KNOWN_WORKER_NODES = [
 # SQL WAREHOUSES (COMPUTE ENDPOINTS)
 # ==============================================================================
 
+
+def _duckdb_version() -> str:
+    """The DuckDB version this process runs (the warehouse's channel label used to be a fixed old version)."""
+    try:
+        import duckdb
+        return duckdb.__version__
+    except Exception:
+        return "unknown"
+
 def get_default_sql_warehouses() -> List[Dict[str, Any]]:
     now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     return [
@@ -80,7 +89,7 @@ def get_default_sql_warehouses() -> List[Dict[str, Any]]:
             "auto_stop_mins": 10,
             "state": "RUNNING",
             "is_default": True,
-            "channel": "DuckDB 1.5.5",
+            "channel": f"DuckDB {_duckdb_version()}",
             "query_count": 0,
             "ray_workers": 2,
             "min_workers": 0,
@@ -98,7 +107,7 @@ def get_default_sql_warehouses() -> List[Dict[str, Any]]:
             "auto_stop_mins": 20,
             "state": "RUNNING",
             "is_default": False,
-            "channel": "DuckDB 1.5.5 (Vectorized)",
+            "channel": f"DuckDB {_duckdb_version()} (Vectorized)",
             "query_count": 0,
             "ray_workers": 1,
             "min_workers": 0,
@@ -116,7 +125,7 @@ def get_default_sql_warehouses() -> List[Dict[str, Any]]:
             "auto_stop_mins": 15,
             "state": "STOPPED",
             "is_default": False,
-            "channel": "DuckDB 1.5.5",
+            "channel": f"DuckDB {_duckdb_version()}",
             "query_count": 0,
             "ray_workers": 0,
             "min_workers": 0,
@@ -251,7 +260,7 @@ def create_sql_warehouse(
         "endpoint": (endpoint or "").strip(),
         "state": "RUNNING",
         "is_default": is_default,
-        "channel": "DuckDB 1.5.5",
+        "channel": f"DuckDB {_duckdb_version()}",
         "query_count": 0,
         "ray_workers": int(ray_workers),
         "min_workers": int(min_workers),
@@ -333,8 +342,8 @@ def get_compute_nodes_status() -> List[Dict[str, Any]]:
             "queries_active": 0,
             "queries_failed": 0,
             "avg_duration_ms": 0.0,
-            "duckdb_version": "1.5.5",
-            "duckrun_version": "0.4.68",
+            "duckdb_version": "-",          # unknown until the node answers (it used to claim fixed old versions)
+            "duckrun_version": "-",
             "last_query_at": None
         }
         for ep in endpoints_to_try:
@@ -358,8 +367,8 @@ def get_compute_nodes_status() -> List[Dict[str, Any]]:
                         "queries_active": data.get("queries_active", 0),
                         "queries_failed": data.get("queries_failed", 0),
                         "avg_duration_ms": data.get("avg_duration_ms", 0.0),
-                        "duckdb_version": data.get("duckdb_version", "1.5.5"),
-                        "duckrun_version": data.get("duckrun_version", "0.4.68"),
+                        "duckdb_version": data.get("duckdb_version", "-"),
+                        "duckrun_version": data.get("duckrun_version", "-"),
                         "last_query_at": data.get("last_query_at"),
                         "governance_masks_installed": data.get("governance_masks_installed")
                     })

@@ -715,7 +715,7 @@ async def get_status():
     return {
         "engine": "DuckDB + duckrun",
         "duckdb_version": duckdb.__version__,
-        "duckrun_version": getattr(duckrun, "__version__", "0.4.68"),
+        "duckrun_version": getattr(duckrun, "__version__", "-"),
         "warehouse_dir": WAREHOUSE_DIR,
         "table_count": len(tables),
         "status": "RUNNING"

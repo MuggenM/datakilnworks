@@ -58,6 +58,10 @@ with sync_playwright() as p:
     b = p.chromium.launch()
     print("the admin's LLM servers card")
     admin, aerr = session(b, "admin", "adminpassword123")
+    want = admin.evaluate("async () => (await (await fetch('/api/status')).json()).duckdb_version")
+    admin.wait_for_function(f"() => {J}.status?.duckdb_version", timeout=20000)
+    head = admin.locator("[data-testid=header-duckdb-version]").inner_text() if admin.locator("[data-testid=header-duckdb-version]").count() else ""
+    check("the header names the DuckDB version the studio runs (it said 1.5.5 on 2.0.1)", want and head == f"(DuckDB {want})", (head, want))
     open_card(admin)
     lem = admin.locator("[data-testid=llm-server-lemonade]")
     check("both servers are listed with their models by alias", lem.locator('[data-testid="llm-model-LEM_Qwen"]').count() == 1
