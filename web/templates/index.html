@@ -25418,6 +25418,12 @@
               this.showToast('Settings saved, but LLM configuration failed', 'warning');
               return;
             }
+            // ...and the LLM servers card when it has changes (hand test N86: they were lost with this button)
+            if (this.llmSrvDirty() && !(await this.saveLlmServers())) {
+              this.settingsTab = 'llm';
+              this.showToast('Settings saved, but the LLM servers were not: ' + (this.llmSrv.message || 'see the LLM servers card'), 'warning');
+              return;
+            }
 
             this.showToast('All settings saved successfully', 'success');
             this.showSettingsModal = false;
@@ -27372,7 +27378,13 @@
           this.llmSrv.type_names = data.type_names || {};
           this.llmSrv.prefixes = data.prefixes || {};
           this.llmSrv.showAll = {};
+          this.llmSrv.saved = this._llmSrvState();
         },
+        _llmSrvState() {          // what a save would send, to tell whether the card has changes
+          return JSON.stringify([this.llmSrv.servers.map(s => [s.id, s.name, s.type, s.machine, s.prefix, s.address, s.api_key,
+                                  (s.models || []).map(m => [m.id, m.kind, !!m.ticked])]), this.llmSrv.default_model, this.llmSrv.fallback_model]);
+        },
+        llmSrvDirty() { return this.llmSrv.servers.length > 0 && this.llmSrv.saved !== undefined && this._llmSrvState() !== this.llmSrv.saved; },
         addLlmServer() {
           this.llmSrv.servers.push({ _k: 'k' + (++this.llmSrv.seq), _new: true, id: '', name: '', type: 'lmstudio', address: '', api_key: '',
                                      machine: '', prefix: '', has_key: false, models: [], reachable: null, error: '', _refreshing: false });
@@ -27412,13 +27424,15 @@
             const res = await fetch('/api/llm/servers', { method: 'PUT', headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ servers, default_model: this.llmSrv.default_model, fallback_model: this.llmSrv.fallback_model }) });
             const data = await res.json().catch(() => ({}));
-            if (!res.ok) { this.llmSrv.ok = false; this.llmSrv.message = typeof data.detail === 'string' ? data.detail : 'The servers were not saved.'; return; }
+            if (!res.ok) { this.llmSrv.ok = false; this.llmSrv.message = typeof data.detail === 'string' ? data.detail : 'The servers were not saved.'; return false; }
             this._takeLlmServers(data);
             this.llmSrv.ok = true; this.llmSrv.message = 'Saved.';
             if (this.fetchGenieConfig) this.fetchGenieConfig();
             if (this.fetchCopilotProviders) this.fetchCopilotProviders();
+            return true;
           } catch (e) {
             this.llmSrv.ok = false; this.llmSrv.message = 'The servers were not saved.';
+            return false;
           } finally {
             this.llmSrv.saving = false;
           }

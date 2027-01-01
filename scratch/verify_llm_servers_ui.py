@@ -82,6 +82,16 @@ with sync_playwright() as p:
     open_card(admin)
     check("...and after a reload the new tick is still there", admin.locator(f"{GEMMA} [data-testid=llm-model-tick]").is_checked())
     check("...with the fallback model", admin.locator("[data-testid=llm-fallback-model]").input_value() == "LM_google/gemma-4-12b")
+    # hand test N86: changes saved with the window's own Save Settings button were lost (it saved only the cloud keys)
+    admin.locator("[data-testid=llm-server-lm_studio] [data-testid=llm-server-machine]").fill("ws2")
+    admin.get_by_role("button", name="Save Settings").click()
+    admin.wait_for_function(f"() => !{J}.showSettingsModal", timeout=20000)
+    open_card(admin)
+    check("the window's Save Settings button saves the servers card too", admin.locator("[data-testid=llm-server-lm_studio] [data-testid=llm-server-machine]").input_value() == "ws2",
+          admin.locator("[data-testid=llm-server-lm_studio] [data-testid=llm-server-machine]").input_value())
+    admin.locator("[data-testid=llm-server-lm_studio] [data-testid=llm-server-machine]").fill("ws")
+    admin.locator("[data-testid=llm-servers-save]").click()
+    admin.wait_for_function(f"() => {J}.llmSrv.message === 'Saved.'", timeout=20000)
 
     print("the power user's copilot")
     pat, perr = session(b, "pat", "patpass12345")
