@@ -88,7 +88,9 @@ Built as designed in `docs/superpowers/specs/2026-12-31-volume-download-links-de
 - **Rules:** audited on creation and on each use; admins can list and revoke a user's links; off for masked users (a link would carry
   data out of the governed paths). Like Delta Sharing's file links, it goes through the studio, never a path.
 
-### 3.5 One gateway for all LLM use (medium)
+### 3.5 One gateway for all LLM use (medium) — done 2027-01-01
+
+Built as designed in `docs/superpowers/specs/2027-01-01-llm-gateway-design.md` (plain users keep the local server, only the cloud providers are off for them).
 
 - **Now:** `ai_query` has an allowlist, a per-statement budget and time limits; the copilot, Ask Data and the notebook assistant have
   role checks and a rate limit (assistant: 20 / min), and no usage log or budget.

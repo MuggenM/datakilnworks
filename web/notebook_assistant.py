@@ -181,23 +181,24 @@ def _error_text(error: Optional[Dict[str, Any]]) -> str:
     return head + ("\n" + tb[-room:] if tb and room else "")
 
 
-def _call(provider: str, model: str, system: str, user_message: str) -> str:
+def _call(provider: str, model: str, system: str, user_message: str, user: Optional[Dict[str, Any]] = None) -> str:
     from web import genie
     if provider == "local":
         from web import ai_llm
-        return ai_llm.chat(model, user_message, ai_llm.new_budget(), system=system, max_input=MAX_MESSAGE) or ""
+        return ai_llm.chat(model, user_message, ai_llm.new_budget(), system=system, max_input=MAX_MESSAGE, user=user,
+                           feature="notebook_assistant") or ""
     messages = [{"role": "system", "content": system}, {"role": "user", "content": user_message}]
     info = genie.get_available_providers()
     if provider == "ollama" and info.get("ollama_host"):
-        raw = genie.call_ollama(info["ollama_host"], model, messages, raw=True)
+        raw = genie.call_ollama(info["ollama_host"], model, messages, raw=True, user=user, feature="notebook_assistant")
     elif provider == "lmstudio" and info.get("lmstudio_host"):
-        raw = genie.call_lmstudio(info["lmstudio_host"], model, messages, raw=True)
+        raw = genie.call_lmstudio(info["lmstudio_host"], model, messages, raw=True, user=user, feature="notebook_assistant")
     elif provider == "openai":
-        raw = genie.call_openai(model, messages, raw=True)
+        raw = genie.call_openai(model, messages, raw=True, user=user, feature="notebook_assistant")
     elif provider == "gemini":
-        raw = genie.call_gemini(model, messages, raw=True)
+        raw = genie.call_gemini(model, messages, raw=True, user=user, feature="notebook_assistant")
     elif provider == "anthropic":
-        raw = genie.call_anthropic(model, messages, raw=True)
+        raw = genie.call_anthropic(model, messages, raw=True, user=user, feature="notebook_assistant")
     else:
         raise ValueError(f"the LLM provider '{provider}' is not available")
     return str(raw.get("_raw") or "")
@@ -273,7 +274,7 @@ def generate(user: Dict[str, Any], path: str, mode: str, cell_id: Optional[str],
         user_message = "\n\n".join(parts)
         sent = len(system) + len(user_message)
         try:
-            answer = parse_answer(_call(chosen, chosen_model, system, user_message), sql_cell)
+            answer = parse_answer(_call(chosen, chosen_model, system, user_message, user), sql_cell)
         except Exception as e:
             logger.warning(f"notebook assistant: the LLM call failed ({type(e).__name__})")
             import requests

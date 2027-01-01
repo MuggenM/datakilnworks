@@ -267,6 +267,9 @@
    "name": "report_charts"
   },
   {
+   "name": "llm_gateway"
+  },
+  {
    "name": "ai_query_llm"
   },
   {
@@ -721,6 +724,9 @@
   },
   {
    "name": "report_charts_ui"
+  },
+  {
+   "name": "llm_gateway_ui"
   },
   {
    "name": "time_travel_ui"

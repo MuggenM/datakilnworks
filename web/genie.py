@@ -121,14 +121,15 @@ def providers_for_user(user: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     return info
 
 
-def call_local(model: str, messages: List[Dict[str, str]], budget=None) -> Dict[str, Any]:
+def call_local(model: str, messages: List[Dict[str, str]], budget=None, user=None, feature: str = "ask_data") -> Dict[str, Any]:
     """Ask Data through the ai_query server: `messages` = system, earlier turns, question (the shape call_ollama gets). The same
     address checks, allowed models, no proxy and no redirect as ai_query (web/ai_llm.py)."""
     from web import ai_llm
     system = messages[0]["content"] if messages and messages[0].get("role") == "system" else None
     rest = messages[1:] if system is not None else list(messages)
     try:
-        answer = ai_llm.chat(model, rest[-1]["content"], budget or ai_llm.new_budget(), system=system, history=rest[:-1])
+        answer = ai_llm.chat(model, rest[-1]["content"], budget or ai_llm.new_budget(), system=system, history=rest[:-1],
+                             user=user, feature=feature)
     except ai_llm.AiQueryError as e:
         raise RuntimeError(str(e))
     return extract_json_from_text(answer or "")
@@ -494,7 +495,35 @@ def _ran_out(content: str, stop_reason: Any) -> None:
                            "Raise LLM_MAX_TOKENS, or use a model without a thinking step.")
 
 
-def call_ollama(host: str, model: str, messages: List[Dict[str, str]], raw: bool = False) -> Dict[str, Any]:
+def _sent(messages: List[Dict[str, str]]) -> int:
+    return sum(len(str(m.get("content") or "")) for m in messages)
+
+
+def _guarded_post(user, feature: str, provider: str, model: str, messages, url: str, tokens, **kw):
+    """One direct-route request through the LLM gateway (web/llm_gateway.py): limits checked before anything is sent, one usage row
+    after. `tokens(data)` = (tokens in, tokens out) from the provider's answer. Returns (response, data or None)."""
+    from web import llm_gateway
+    with llm_gateway.guard(user, feature, provider, model) as ticket:
+        res = requests.post(url, **kw)
+        data = None
+        if res.status_code == 200:
+            try:
+                data = res.json()
+            except ValueError:
+                data = None
+        try:
+            t_in, t_out = tokens(data) if isinstance(data, dict) else (None, None)
+        except Exception:          # noqa: BLE001  a provider's odd answer shape must not lose the record
+            t_in, t_out = None, None
+        ticket.usage(t_in, t_out, _sent(messages), len(res.text or "") if data is None else len(json.dumps(data)))
+        if res.status_code != 200:          # the message as before; the usage row keeps only the class (RuntimeError)
+            label = {"ollama": "Ollama", "lmstudio": "LM Studio", "openai": "OpenAI", "gemini": "Gemini", "anthropic": "Anthropic"}[provider]
+            raise RuntimeError(f"{label} error {res.status_code}: {res.text}")
+        return res, data
+
+
+def call_ollama(host: str, model: str, messages: List[Dict[str, str]], raw: bool = False, user: Optional[Dict[str, Any]] = None,
+                feature: str = "ask_data") -> Dict[str, Any]:
     url = f"{host.rstrip('/')}/api/chat"
     payload = {
         "model": model,
@@ -505,15 +534,14 @@ def call_ollama(host: str, model: str, messages: List[Dict[str, str]], raw: bool
             "num_predict": llm_max_tokens()
         }
     }
-    res = requests.post(url, json=payload, timeout=llm_timeout())
-    if res.status_code != 200:
-        raise RuntimeError(f"Ollama error {res.status_code}: {res.text}")
-    data = res.json()
+    res, data = _guarded_post(user, feature, "ollama", model, messages, url,
+                              lambda d: (d.get("prompt_eval_count"), d.get("eval_count")), json=payload, timeout=llm_timeout())
     content = data.get("message", {}).get("content", "")
     _ran_out(content, data.get("done_reason"))
     return {"_raw": content} if raw else extract_json_from_text(content)
 
-def call_lmstudio(host: str, model: str, messages: List[Dict[str, str]], raw: bool = False) -> Dict[str, Any]:
+def call_lmstudio(host: str, model: str, messages: List[Dict[str, str]], raw: bool = False, user: Optional[Dict[str, Any]] = None,
+                feature: str = "ask_data") -> Dict[str, Any]:
     url = f"{host.rstrip('/')}/v1/chat/completions"
     payload = {
         "model": model,
@@ -521,10 +549,9 @@ def call_lmstudio(host: str, model: str, messages: List[Dict[str, str]], raw: bo
         "temperature": 0.1,
         "max_tokens": llm_max_tokens()
     }
-    res = requests.post(url, json=payload, timeout=llm_timeout())
-    if res.status_code != 200:
-        raise RuntimeError(f"LM Studio error {res.status_code}: {res.text}")
-    data = res.json()
+    res, data = _guarded_post(user, feature, "lmstudio", model, messages, url,
+                              lambda d: ((d.get("usage") or {}).get("prompt_tokens"), (d.get("usage") or {}).get("completion_tokens")),
+                              json=payload, timeout=llm_timeout())
     choices = data.get("choices", [])
     if not choices:
         raise RuntimeError(f"LM Studio returned empty choices: {res.text}")
@@ -532,7 +559,8 @@ def call_lmstudio(host: str, model: str, messages: List[Dict[str, str]], raw: bo
     _ran_out(content, choices[0].get("finish_reason"))
     return {"_raw": content} if raw else extract_json_from_text(content)
 
-def call_openai(model: str, messages: List[Dict[str, str]], raw: bool = False) -> Dict[str, Any]:
+def call_openai(model: str, messages: List[Dict[str, str]], raw: bool = False, user: Optional[Dict[str, Any]] = None,
+                feature: str = "ask_data") -> Dict[str, Any]:
     key = os.environ.get("OPENAI_API_KEY")
     if not key:
         raise ValueError("OPENAI_API_KEY environment variable not set")
@@ -544,13 +572,14 @@ def call_openai(model: str, messages: List[Dict[str, str]], raw: bool = False) -
         "temperature": 0.1,
         "response_format": {"type": "json_object"}
     }
-    res = requests.post(url, json=payload, headers=headers, timeout=30)
-    if res.status_code != 200:
-        raise RuntimeError(f"OpenAI error {res.status_code}: {res.text}")
-    content = res.json()["choices"][0]["message"]["content"]
+    res, data = _guarded_post(user, feature, "openai", payload["model"], messages, url,
+                              lambda d: ((d.get("usage") or {}).get("prompt_tokens"), (d.get("usage") or {}).get("completion_tokens")),
+                              json=payload, headers=headers, timeout=30)
+    content = data["choices"][0]["message"]["content"]
     return {"_raw": content} if raw else extract_json_from_text(content)
 
-def call_gemini(model: str, messages: List[Dict[str, str]], raw: bool = False) -> Dict[str, Any]:
+def call_gemini(model: str, messages: List[Dict[str, str]], raw: bool = False, user: Optional[Dict[str, Any]] = None,
+                feature: str = "ask_data") -> Dict[str, Any]:
     key = os.environ.get("GEMINI_API_KEY")
     if not key:
         raise ValueError("GEMINI_API_KEY environment variable not set")
@@ -572,14 +601,14 @@ def call_gemini(model: str, messages: List[Dict[str, str]], raw: bool = False) -
             "responseMimeType": "application/json"
         }
     }
-    res = requests.post(url, json=payload, timeout=30)
-    if res.status_code != 200:
-        raise RuntimeError(f"Gemini error {res.status_code}: {res.text}")
-    data = res.json()
+    res, data = _guarded_post(user, feature, "gemini", model_name, messages, url,
+                              lambda d: ((d.get("usageMetadata") or {}).get("promptTokenCount"),
+                                         (d.get("usageMetadata") or {}).get("candidatesTokenCount")), json=payload, timeout=30)
     text = data["candidates"][0]["content"]["parts"][0]["text"]
     return {"_raw": text} if raw else extract_json_from_text(text)
 
-def call_anthropic(model: str, messages: List[Dict[str, str]], raw: bool = False) -> Dict[str, Any]:
+def call_anthropic(model: str, messages: List[Dict[str, str]], raw: bool = False, user: Optional[Dict[str, Any]] = None,
+                feature: str = "ask_data") -> Dict[str, Any]:
     key = os.environ.get("ANTHROPIC_API_KEY")
     if not key:
         raise ValueError("ANTHROPIC_API_KEY environment variable not set")
@@ -603,10 +632,9 @@ def call_anthropic(model: str, messages: List[Dict[str, str]], raw: bool = False
     }
     if sys_msgs:
         payload["system"] = "\n\n".join(sys_msgs)
-    res = requests.post(url, json=payload, headers=headers, timeout=30)
-    if res.status_code != 200:
-        raise RuntimeError(f"Anthropic error {res.status_code}: {res.text}")
-    data = res.json()
+    res, data = _guarded_post(user, feature, "anthropic", model_name, messages, url,
+                              lambda d: ((d.get("usage") or {}).get("input_tokens"), (d.get("usage") or {}).get("output_tokens")),
+                              json=payload, headers=headers, timeout=30)
     text = "".join([block.get("text", "") for block in data.get("content", [])])
     return {"_raw": text} if raw else extract_json_from_text(text)
 
@@ -773,12 +801,12 @@ def ask_genie(
     from web import ai_llm
     local_budget = ai_llm.new_budget()      # one budget for the question and its one self-correction
     callers = {
-        "local": lambda msgs: call_local(chosen_model, msgs, local_budget),
-        "ollama": (lambda msgs: call_ollama(config["ollama_host"], chosen_model, msgs)) if config.get("ollama_host") else None,
-        "lmstudio": (lambda msgs: call_lmstudio(config["lmstudio_host"], chosen_model, msgs)) if config.get("lmstudio_host") else None,
-        "openai": lambda msgs: call_openai(chosen_model, msgs),
-        "gemini": lambda msgs: call_gemini(chosen_model, msgs),
-        "anthropic": lambda msgs: call_anthropic(chosen_model, msgs),
+        "local": lambda msgs: call_local(chosen_model, msgs, local_budget, user=principal, feature="ask_data"),
+        "ollama": (lambda msgs: call_ollama(config["ollama_host"], chosen_model, msgs, user=principal, feature="ask_data")) if config.get("ollama_host") else None,
+        "lmstudio": (lambda msgs: call_lmstudio(config["lmstudio_host"], chosen_model, msgs, user=principal, feature="ask_data")) if config.get("lmstudio_host") else None,
+        "openai": lambda msgs: call_openai(chosen_model, msgs, user=principal, feature="ask_data"),
+        "gemini": lambda msgs: call_gemini(chosen_model, msgs, user=principal, feature="ask_data"),
+        "anthropic": lambda msgs: call_anthropic(chosen_model, msgs, user=principal, feature="ask_data"),
     }
     call_model = callers.get(chosen_provider)
     if chosen_provider == LOCAL_PROVIDER and not any(p.get("id") == LOCAL_PROVIDER for p in config.get("providers", [])):

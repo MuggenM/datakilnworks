@@ -262,6 +262,8 @@ from web import apps as apps_module
 app.include_router(apps_module.router)                    # /apps/* + /api/apps* : embedded HTML apps, sandboxed-iframe only (web/apps.py)
 from web import semantics as semantics_module  # noqa: E402
 app.include_router(semantics_module.router)               # /api/semantics/* : business definitions for Ask Data and the copilot (web/semantics.py)
+from web import llm_gateway_routes as llm_gateway_routes_module  # noqa: E402
+app.include_router(llm_gateway_routes_module.router)      # /api/llm/usage, /api/llm/limits : the LLM gateway (web/llm_gateway.py)
 from web import metric_views_routes as metric_views_routes_module  # noqa: E402
 app.include_router(metric_views_routes_module.router)     # /api/metric-views* : metric views, MEASURE() (web/metric_views.py)
 from web import quality as quality_module  # noqa: E402
@@ -4064,6 +4066,7 @@ async def run_sql_as(payload: QueryRequest, current_user: Dict[str, Any], client
         llm_token = secrets.token_hex(16)
         run_sql = await asyncio.to_thread(ai_sql.rewrite_for_budget, run_sql, llm_token)
         llm_budget = ai_llm.new_budget(await asyncio.to_thread(ai_sql.statement_max_calls, query))
+        llm_budget.user, llm_budget.feature = current_user, "sql"          # web/llm_gateway.py: limits and the usage record
 
     # Result cache (web/result_cache.py): the SQL editor only, after the permission check and governance; the key holds the governed
     # SQL, the masks and filters it was computed under and the state of every table read, so a hit is the answer a run would give now.

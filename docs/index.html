@@ -1618,6 +1618,16 @@ WHERE active = true;</code></pre>
           <li><code>ai_predict()</code>, <code>predict()</code> and the other functions are unchanged and never compute explanations. The REST scoring API answers no explanations either.</li>
         </ul>
 
+        <h4 id="llm-gateway">Limits and usage of AI calls</h4>
+        <p>Every AI call the studio makes, from the SQL functions, the SQL copilot, Ask Data, the notebook assistant and vector search, to the local server, Ollama, LM Studio or a cloud provider, passes one gateway. An administrator sets its limits per role in <strong>Platform Settings &gt; AI &gt; Limits per role</strong>:</p>
+        <ul>
+          <li><strong>Calls per minute</strong>: counts the interactive features only (copilot, Ask Data, notebook assistant, vector search). An <code>ai_query</code> over many rows is bounded by its own per-query budget instead.</li>
+          <li><strong>Tokens per day</strong>: every call counts, from midnight server time. When the model server reports no token counts, the studio estimates them from the characters sent and received (shown as <em>Estimated</em>).</li>
+          <li><strong>Providers</strong>: which servers the role may use. By default plain users get the local server, Ollama and LM Studio, but no cloud provider: their prompts hold table names and sample rows.</li>
+          <li><strong>Models per feature</strong>: an optional list for the copilot, Ask Data and the notebook assistant (empty = any).</li>
+        </ul>
+        <p>0 means no limit. The defaults: administrators no limits; power users 60 calls a minute and 2,000,000 tokens a day; users 20 and 200,000. A call over a limit is refused with the reason ("You have reached 20 AI requests a minute…", "You have used your 200000 tokens for today…"). Each call is recorded with who, feature, provider, model, tokens, seconds and outcome, never the prompt, the answer or the server's address, for 90 days (<code>LLM_USAGE_DAYS</code>). Administrators see everyone's calls in the <strong>AI usage</strong> card of the same tab; every user sees their own under the user menu &gt; <strong>My AI usage</strong>.</p>
+
         <h4 id="ai-query-llm">ai_query with a local LLM</h4>
         <p>
           <code>ai_query('&lt;model&gt;', &lt;text&gt;)</code> asks a local LLM server about each row and returns its answer as text. With the name of a registered model it scores that model, as before.

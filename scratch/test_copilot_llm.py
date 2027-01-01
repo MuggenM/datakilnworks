@@ -155,7 +155,7 @@ with mock.patch.object(genie, "get_available_providers", lambda: FAKE), \
     r = ask(provider="ollama", model="m")
 m = r.get("assistant_message") or {}
 seen_msgs = []
-def record(host, model, msgs):
+def record(host, model, msgs, **kw):
     seen_msgs.append(msgs)
     return {"sql": "SELECT 1 AS x", "explanation": "one"}
 with mock.patch.object(genie, "get_available_providers", lambda: FAKE), mock.patch.object(genie, "call_ollama", record):

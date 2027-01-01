@@ -317,21 +317,21 @@ Rules:
     try:
         if selected_provider == LOCAL_PROVIDER:
             from web import ai_llm
-            answer = ai_llm.chat(selected_model, user_message, ai_llm.new_budget(), system=system_prompt)
+            answer = ai_llm.chat(selected_model, user_message, ai_llm.new_budget(), system=system_prompt, user=user, feature="copilot")
             raw = _sql_from_answer(answer or "")
         else:
             from web.genie import get_available_providers
             info = get_available_providers()
             if selected_provider == "ollama" and info.get("ollama_host"):
-                raw = call_ollama(info["ollama_host"], selected_model, messages)
+                raw = call_ollama(info["ollama_host"], selected_model, messages, user=user, feature="copilot")
             elif selected_provider == "lmstudio" and info.get("lmstudio_host"):
-                raw = call_lmstudio(info["lmstudio_host"], selected_model, messages)
+                raw = call_lmstudio(info["lmstudio_host"], selected_model, messages, user=user, feature="copilot")
             elif selected_provider == "openai":
-                raw = call_openai(selected_model, messages)
+                raw = call_openai(selected_model, messages, user=user, feature="copilot")
             elif selected_provider == "gemini":
-                raw = call_gemini(selected_model, messages)
+                raw = call_gemini(selected_model, messages, user=user, feature="copilot")
             elif selected_provider == "anthropic":
-                raw = call_anthropic(selected_model, messages)
+                raw = call_anthropic(selected_model, messages, user=user, feature="copilot")
             else:
                 return fail(f"The LLM provider '{selected_provider}' is not available for the SQL copilot.")
         sql = str(raw.get("sql") or "").strip()

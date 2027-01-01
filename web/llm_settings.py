@@ -273,6 +273,10 @@ def save_llm_config(payload: Dict[str, Any], updated_by: str = "admin") -> Dict[
     if payload.get("embedding_models") is not None:
         current["embedding_models"] = clean_ai_query_models(payload["embedding_models"])
 
+    if payload.get("llm_limits") is not None:          # web/llm_gateway.py: limits per role (validated there)
+        from web.llm_gateway import clean_limits
+        current["llm_limits"] = clean_limits(payload["llm_limits"])
+
     if "default_provider" in payload and payload["default_provider"]:
         current["default_provider"] = str(payload["default_provider"]).strip()
 
