@@ -141,6 +141,13 @@ F["unsloth"].clear(); u.unload("UQ"); u.load("UR", 10)
 check("Unsloth unload / load: model_path, require_idle, Bearer key",
       [(m, p, b) for m, p, b, _ in F["unsloth"].requests if m == "POST"] == [("POST", "/api/inference/unload", {"model_path": "UQ"}), ("POST", "/api/inference/load", {"model_path": "UR", "require_idle": True})]
       and all(h == "Bearer k" for _, _, _, h in F["unsloth"].requests), F["unsloth"].requests)
+# hand test N86: a load past 15 s that then fails answers HTTP 200, padding and {"_deferred_error": ...}; it was taken as loaded
+F["unsloth"].late_fail = "ValueError: richardyoung/deepseek-coder is not a local folder and is not a valid model identifier"
+err = raises(lambda: u.load("UQ2", 10), ad.AdapterError)
+check("an Unsloth load that fails after the answer started is an error naming Unsloth's reason",
+      err and err.startswith("Unsloth: the model could not be loaded") and "not a local folder" in err, err)
+check("...and that model is not loaded", "UQ2" not in [m["id"] for m in u.loaded()])
+F["unsloth"].late_fail = None
 err = raises(lambda: ad.adapter(S("unsloth", key="wrong")).models(), ad.AdapterError)
 check("a refused key: 'Unsloth: the server refused the key'", err == "Unsloth: the server refused the key", err)
 l = ad.adapter(S("lmstudio"))

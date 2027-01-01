@@ -138,7 +138,15 @@ class Unsloth(Adapter):
         return [{"id": n, "kind": "chat", "pinned": False, "busy": busy} for n in names]
 
     def load(self, model_id, timeout):
-        self._req("POST", f"{self.root}/api/inference/load", {"model_path": model_id, "require_idle": True}, timeout=timeout)
+        data = self._req("POST", f"{self.root}/api/inference/load", {"model_path": model_id, "require_idle": True}, timeout=timeout)
+        # A load that takes more than 15 s gets its HTTP 200 sent at once (spaces keep the connection open) and a failure
+        # after that arrives as {"_deferred_error": {"status_code", "detail"}} in the body (hand test N86: taken as loaded).
+        late = data.get("_deferred_error") if isinstance(data, dict) else None
+        if late is not None:
+            detail = late.get("detail") if isinstance(late, dict) else None
+            text = detail.strip().splitlines()[0][:200] if isinstance(detail, str) and detail.strip() else ""
+            code = late.get("status_code") if isinstance(late, dict) else None
+            raise AdapterError(f"{self.name}: the model could not be loaded ({text or f'HTTP {code}'})")
 
     def unload(self, model_id):
         self._req("POST", f"{self.root}/api/inference/unload", {"model_path": model_id})

@@ -13,6 +13,7 @@ class FakeServer:
         self.models = [(m, k) for m, k in models]
         self.loaded, self.pinned = set(loaded), set(pinned)
         self.requests, self.delay, self.fail_load, self.busy = [], 0.0, False, False
+        self.late_fail = None       # Unsloth: a slow load that fails answers 200, spaces, then {"_deferred_error": ...}
         self.lock = threading.Lock()
         self.httpd = None
 
@@ -73,6 +74,11 @@ class FakeServer:
                       "usage": {"prompt_tokens": 3 * len(texts)}})
 
     def load(self, h, m):
+        if self.late_fail:
+            out = b"    " + json.dumps({"_deferred_error": {"status_code": 500, "detail": self.late_fail}}).encode()
+            h.send_response(200); h.send_header("Content-Type", "application/json")
+            h.send_header("Content-Length", str(len(out))); h.end_headers(); h.wfile.write(out)
+            return
         if self.fail_load:
             return h._send(500, {"error": {"message": "out of memory"}})
         self.loaded.add(m); h._send(200, {"status": "loaded", "model": m})
