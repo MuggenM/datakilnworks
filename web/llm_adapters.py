@@ -121,12 +121,41 @@ class Lemonade(Adapter):
         self._req("POST", f"{self.base}/unload", {"model_name": model_id})
 
 
+def _pinned(model_id):
+    """'<model>:<variant>' -> (model, variant); a plain name -> (name, None). Repository ids and paths hold no ':'."""
+    base, sep, variant = str(model_id).rpartition(":")
+    return (base, variant) if sep and base and variant and "/" not in variant else (str(model_id), None)
+
+
 class Unsloth(Adapter):
     can_unload = True
     loads_itself = False
 
+    def _rows(self):
+        return [m for m in (self._req("GET", f"{self.base}/models").get("data") or []) if isinstance(m, dict) and m.get("id")]
+
+    def _offered(self, rows):
+        # Unsloth also lists each downloaded GGUF variant as '<model>:<variant>'. A bare name lets it pick a variant itself,
+        # which may be one it has to download (hand test N86): a model that has pinned variants is offered only by those.
+        ids = [str(m["id"]) for m in rows]
+        with_variants = {_pinned(i)[0] for i in ids if _pinned(i)[1]}
+        return [i for i in ids if _pinned(i)[1] or i not in with_variants]
+
+    def _list(self):
+        return [(i, "chat") for i in self._offered(self._rows())]
+
+    def _body(self, model_id):
+        model, variant = _pinned(model_id)
+        return {"model_path": model, **({"gguf_variant": variant} if variant else {})}
+
     def loaded(self):
         data = self._req("GET", f"{self.root}/api/inference/status")
+        busy = bool(data.get("load_in_flight"))
+        rows = self._rows()
+        if any("loaded" in m for m in rows):            # its list marks what is loaded, under the names it offers
+            offered = set(self._offered(rows))
+            return [{"id": str(m["id"]), "kind": "chat", "pinned": False, "busy": busy}
+                    for m in rows if m.get("loaded") and str(m["id"]) in offered]
         names = []
         for m in data.get("loaded") or []:
             n = m if isinstance(m, str) else (m.get("model") or m.get("model_path") or m.get("id")) if isinstance(m, dict) else None
@@ -134,11 +163,15 @@ class Unsloth(Adapter):
                 names.append(str(n))
         if not names and data.get("active_model"):
             names.append(str(data["active_model"]))
-        busy = bool(data.get("load_in_flight"))
         return [{"id": n, "kind": "chat", "pinned": False, "busy": busy} for n in names]
 
     def load(self, model_id, timeout):
-        data = self._req("POST", f"{self.root}/api/inference/load", {"model_path": model_id, "require_idle": True}, timeout=timeout)
+        body = self._body(model_id)
+        if "gguf_variant" not in body:      # a bare GGUF name: the variant its list says is downloaded, never one it picks itself
+            quant = next((m.get("quant") for m in self._rows() if str(m["id"]) == str(model_id)), None)
+            if isinstance(quant, str) and quant and ":" not in quant and "/" not in quant:
+                body["gguf_variant"] = quant
+        data = self._req("POST", f"{self.root}/api/inference/load", {**body, "require_idle": True}, timeout=timeout)
         # A load that takes more than 15 s gets its HTTP 200 sent at once (spaces keep the connection open) and a failure
         # after that arrives as {"_deferred_error": {"status_code", "detail"}} in the body (hand test N86: taken as loaded).
         late = data.get("_deferred_error") if isinstance(data, dict) else None
@@ -149,7 +182,7 @@ class Unsloth(Adapter):
             raise AdapterError(f"{self.name}: the model could not be loaded ({text or f'HTTP {code}'})")
 
     def unload(self, model_id):
-        self._req("POST", f"{self.root}/api/inference/unload", {"model_path": model_id})
+        self._req("POST", f"{self.root}/api/inference/unload", self._body(model_id))
 
 
 class LmStudio(Adapter):
