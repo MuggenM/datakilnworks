@@ -17678,12 +17678,12 @@
             </p>
           </div>
 
-          <!-- LLM servers: the model catalogue (web/llm_catalogue.py, /api/llm/servers). Addresses and keys are never sent to the page. -->
+          <!-- LLM servers: the model catalogue (web/llm_catalogue.py, /api/llm/servers). Admins see the addresses; keys are never sent to the page. -->
           <div data-testid="llm-servers" class="p-3.5 bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-dbx-border rounded-xl space-y-3">
             <div class="flex items-start justify-between gap-3">
               <div>
                 <label class="block text-slate-700 dark:text-slate-300 font-bold uppercase text-[10px]">LLM servers</label>
-                <p class="text-[10px] text-slate-600 dark:text-slate-400">Tick the models people may pick in Ask Data, the SQL copilot, the notebook assistant and <code>ai_query</code>. Each model is named <code>PREFIX_model id</code>; the studio knows its server and loads it when needed. Servers that share a machine (the same machine name) share its memory: the studio unloads the other chat models there first. Lemonade, Unsloth and OpenAI-compatible servers are for administrators and power users only. An address must be an IP address of a private network, NetBird or this machine; it is not shown again after saving.</p>
+                <p class="text-[10px] text-slate-600 dark:text-slate-400">Tick the models people may pick in Ask Data, the SQL copilot, the notebook assistant and <code>ai_query</code>. Each model is named <code>PREFIX_model id</code>; the studio knows its server and loads it when needed. Servers that share a machine (the same machine name) share its memory: the studio unloads the other chat models there first. Lemonade, Unsloth and OpenAI-compatible servers are for administrators and power users only. An address must be an IP address of a private network, NetBird or this machine. A key is not shown again after saving.</p>
               </div>
               <button type="button" data-testid="llm-servers-reload" @click="loadLlmServers()" :disabled="llmSrv.loading" class="shrink-0 px-2.5 py-1 bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded text-[10px] font-semibold flex items-center gap-1">
                 <i class="ph" :class="llmSrv.loading ? 'ph-spinner animate-spin' : 'ph-arrows-clockwise'"></i><span>Ask the servers again</span>
@@ -17694,10 +17694,10 @@
               <div :data-testid="'llm-server-' + (s.id || 'new')" class="p-2.5 bg-white dark:bg-slate-950 border border-slate-200 dark:border-dbx-border rounded-lg space-y-2">
                 <div class="grid grid-cols-2 md:grid-cols-6 gap-2">
                   <input type="text" data-testid="llm-server-name" x-model="s.name" :disabled="isCloudLlm(s)" placeholder="Name" aria-label="Server name" class="md:col-span-1 bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-2 py-1 text-slate-900 dark:text-white text-xs">
-                  <select data-testid="llm-server-type" x-model="s.type" :disabled="isCloudLlm(s) || !s._new" aria-label="Server type" class="bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-2 py-1 text-slate-900 dark:text-white text-xs">
-                    <template x-for="t in llmSrv.types.filter(t => isCloudLlm(s) ? t === s.type : !t.startsWith('cloud_'))" :key="t"><option :value="t" x-text="llmSrv.type_names[t] || t"></option></template>
+                  <select data-testid="llm-server-type" x-model="s.type" :disabled="isCloudLlm(s)" aria-label="Server type" class="bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-2 py-1 text-slate-900 dark:text-white text-xs">
+                    <template x-for="t in llmSrv.types.filter(t => isCloudLlm(s) ? t === s.type : !t.startsWith('cloud_'))" :key="t"><option :value="t" x-text="llmSrv.type_names[t] || t" :selected="t === s.type"></option></template>
                   </select>
-                  <input type="text" data-testid="llm-server-address" x-show="!isCloudLlm(s)" x-model="s.address" :placeholder="s._new ? 'http://192.168.1.20:8000/v1' : 'address kept (type to change)'" aria-label="Address" class="md:col-span-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-2 py-1 text-slate-900 dark:text-white text-xs font-mono">
+                  <input type="text" data-testid="llm-server-address" x-show="!isCloudLlm(s)" x-model="s.address" placeholder="http://192.168.1.20:8000/v1" aria-label="Address" class="md:col-span-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-2 py-1 text-slate-900 dark:text-white text-xs font-mono">
                   <input type="password" data-testid="llm-server-key" x-show="!isCloudLlm(s)" x-model="s.api_key" :placeholder="s.has_key ? 'key kept (type to change)' : 'key (optional)'" autocomplete="off" aria-label="Key" class="bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-2 py-1 text-slate-900 dark:text-white text-xs">
                   <div class="flex gap-2">
                     <input type="text" data-testid="llm-server-machine" x-show="!isCloudLlm(s)" x-model="s.machine" placeholder="machine" aria-label="Machine" class="w-1/2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-2 py-1 text-slate-900 dark:text-white text-xs">
@@ -27348,7 +27348,7 @@
         // ---- the LLM servers card (web/llm_catalogue_routes.py): addresses and keys are typed, never shown ----
         isCloudLlm(s) { return String(s?.type || '').startsWith('cloud_'); },
         _llmServerRow(x) {
-          return Object.assign({}, x, { _k: 'k' + (++this.llmSrv.seq), _new: false, address: '', api_key: '', _refreshing: false,
+          return Object.assign({}, x, { _k: 'k' + (++this.llmSrv.seq), _new: false, address: x.address || '', api_key: '', _refreshing: false,
                                         models: (x.models || []).map(m => Object.assign({}, m)) });
         },
         async loadLlmServers() {

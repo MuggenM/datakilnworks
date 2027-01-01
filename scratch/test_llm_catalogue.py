@@ -311,7 +311,9 @@ check("the admin gets both servers, reachable, with aliases", r.status_code == 2
 check("...with what is loaded", any(m.get("loaded") for m in lem.get("models", [])) and all("loaded" in m for m in lem.get("models", [])), lem.get("models"))
 check("...default, fallback, types and prefixes", d.get("default_model") == "LEM_Qwen" and "fallback_model" in d and "lemonade" in d.get("types", [])
       and d.get("prefixes", {}).get("lmstudio") == "LM", {k: d.get(k) for k in ("default_model", "fallback_model", "types", "prefixes")})
-check("...and no address in the answer", "127.0.0.1" not in r.text and "18913" not in r.text, r.text[:300])
+check("...with each server's address for the admin (the settings screen shows it)", lms.get("address") == "http://127.0.0.1:18914/v1"
+      and lem.get("address") == "http://127.0.0.1:18913/api/v1", (lms.get("address"), lem.get("address")))
+check("...but never an address in the power user's pickers", "127.0.0.1" not in json.dumps(CP.get("/api/sql/copilot/providers").json()))
 srvs = [dict(x) for x in cat.servers()]
 for x in srvs:
     if x["id"] == "lm_studio":

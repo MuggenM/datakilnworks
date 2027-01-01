@@ -1,6 +1,6 @@
 """Routes of the model catalogue (web/llm_catalogue.py), admin only: the LLM servers with what each offers now and which models are
 ticked, saving them, and asking one server again. Every server is asked in a worker thread (never on the event loop); one that does
-not answer is listed as not reachable with the models stored for it. No answer carries an address or a key."""
+not answer is listed as not reachable with the models stored for it. The addresses are shown to the admin; no answer carries a key."""
 import asyncio
 from typing import Any, Dict, List
 
@@ -21,6 +21,7 @@ def _listing(server: Dict[str, Any], public: Dict[str, Any]) -> Dict[str, Any]:
     """`public` (a public_servers entry) with the server's own list merged in: every model it offers now (unticked unless stored
     ticked), the stored ones it no longer lists (`offered: false`), `loaded` / `pinned`, and `reachable` / `error`."""
     out = dict(public)
+    out["address"] = "" if server["type"] in llm_catalogue.CLOUD_TYPES else (server.get("address") or "")   # admins see it; never a key
     stored = {m["id"]: m for m in public.get("models") or []}
     if server["type"] in llm_catalogue.CLOUD_TYPES:
         now = [{"id": mid, "kind": "chat", "loaded": False, "pinned": False}
