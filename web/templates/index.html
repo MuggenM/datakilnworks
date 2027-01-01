@@ -1085,6 +1085,12 @@
                 <span>Message deliveries</span>
               </button>
 
+              <button @click="userMenuOpen = false; openLlmUsage()" data-testid="menu-llm-usage"
+                      class="w-full flex items-center space-x-2 px-3 py-2 rounded text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-dbx-hover transition text-left">
+                <i class="ph ph-robot text-sm text-amber-500"></i>
+                <span>My AI usage</span>
+              </button>
+
               <button @click="userMenuOpen = false; openSessions()" data-testid="menu-sessions"
                       class="w-full flex items-center space-x-2 px-3 py-2 rounded text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-dbx-hover transition text-left">
                 <i class="ph ph-devices text-sm text-sky-500"></i>
@@ -17938,6 +17944,85 @@
               </div>
             </div>
           </div>
+
+          <!-- Section 4: Limits per role and usage (the LLM gateway, web/llm_gateway.py) -->
+          <div data-testid="llm-limits" class="p-3.5 bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-dbx-border rounded-xl space-y-3">
+            <div>
+              <label class="block text-slate-700 dark:text-slate-300 font-bold uppercase text-[10px]">Limits per role</label>
+              <p class="text-[10px] text-slate-500">Every AI call (SQL functions, copilot, Ask Data, notebook assistant, vector search) passes these limits. 0 = no limit.
+                Calls per minute count only the interactive features (copilot, Ask Data, notebook assistant, vector search); tokens per day count every call.</p>
+            </div>
+            <div x-show="!llmLim.limits" class="text-[11px] text-slate-500" x-text="llmLim.err || 'Loading…'"></div>
+            <template x-if="llmLim.limits">
+              <div class="space-y-3">
+                <div class="overflow-x-auto"><table class="w-full text-[11px]">
+                  <thead><tr class="text-left text-slate-500 border-b border-slate-200 dark:border-dbx-border">
+                    <th class="py-1 pr-2">Role</th><th class="py-1 pr-2">Calls per minute</th><th class="py-1 pr-2">Tokens per day</th><th class="py-1">Providers</th></tr></thead>
+                  <tbody>
+                    <template x-for="role in llmLim.roles" :key="role">
+                      <tr :data-testid="'llm-limit-' + role" class="border-b border-slate-100 dark:border-dbx-border/50">
+                        <td class="py-1.5 pr-2 font-semibold" x-text="llmRoleLabel(role)"></td>
+                        <td class="py-1.5 pr-2"><input type="number" min="0" step="1" data-testid="llm-calls-per-minute" x-model.number="llmLim.limits.roles[role].calls_per_minute" class="w-28 bg-white dark:bg-slate-950 border border-slate-300 dark:border-dbx-border rounded px-2 py-1 text-slate-900 dark:text-white"></td>
+                        <td class="py-1.5 pr-2"><input type="number" min="0" step="1000" data-testid="llm-tokens-per-day" x-model.number="llmLim.limits.roles[role].tokens_per_day" class="w-28 bg-white dark:bg-slate-950 border border-slate-300 dark:border-dbx-border rounded px-2 py-1 text-slate-900 dark:text-white"></td>
+                        <td class="py-1.5">
+                          <template x-for="pr in llmLim.providers" :key="pr">
+                            <label class="mr-2 inline-flex items-center gap-1 whitespace-nowrap">
+                              <input type="checkbox" :data-testid="'llm-provider-' + pr" :checked="llmLim.limits.roles[role].providers.includes(pr)" @change="toggleLlmProvider(role, pr, $event.target.checked)">
+                              <span x-text="llmProviderLabel(pr)"></span>
+                            </label>
+                          </template>
+                        </td>
+                      </tr>
+                    </template>
+                  </tbody>
+                </table></div>
+                <div class="grid grid-cols-1 md:grid-cols-3 gap-2">
+                  <template x-for="f in ['copilot', 'ask_data', 'notebook_assistant']" :key="f">
+                    <div>
+                      <label class="block text-slate-700 dark:text-slate-300 font-bold uppercase text-[10px]" x-text="'Models for ' + llmFeatureLabel(f) + ' (one per line; empty = any)'"></label>
+                      <textarea rows="2" :data-testid="'llm-feature-models-' + f" x-model="llmLim.fm[f]" class="w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-dbx-border rounded-lg px-2 py-1 font-mono text-[11px] text-slate-900 dark:text-white"></textarea>
+                    </div>
+                  </template>
+                </div>
+                <div class="flex items-center gap-3">
+                  <button type="button" @click="saveLlmLimits()" :disabled="llmLim.saving" data-testid="llm-limits-save" class="px-3 py-1.5 rounded bg-indigo-600 hover:bg-indigo-700 text-white font-semibold">Save limits</button>
+                  <span x-show="llmLim.msg" class="text-[11px] text-emerald-600 dark:text-emerald-400" x-text="llmLim.msg"></span>
+                  <span x-show="llmLim.err && llmLim.limits" class="text-[11px] text-rose-600 dark:text-rose-400" x-text="llmLim.err"></span>
+                </div>
+              </div>
+            </template>
+          </div>
+
+          <div data-testid="llm-usage-admin" class="p-3.5 bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-dbx-border rounded-xl space-y-2">
+            <div class="flex items-center justify-between">
+              <div>
+                <label class="block text-slate-700 dark:text-slate-300 font-bold uppercase text-[10px]">AI usage</label>
+                <p class="text-[10px] text-slate-500">Every user's AI calls (no prompt or answer text is kept). Estimated = tokens counted from characters because the server reported none.</p>
+              </div>
+              <select x-model.number="llmUse.days" @change="loadLlmUsageAdmin()" data-testid="llm-usage-days" class="bg-white dark:bg-slate-950 border border-slate-300 dark:border-dbx-border rounded px-2 py-1">
+                <option value="1">Today</option><option value="7">7 days</option><option value="30">30 days</option>
+              </select>
+            </div>
+            <div x-show="llmUse.error" class="text-[11px] text-rose-600" x-text="llmUse.error"></div>
+            <div x-show="!llmUse.loading && !llmUse.rows.length && !llmUse.error" class="text-[11px] text-slate-500">No AI calls in this period.</div>
+            <div class="overflow-x-auto"><table class="w-full text-[11px]">
+                <thead><tr class="text-left text-slate-500 border-b border-slate-200 dark:border-dbx-border">
+                  <th class="py-1 pr-2">Day</th><th class="py-1 pr-2">User</th><th class="py-1 pr-2">Feature</th><th class="py-1 pr-2">Provider</th><th class="py-1 pr-2">Model</th>
+                  <th class="py-1 pr-2 text-right">Calls</th><th class="py-1 pr-2 text-right">Tokens in</th><th class="py-1 pr-2 text-right">Tokens out</th>
+                  <th class="py-1 pr-2 text-right">Estimated</th><th class="py-1 pr-2 text-right">Refused</th><th class="py-1 text-right">Errors</th></tr></thead>
+                <tbody>
+                  <template x-for="(r, i) in llmUse.rows" :key="i">
+                    <tr class="border-b border-slate-100 dark:border-dbx-border/50">
+                      <td class="py-1 pr-2 font-mono" x-text="r.day"></td><td class="py-1 pr-2" x-text="r.user"></td><td class="py-1 pr-2" x-text="llmFeatureLabel(r.feature)"></td>
+                      <td class="py-1 pr-2" x-text="r.provider"></td><td class="py-1 pr-2 font-mono" x-text="r.model"></td>
+                      <td class="py-1 pr-2 text-right" x-text="llmNum(r.calls)"></td><td class="py-1 pr-2 text-right" x-text="llmNum(r.tokens_in)"></td>
+                      <td class="py-1 pr-2 text-right" x-text="llmNum(r.tokens_out)"></td><td class="py-1 pr-2 text-right" x-text="llmNum(r.estimated_tokens)"></td>
+                      <td class="py-1 pr-2 text-right" x-text="llmNum(r.refused)"></td><td class="py-1 text-right" x-text="llmNum(r.errors)"></td>
+                    </tr>
+                  </template>
+                </tbody>
+              </table></div>
+          </div>
         </div>
 
         <!-- Authentication Tab -->
@@ -19498,6 +19583,49 @@
 
   <!-- Modal: the account holder's own signed-in sessions (server-side sessions, web/sessions.py) -->
   <!-- Message deliveries (web/deliveries.py): every send attempt the user may see -->
+  <!-- My AI usage (the LLM gateway, web/llm_gateway.py): the caller's own calls -->
+  <div x-show="llmu.open" x-cloak class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4" @keydown.escape.window="llmu.open = false" data-testid="llmu-modal">
+    <div class="bg-white dark:bg-dbx-panel border border-slate-200 dark:border-dbx-border rounded-xl shadow-2xl w-full max-w-4xl max-h-[85vh] flex flex-col text-xs text-slate-800 dark:text-slate-200">
+      <div class="flex items-center justify-between px-5 py-3 border-b border-slate-200 dark:border-dbx-border">
+        <div>
+          <h3 class="text-sm font-bold">My AI usage</h3>
+          <p class="text-[11px] text-slate-500">Your AI calls: no prompt or answer text is kept.</p>
+        </div>
+        <button @click="llmu.open = false" class="text-slate-400 hover:text-slate-200"><i class="ph ph-x text-lg"></i></button>
+      </div>
+      <div class="flex flex-wrap items-center gap-3 px-5 py-2 border-b border-slate-200 dark:border-dbx-border">
+        <select x-model.number="llmu.days" @change="loadMyLlmUsage()" data-testid="llmu-days" class="bg-white dark:bg-slate-950 border border-slate-300 dark:border-dbx-border rounded px-2 py-1">
+          <option value="1">Today</option><option value="7">7 days</option><option value="30">30 days</option>
+        </select>
+        <span data-testid="llmu-today" class="text-[11px]" x-text="llmTodayText()"></span>
+      </div>
+      <div class="flex-1 overflow-y-auto px-5 py-3">
+        <div x-show="llmu.loading" class="text-slate-500">Loading…</div>
+        <div x-show="llmu.error" class="text-rose-600" x-text="llmu.error"></div>
+        <div x-show="!llmu.loading && !llmu.error && !llmu.rows.length" class="text-slate-500">No AI calls in this period.</div>
+        <div data-testid="llmu-table">
+        <div class="overflow-x-auto"><table class="w-full text-[11px]">
+                <thead><tr class="text-left text-slate-500 border-b border-slate-200 dark:border-dbx-border">
+                  <th class="py-1 pr-2">Day</th><th class="py-1 pr-2">Feature</th><th class="py-1 pr-2">Provider</th><th class="py-1 pr-2">Model</th>
+                  <th class="py-1 pr-2 text-right">Calls</th><th class="py-1 pr-2 text-right">Tokens in</th><th class="py-1 pr-2 text-right">Tokens out</th>
+                  <th class="py-1 pr-2 text-right">Estimated</th><th class="py-1 pr-2 text-right">Refused</th><th class="py-1 text-right">Errors</th></tr></thead>
+                <tbody>
+                  <template x-for="(r, i) in llmu.rows" :key="i">
+                    <tr class="border-b border-slate-100 dark:border-dbx-border/50">
+                      <td class="py-1 pr-2 font-mono" x-text="r.day"></td><td class="py-1 pr-2" x-text="llmFeatureLabel(r.feature)"></td>
+                      <td class="py-1 pr-2" x-text="r.provider"></td><td class="py-1 pr-2 font-mono" x-text="r.model"></td>
+                      <td class="py-1 pr-2 text-right" x-text="llmNum(r.calls)"></td><td class="py-1 pr-2 text-right" x-text="llmNum(r.tokens_in)"></td>
+                      <td class="py-1 pr-2 text-right" x-text="llmNum(r.tokens_out)"></td><td class="py-1 pr-2 text-right" x-text="llmNum(r.estimated_tokens)"></td>
+                      <td class="py-1 pr-2 text-right" x-text="llmNum(r.refused)"></td><td class="py-1 text-right" x-text="llmNum(r.errors)"></td>
+                    </tr>
+                  </template>
+                </tbody>
+              </table></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div x-show="dlv.open" x-cloak class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4" @keydown.escape.window="dlv.open = false" data-testid="deliveries-modal">
     <div class="bg-white dark:bg-dbx-panel border border-slate-200 dark:border-dbx-border rounded-xl shadow-2xl w-full max-w-5xl max-h-[85vh] flex flex-col text-xs text-slate-800 dark:text-slate-200">
       <div class="flex items-center justify-between px-5 py-3 border-b border-slate-200 dark:border-dbx-border">
@@ -20477,6 +20605,9 @@
         cloneModal: { open: false, source: '', schema: '', name: '', catalog: 'warehouse', srcSchema: '', srcTable: '', version: '', replace: false, busy: false, error: '' },
         sess: { open: false, rows: [], busy: false, error: '', idleMinutes: 0 },
         dlv: { open: false, rows: [], loading: false, error: '', channel: '', source: '', source_id: '', label: '', failedOnly: false, days: 30 },
+        llmLim: { limits: null, roles: [], providers: [], fm: {}, saving: false, msg: '', err: '' },
+        llmUse: { days: 7, rows: [], totals: {}, loading: false, error: '' },
+        llmu: { open: false, days: 7, rows: [], totals: {}, today: {}, loading: false, error: '' },
         atok: { open: false, loaded: false, rows: [], info: {}, busy: false, error: '', name: '', days: '90', password: '', created: '',
                 needsPassword() { return false; } },
         utok: { open: false, user: null, rows: [], busy: false, error: '' },
@@ -22611,6 +22742,89 @@
         },
 
         async openSessions() { this.sess.open = true; this.sess.error = ''; await this.loadSessions(); },
+        // ---- the LLM gateway (web/llm_gateway.py): limits per role (admins) and AI usage
+        llmRoleLabel(r) { return ({ admin: 'Administrator', power_user: 'Power user', user: 'User' })[r] || r; },
+        llmProviderLabel(p) { return ({ local: 'Local server', ollama: 'Ollama', lmstudio: 'LM Studio', openai: 'OpenAI', gemini: 'Gemini', anthropic: 'Anthropic' })[p] || p; },
+        llmFeatureLabel(f) { return ({ sql: 'SQL functions', copilot: 'SQL copilot', ask_data: 'Ask Data', notebook_assistant: 'Notebook assistant',
+                                       vector_index: 'Search index builds', vector_search: 'Vector search', embedding_test: 'Embedding test' })[f] || f; },
+        llmNum(n) { return Number(n || 0).toLocaleString('en-US'); },
+        llmTodayText() {
+          const t = this.llmu.today || {};
+          return 'Tokens today: ' + this.llmNum(t.tokens) + (t.limit ? ' of ' + this.llmNum(t.limit) : ' (no daily limit)');
+        },
+        async loadLlmLimits() {
+          const epoch = this.authEpoch;
+          this.llmLim.err = ''; this.llmLim.msg = '';
+          try {
+            const res = await fetch('/api/llm/limits');
+            const d = await res.json().catch(() => ({}));
+            if (epoch !== this.authEpoch) return;
+            if (!res.ok) { this.llmLim.err = d.detail || 'Could not load the limits.'; return; }
+            const fm = {};
+            for (const f of ['copilot', 'ask_data', 'notebook_assistant']) fm[f] = ((d.limits.feature_models || {})[f] || []).join('\n');
+            Object.assign(this.llmLim, { limits: d.limits, roles: d.roles || [], providers: d.providers || [], fm });
+          } catch (e) {
+            this.llmLim.err = 'Could not load the limits.';
+          }
+        },
+        toggleLlmProvider(role, p, on) {
+          const list = this.llmLim.limits.roles[role].providers;
+          const next = on ? [...new Set([...list, p])] : list.filter(x => x !== p);
+          this.llmLim.limits.roles[role].providers = this.llmLim.providers.filter(x => next.includes(x));
+        },
+        async saveLlmLimits() {
+          this.llmLim.saving = true; this.llmLim.msg = ''; this.llmLim.err = '';
+          const body = JSON.parse(JSON.stringify(this.llmLim.limits));
+          body.feature_models = {};
+          for (const [f, text] of Object.entries(this.llmLim.fm)) body.feature_models[f] = String(text || '').split('\n').map(x => x.trim()).filter(Boolean);
+          for (const r of Object.keys(body.roles)) for (const k of ['calls_per_minute', 'tokens_per_day']) body.roles[r][k] = Number(body.roles[r][k] || 0);
+          try {
+            const res = await fetch('/api/llm/limits', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+            const d = await res.json().catch(() => ({}));
+            if (!res.ok) { this.llmLim.err = typeof d.detail === 'string' ? d.detail : 'Could not save the limits.'; return; }
+            this.llmLim.limits = d.limits;
+            this.llmLim.msg = 'Saved.';
+          } catch (e) {
+            this.llmLim.err = 'Could not save the limits.';
+          } finally {
+            this.llmLim.saving = false;
+          }
+        },
+        async loadLlmUsageAdmin() {
+          const epoch = this.authEpoch;
+          this.llmUse.loading = true; this.llmUse.error = '';
+          try {
+            const res = await fetch('/api/llm/usage?all=1&days=' + (this.llmUse.days || 7));
+            const d = await res.json().catch(() => ({}));
+            if (epoch !== this.authEpoch) return;
+            if (!res.ok) { this.llmUse.error = d.detail || 'Could not load the AI usage.'; return; }
+            this.llmUse.rows = d.rows || []; this.llmUse.totals = d.totals || {};
+          } catch (e) {
+            this.llmUse.error = 'Could not load the AI usage.';
+          } finally {
+            this.llmUse.loading = false;
+          }
+        },
+        async openLlmUsage() {
+          this.llmu.open = true;
+          await this.loadMyLlmUsage();
+        },
+        async loadMyLlmUsage() {
+          const epoch = this.authEpoch;
+          this.llmu.loading = true; this.llmu.error = ''; this.llmu.rows = [];
+          try {
+            const res = await fetch('/api/llm/usage?days=' + (this.llmu.days || 7));
+            const d = await res.json().catch(() => ({}));
+            if (epoch !== this.authEpoch) return;
+            if (!res.ok) { this.llmu.error = d.detail || 'Could not load your AI usage.'; return; }
+            Object.assign(this.llmu, { rows: d.rows || [], totals: d.totals || {}, today: d.today || {} });
+          } catch (e) {
+            this.llmu.error = 'Could not load your AI usage.';
+          } finally {
+            this.llmu.loading = false;
+          }
+        },
+
         async openDeliveries(filter = null) {
           const f = filter || {};
           Object.assign(this.dlv, { open: true, channel: '', failedOnly: false, source: f.source || '', source_id: f.source_id || '', label: f.label || '' });
@@ -24422,6 +24636,7 @@
                 if (this.llmConfig.openai_api_key_set) this.testLlmProvider('openai', true);
                 if (this.llmConfig.gemini_api_key_set) this.testLlmProvider('gemini', true);
                 if (this.llmConfig.anthropic_api_key_set) this.testLlmProvider('anthropic', true);
+                if (this.currentUser?.role === 'admin') { this.loadLlmLimits(); this.loadLlmUsageAdmin(); }
               }
             }
           } catch (e) {
