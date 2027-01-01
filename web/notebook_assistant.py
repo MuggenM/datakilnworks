@@ -18,8 +18,7 @@ from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger("localspark.notebook_assistant")
 
-NO_LLM = ("No LLM is set up for the notebook assistant. An administrator can set up the local server under Settings > LLM "
-          "(for administrators and power users) or an Ollama / LM Studio server.")
+NO_LLM = ("No LLM is set up for the notebook assistant. An administrator can tick models under Platform Settings > AI > LLM servers.")
 NO_ROUTE = "You cannot run notebook code, so the notebook assistant is off"
 NO_CODE = "the model did not return code"
 TOO_LONG = "the answer is too long"
@@ -182,25 +181,10 @@ def _error_text(error: Optional[Dict[str, Any]]) -> str:
 
 
 def _call(provider: str, model: str, system: str, user_message: str, user: Optional[Dict[str, Any]] = None) -> str:
-    from web import genie
-    if provider == "local":
-        from web import ai_llm
-        return ai_llm.chat(model, user_message, ai_llm.new_budget(), system=system, max_input=MAX_MESSAGE, user=user,
-                           feature="notebook_assistant") or ""
+    """One call to the model of this alias (web/genie.py call_model); `provider` is no longer needed (the alias names the server)."""
+    from web import ai_llm, genie
     messages = [{"role": "system", "content": system}, {"role": "user", "content": user_message}]
-    info = genie.get_available_providers()
-    if provider == "ollama" and info.get("ollama_host"):
-        raw = genie.call_ollama(info["ollama_host"], model, messages, raw=True, user=user, feature="notebook_assistant")
-    elif provider == "lmstudio" and info.get("lmstudio_host"):
-        raw = genie.call_lmstudio(info["lmstudio_host"], model, messages, raw=True, user=user, feature="notebook_assistant")
-    elif provider == "openai":
-        raw = genie.call_openai(model, messages, raw=True, user=user, feature="notebook_assistant")
-    elif provider == "gemini":
-        raw = genie.call_gemini(model, messages, raw=True, user=user, feature="notebook_assistant")
-    elif provider == "anthropic":
-        raw = genie.call_anthropic(model, messages, raw=True, user=user, feature="notebook_assistant")
-    else:
-        raise ValueError(f"the LLM provider '{provider}' is not available")
+    raw = genie.call_model(model, messages, ai_llm.new_budget(), user=user, feature="notebook_assistant", raw=True, max_input=MAX_MESSAGE)
     return str(raw.get("_raw") or "")
 
 
@@ -208,7 +192,6 @@ def generate(user: Dict[str, Any], path: str, mode: str, cell_id: Optional[str],
              error: Optional[Dict[str, Any]] = None, provider: Optional[str] = None, model: Optional[str] = None) -> Dict[str, Any]:
     """One Ask AI (`mode` write) or Fix with AI (`mode` fix) call. Runs in a worker thread. Raises AssistantError for a refusal."""
     from web import genie, permissions, semantics
-    from web.copilot import LLM_ROLES, LOCAL_PROVIDER, providers_for
     username = (user or {}).get("username") or ""
     request = request or ""
     if mode not in ("write", "fix"):
@@ -241,11 +224,11 @@ def generate(user: Dict[str, Any], path: str, mode: str, cell_id: Optional[str],
     else:
         earlier = _earlier_cells(cells if pos is None else cells[:pos + 1], MAX_CELLS)
 
-    available = providers_for(user)
-    ids = {p["id"]: p for p in available["providers"]}
-    chosen = provider or available["default_provider"]
-    chosen_model = model or (available["default_model"] if chosen == available["default_provider"] else "") \
-        or ((ids.get(chosen) or {}).get("models") or [""])[0]
+    from web import llm_catalogue
+    available = llm_catalogue.picker(user, probe_timeout=1.0)
+    aliases = [m for p in available["providers"] for m in p.get("models") or []]
+    chosen_model = llm_catalogue.canonical(model) or available["default_model"]
+    chosen = next((p["id"] for p in available["providers"] if chosen_model in (p.get("models") or [])), provider or "")
     sent = 0
     ok = False
 
@@ -253,12 +236,10 @@ def generate(user: Dict[str, Any], path: str, mode: str, cell_id: Optional[str],
         return {"success": False, "error": msg, "provider": chosen or None, "model": chosen_model or None}
 
     try:
-        if not chosen:
+        if not aliases and not model:
             return fail(NO_LLM)
-        if chosen == LOCAL_PROVIDER and (user or {}).get("role") not in LLM_ROLES:
-            return fail("The local LLM server (ai_query) is for administrators and power users.")
-        if chosen not in ids:
-            return fail(f"The LLM provider '{chosen}' is not available for the notebook assistant.")
+        if chosen_model not in aliases:
+            return fail(f"The model '{chosen_model}' is not available for the notebook assistant.")
         schema_info = genie.extract_schema_context(None, can_read=permissions.table_reader(user))
         system = SYSTEM.format(schema=schema_info.get("schema_summary", ""),
                                semantics=semantics.block_for(user, request or source or "", schema_info))
@@ -275,6 +256,8 @@ def generate(user: Dict[str, Any], path: str, mode: str, cell_id: Optional[str],
         sent = len(system) + len(user_message)
         try:
             answer = parse_answer(_call(chosen, chosen_model, system, user_message, user), sql_cell)
+        except genie.ModelUnavailableError as e:
+            return fail(str(e))
         except Exception as e:
             logger.warning(f"notebook assistant: the LLM call failed ({type(e).__name__})")
             import requests

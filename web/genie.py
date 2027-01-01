@@ -98,30 +98,45 @@ LOCAL_PROVIDER = "local"
 LLM_ROLES = ("admin", "power_user")       # the same people as ai_query with an LLM
 
 
+class ModelUnavailableError(RuntimeError):
+    """The model's machine is busy or a pinned model is in the way: the text is the whole message for the user."""
+
+
 def local_provider(user: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    """The ai_query server (Settings > LLM: a local OpenAI-compatible server and its allowed models) as a provider, for administrators
-    and power users only; None for anyone else or when it is not set up. Never carries the server's address."""
-    if (user or {}).get("role") not in LLM_ROLES:
-        return None
-    from web import llm_settings
-    cfg = llm_settings.load_llm_config()
-    models = list(cfg.get("ai_query_models") or [])
-    if not ((cfg.get("local_openai_base_url") or "").strip() and models):
-        return None
-    return {"id": LOCAL_PROVIDER, "name": "Local server (ai_query)", "available": True, "models": models}
+    """Kept for older callers: the first OpenAI-compatible server this user may pick from, as a provider (see web/llm_catalogue.py)."""
+    from web import llm_catalogue
+    for p in llm_catalogue.picker(user, probe_timeout=1.0)["providers"]:
+        if p.get("type") in llm_catalogue.RESTRICTED_TYPES:
+            return p
+    return None
 
 
 def providers_for_user(user: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    """get_available_providers() plus, for administrators and power users, the ai_query server, which is then the default."""
-    info = get_available_providers()
-    local = local_provider(user)
-    if local:
-        info["providers"] = [local] + list(info.get("providers") or [])
-        info["default_provider"], info["default_model"] = LOCAL_PROVIDER, local["models"][0]
-    return info
+    """The models this user may pick (web/llm_catalogue.py picker): one entry per LLM server, its ticked models by alias. Asks each
+    server what is loaded: call it off the event loop."""
+    from web import llm_catalogue
+    return llm_catalogue.picker(user)
 
 
-def call_local(model: str, messages: List[Dict[str, str]], budget=None, user=None, feature: str = "ask_data") -> Dict[str, Any]:
+def call_model(alias: str, messages: List[Dict[str, str]], budget=None, user=None, feature: str = "ask_data",
+               raw: bool = False, max_input: Optional[int] = None) -> Dict[str, Any]:
+    """One chat with the model of this alias, on its server: local servers through web/ai_llm.py (address checks, the catalogue's
+    loading, the gateway), cloud providers through call_openai / call_gemini / call_anthropic. RuntimeError with the reason."""
+    from web import llm_catalogue
+    try:
+        entry = llm_catalogue.resolve(alias)
+    except llm_catalogue.UnknownModel:
+        raise RuntimeError(f"the model {alias} is not offered")
+    if not llm_catalogue.may_use(entry, user):
+        raise RuntimeError(f"the model {entry.alias} is not available to your role")
+    cloud = {"cloud_openai": call_openai, "cloud_gemini": call_gemini, "cloud_anthropic": call_anthropic}.get(entry.server["type"])
+    if cloud:
+        return cloud(entry.model_id, messages, raw=raw, user=user, feature=feature)
+    return call_local(entry.alias, messages, budget, user=user, feature=feature, raw=raw, max_input=max_input)
+
+
+def call_local(model: str, messages: List[Dict[str, str]], budget=None, user=None, feature: str = "ask_data",
+               raw: bool = False, max_input: Optional[int] = None) -> Dict[str, Any]:
     """Ask Data through the ai_query server: `messages` = system, earlier turns, question (the shape call_ollama gets). The same
     address checks, allowed models, no proxy and no redirect as ai_query (web/ai_llm.py)."""
     from web import ai_llm
@@ -129,9 +144,13 @@ def call_local(model: str, messages: List[Dict[str, str]], budget=None, user=Non
     rest = messages[1:] if system is not None else list(messages)
     try:
         answer = ai_llm.chat(model, rest[-1]["content"], budget or ai_llm.new_budget(), system=system, history=rest[:-1],
-                             user=user, feature=feature)
+                             user=user, feature=feature, **({"max_input": max_input} if max_input else {}))
+    except ai_llm.ModelUnavailable as e:
+        raise ModelUnavailableError(str(e))
     except ai_llm.AiQueryError as e:
         raise RuntimeError(str(e))
+    if raw:
+        return {"_raw": answer or ""}
     return extract_json_from_text(answer or "")
 
 
@@ -759,24 +778,13 @@ def ask_genie(
                                             + semantics.block_for(principal, user_prompt, schema_info)
                                             + vector_search_sql.prompt_block(principal, user_prompt, schema_info))
 
-    # Determine provider and model (the ai_query server only for administrators and power users)
+    # The model: the one asked for when this user may pick it (a chat keeps its model), else the studio's default
     config = providers_for_user(principal)
-    chosen_provider = provider or config["default_provider"]
-
-    if provider:
-        prov_obj = next((p for p in config.get("providers", []) if p["id"] == provider), None)
-        if prov_obj and prov_obj.get("models"):
-            if not model or model not in prov_obj["models"]:
-                if prov_obj.get("loaded_models"):
-                    chosen_model = prov_obj["loaded_models"][0]
-                else:
-                    chosen_model = prov_obj["models"][0]
-            else:
-                chosen_model = model
-        else:
-            chosen_model = model or config["default_model"]
-    else:
-        chosen_model = model or config["default_model"]
+    aliases = [m for p in config.get("providers", []) for m in p.get("models") or []]
+    from web import llm_catalogue
+    model = llm_catalogue.canonical(model)
+    chosen_model = model if model in aliases else config.get("default_model") or ""
+    chosen_provider = next((p["id"] for p in config.get("providers", []) if chosen_model in (p.get("models") or [])), "")
 
     # Build multi-turn messages
     llm_messages = [{"role": "system", "content": sys_prompt}]
@@ -803,28 +811,18 @@ def ask_genie(
 
     from web import ai_llm
     local_budget = ai_llm.new_budget()      # one budget for the question and its one self-correction
-    callers = {
-        "local": lambda msgs: call_local(chosen_model, msgs, local_budget, user=principal, feature="ask_data"),
-        "ollama": (lambda msgs: call_ollama(config["ollama_host"], chosen_model, msgs, user=principal, feature="ask_data")) if config.get("ollama_host") else None,
-        "lmstudio": (lambda msgs: call_lmstudio(config["lmstudio_host"], chosen_model, msgs, user=principal, feature="ask_data")) if config.get("lmstudio_host") else None,
-        "openai": lambda msgs: call_openai(chosen_model, msgs, user=principal, feature="ask_data"),
-        "gemini": lambda msgs: call_gemini(chosen_model, msgs, user=principal, feature="ask_data"),
-        "anthropic": lambda msgs: call_anthropic(chosen_model, msgs, user=principal, feature="ask_data"),
-    }
-    call_model = callers.get(chosen_provider)
-    if chosen_provider == LOCAL_PROVIDER and not any(p.get("id") == LOCAL_PROVIDER for p in config.get("providers", [])):
-        call_model = None
-        generation_error = ("The local LLM server (ai_query) is for administrators and power users." if
-                            (principal or {}).get("role") not in LLM_ROLES else "The local LLM server (ai_query) is not set up.")
-    elif call_model is None:
-        generation_error = ("No language model is available for Ask Data. An administrator can set up Ollama, LM Studio, a "
-                            "cloud provider or (for administrators and power users) the local ai_query server in Settings.")
+    call_model_fn = (lambda msgs: call_model(chosen_model, msgs, local_budget, user=principal, feature="ask_data")) if chosen_model else None
+    if call_model_fn is None:
+        generation_error = ("No language model is available for Ask Data. An administrator can tick models under Platform Settings > "
+                            "AI > LLM servers.")
     else:
         try:
-            generated_plan = call_model(llm_messages)
+            generated_plan = call_model_fn(llm_messages)
+        except ModelUnavailableError as e:
+            generation_error = str(e)
         except Exception as e:
-            logger.warning(f"Ask Data: {chosen_provider} call failed ({e}); no query is made up in its place.")
-            generation_error = f"The model could not answer ({chosen_provider}): {e}"
+            logger.warning(f"Ask Data: {chosen_model} call failed ({e.__class__.__name__}); no query is made up in its place.")
+            generation_error = f"The model could not answer ({chosen_model}): {e}"
         else:
             if not (generated_plan or {}).get("sql", "").strip():
                 generation_error = "The model gave no SQL for this question. Try rephrasing it."
@@ -834,6 +832,9 @@ def ask_genie(
     generated_plan = generated_plan or {}
     sql_query = "" if generation_error else generated_plan.get("sql", "").strip()
     explanation = generation_error or generated_plan.get("explanation", "Query generated based on schema analysis.")
+    if not generation_error and local_budget.loaded:
+        alias, secs = local_budget.loaded[0]
+        explanation += f" ({alias} was loaded first: {secs:.0f} s)"
     vis_type = generated_plan.get("suggested_visualization", "table")
     x_col = generated_plan.get("x_axis", "")
     y_col = generated_plan.get("y_axis", "")
@@ -842,7 +843,7 @@ def ask_genie(
     exec_result = execute_genie_sql(sql_query, principal=principal) if sql_query else None
 
     # If first query fails and we were using an LLM, attempt 1 quick self-correction
-    if exec_result and not exec_result["success"] and call_model is not None:
+    if exec_result and not exec_result["success"] and call_model_fn is not None:
         try:
             fix_messages = list(llm_messages)
             fix_messages.append({"role": "assistant", "content": json.dumps({"sql": sql_query})})
@@ -850,7 +851,7 @@ def ask_genie(
                 "role": "user",
                 "content": f"The query failed with DuckDB error: {exec_result['error']}. Please fix the SQL statement and return JSON."
             })
-            fixed_plan = call_model(fix_messages)
+            fixed_plan = call_model_fn(fix_messages)
 
             if fixed_plan.get("sql"):
                 sql_query = fixed_plan["sql"]

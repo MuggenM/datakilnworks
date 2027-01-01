@@ -28,14 +28,18 @@ class FakeOllama(BaseHTTPRequestHandler):
     def do_POST(self):
         self.rfile.read(int(self.headers.get("Content-Length") or 0)); time.sleep(DELAY)
         plan = {"sql": "SELECT 42 AS answer", "explanation": "fake", "suggested_visualization": "table", "x_axis": "", "y_axis": "", "tables_used": []}
-        self._json({"message": {"role": "assistant", "content": json.dumps(plan)}})
+        msg = {"role": "assistant", "content": json.dumps(plan)}
+        self._json({"message": msg, "choices": [{"message": msg}]})     # Ollama's own shape and its OpenAI-compatible /v1 shape
 
 llm = ThreadingHTTPServer(("127.0.0.1", 0), FakeOllama); threading.Thread(target=llm.serve_forever, daemon=True).start()
 os.environ["OLLAMA_HOST"] = f"http://127.0.0.1:{llm.server_address[1]}"
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 import requests, uvicorn
-from web import app as app_module, auth, genie
+from web import app as app_module, auth, genie, llm_settings
+# the model catalogue (web/llm_catalogue.py): Ollama with its model ticked; users pick it by alias
+llm_settings.save_llm_config({"llm_servers": [{"name": "Ollama", "type": "ollama", "address": os.environ["OLLAMA_HOST"] + "/v1",
+                                               "models": [{"id": "fake-model", "kind": "chat", "ticked": True}]}]})
 
 FAIL = []
 def check(n, c, d=""):
@@ -68,7 +72,7 @@ def while_running(call):
     return out.get("r"), worst, time.monotonic() - t0
 
 print(f"SQL copilot (fake LLM answers after {DELAY:.0f} s)")
-r, worst, took = while_running(lambda: s.post(f"{BASE}/api/sql/copilot/generate", json={"prompt": "the answer", "provider": "ollama", "model": "fake-model"}, timeout=120))
+r, worst, took = while_running(lambda: s.post(f"{BASE}/api/sql/copilot/generate", json={"prompt": "the answer", "model": "OLL_fake-model"}, timeout=120))
 check("the copilot request really waited for the LLM", took >= DELAY, took)
 check("the studio kept answering meanwhile (worst /healthz + /api/auth/me < 1 s)", worst < 1.0, f"worst {worst:.2f}s")
 body = r.json() if r is not None and r.ok else {}
@@ -76,18 +80,18 @@ check("the copilot returns the LLM's SQL", "SELECT 42" in json.dumps(body), (r.s
 
 print("Genie")
 chat = s.post(f"{BASE}/api/genie/chats", json={"title": "New Exploration"}).json()
-r, worst, took = while_running(lambda: s.post(f"{BASE}/api/genie/chats/{chat['id']}/ask", json={"prompt": "what is the answer", "provider": "ollama", "model": "fake-model"}, timeout=120))
+r, worst, took = while_running(lambda: s.post(f"{BASE}/api/genie/chats/{chat['id']}/ask", json={"prompt": "what is the answer", "model": "OLL_fake-model"}, timeout=120))
 check("the Genie request really waited for the LLM", took >= DELAY, took)
 check("the studio kept answering meanwhile (worst /healthz + /api/auth/me < 1 s)", worst < 1.0, f"worst {worst:.2f}s")
 am = (r.json() if r is not None and r.ok else {}).get("assistant_message", {})
 check("Genie ran the LLM's SQL as alice and returned the row", "42" in json.dumps(am), (r.status_code if r is not None else None, am))
-r, worst, took = while_running(lambda: s.post(f"{BASE}/api/genie/ask", json={"prompt": "quick question", "provider": "ollama", "model": "fake-model"}, timeout=120))
+r, worst, took = while_running(lambda: s.post(f"{BASE}/api/genie/ask", json={"prompt": "quick question", "model": "OLL_fake-model"}, timeout=120))
 check("the quick-ask route is off the loop too", r is not None and r.ok and worst < 1.0, (getattr(r, "status_code", None), f"worst {worst:.2f}s"))
 
 print("two questions in one chat at the same time")
 chat2 = s.post(f"{BASE}/api/genie/chats", json={"title": "New Exploration"}).json()
 res = []
-ts = [threading.Thread(target=lambda q=q: res.append(s.post(f"{BASE}/api/genie/chats/{chat2['id']}/ask", json={"prompt": q, "provider": "ollama", "model": "fake-model"}, timeout=120))) for q in ("first question", "second question")]
+ts = [threading.Thread(target=lambda q=q: res.append(s.post(f"{BASE}/api/genie/chats/{chat2['id']}/ask", json={"prompt": q, "model": "OLL_fake-model"}, timeout=120))) for q in ("first question", "second question")]
 t0 = time.monotonic(); [t.start() for t in ts]; [t.join() for t in ts]; took = time.monotonic() - t0
 check("both answered, in parallel (not one after the other)", all(x.ok for x in res) and took < 2 * DELAY, f"{took:.1f}s")
 msgs = s.get(f"{BASE}/api/genie/chats/{chat2['id']}").json().get("messages", [])

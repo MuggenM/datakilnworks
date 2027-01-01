@@ -356,3 +356,44 @@ def using(entry: Entry, user=None):
                 c[entry.alias] -= 1
                 if c[entry.alias] <= 0:
                     del c[entry.alias]
+
+
+def canonical(name: Optional[str], kind: str = "chat") -> str:
+    """The alias a name stands for (an old bare name resolves to its alias), or the name itself when it resolves to nothing."""
+    try:
+        return resolve(name or "", kind).alias if name else ""
+    except UnknownModel:
+        return name or ""
+
+
+def picker(user, cfg: Optional[Dict[str, Any]] = None, probe_timeout: float = 3.0) -> Dict[str, Any]:
+    """What a model picker shows this user (Ask Data, the SQL copilot, the notebook assistant): one entry per server with the
+    aliases the user may pick and which are loaded, plus the default. Asks every server what is loaded (run it off the event loop);
+    a server that does not answer keeps its models, `available: False`. Never an address or a key."""
+    from web import llm_adapters
+    if cfg is None:
+        from web.llm_settings import load_llm_config
+        cfg = load_llm_config()
+    by_server: Dict[str, Dict[str, Any]] = {}
+    for e in offered(user, "chat", cfg):
+        p = by_server.setdefault(e.server["id"], {"id": e.server["id"], "name": e.server["name"], "type": e.server["type"],
+                                                  "available": True, "models": [], "loaded_models": [], "_server": e.server})
+        p["models"].append(e.alias)
+    for p in by_server.values():
+        s = p.pop("_server")
+        if s["type"] in CLOUD_TYPES:
+            continue
+        try:
+            a = llm_adapters.adapter(s)
+            a.timeout = probe_timeout
+            ids = {m["id"] for m in a.loaded()} if (a.can_unload or not a.loads_itself or s["type"] == "lmstudio") else set()
+            p["loaded_models"] = [alias_of(s, mid) for mid in ids if alias_of(s, mid) in p["models"]]
+        except llm_adapters.AdapterError:
+            p["available"] = False
+    providers = list(by_server.values())
+    aliases = [a for p in providers for a in p["models"]]
+    default = (cfg.get("default_model") or "").strip()
+    if default not in aliases:
+        default = aliases[0] if aliases else ""
+    default_provider = next((p["id"] for p in providers if default in p["models"]), "")
+    return {"providers": providers, "default_provider": default_provider, "default_model": default}

@@ -101,7 +101,7 @@ print("write")
 fake.content = json.dumps({"code": "print(df)", "explanation": "Prints df."})
 r = ask(ADMIN, path=NB, mode="write", cell_id=ids[2], request="print the frame").json()
 check("write_inserts_code: the model's code comes back", r.get("success") is True and r.get("code") == "print(df)" and r.get("explanation") == "Prints df.", r)
-check("write_inserts_code: ...with provider, model and the cell id", r.get("provider") == "local" and r.get("model") == "small-model" and r.get("cell_id") == ids[2], r)
+check("write_inserts_code: ...with provider, model and the cell id", r.get("provider") == "local_server" and r.get("model") == "OAI_small-model" and r.get("cell_id") == ids[2], r)
 sent = fake.sent()
 check("write_inserts_code: the earlier code cells, the request and the readable table are sent", all(w in sent for w in ("import pandas as pd", "df = 1", "print the frame", "warehouse.dbo.orders")), sent[-600:])
 check("write_inserts_code: never an output, never a Markdown cell", "SECRET_OUTPUT_123" not in sent and "# notes" not in sent, sent[-600:])
@@ -175,7 +175,7 @@ permissions.table_reader = lambda user: (lambda *a, **k: "secret_t" not in " ".j
 r = ask(USER, path="Users/uma/u.ipynb", mode="write", cell_id=uids[0], request="x").json()
 check("plain_user_tables: a plain user is not offered the ai_query server", r.get("success") is False and "No LLM" in (r.get("error") or ""), r)
 r = ask(USER, path="Users/uma/u.ipynb", mode="write", cell_id=uids[0], request="x", provider="local", model="small-model").json()
-check("plain_user_tables: ...and asking for it is refused", r.get("success") is False and "administrators and power users" in (r.get("error") or ""), r)
+check("plain_user_tables: ...and asking for it is refused", r.get("success") is False and "is not available" in (r.get("error") or ""), r)
 n = len(fake.posts)
 permissions.table_reader = real_reader
 r = ask(ADMIN, path=NB, mode="write", cell_id=ids[0], request="x").json()
@@ -197,8 +197,8 @@ os.environ.pop("GOVERNANCE_NOTEBOOK_EXECUTION")
 print("errors")
 llm_settings.save_llm_config({"local_openai_base_url": "", "ai_query_models": []})
 r = ask(ADMIN, path=NB, mode="write", cell_id=ids[0], request="x").json()
-check("no_llm: the exact text", r.get("success") is False and r.get("error") == ("No LLM is set up for the notebook assistant. An administrator can set up "
-      "the local server under Settings > LLM (for administrators and power users) or an Ollama / LM Studio server."), r)
+check("no_llm: the exact text", r.get("success") is False and r.get("error") == ("No LLM is set up for the notebook assistant. An administrator can "
+      "tick models under Platform Settings > AI > LLM servers."), r)
 llm_settings.save_llm_config({"local_openai_base_url": fake.url, "ai_query_models": ["small-model"]})
 fake.content = "Sorry, I would rather not."
 r = ask(ADMIN, path=NB, mode="write", cell_id=ids[0], request="x").json()

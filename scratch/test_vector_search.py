@@ -125,7 +125,7 @@ check("...admin still does", call("GET", "admin", T).json()["indexes"][0].get("t
 row_filters.delete_row_policy(RP["id"], "admin")
 check("a plain user cannot delete it", call("DELETE", "bob", f"/api/vector-indexes/{IID}").status_code == 403)
 r = call("GET", "bob", "/api/vector-indexes/models")
-check("the allowed models are listed", r.status_code == 200 and r.json().get("models") == ["fake-embed"], r.text[:200])
+check("the allowed models are listed", r.status_code == 200 and r.json().get("models") == ["OAI_fake-embed"], r.text[:200])
 
 print("4. refresh after changes")
 fake.STATE["embedded"] = 0

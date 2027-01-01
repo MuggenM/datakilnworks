@@ -27,6 +27,7 @@ def _root(address: str) -> str:
 class Adapter:
     can_unload = False
     loads_itself = True          # the server loads a model on the first request for it
+    timeout = TIMEOUT            # a picker asks with a shorter one
 
     def __init__(self, server: Dict[str, Any]):
         self.server = server
@@ -47,7 +48,8 @@ class Adapter:
         s = requests.Session()
         s.trust_env = False
         try:
-            r = s.request(method, url, json=body, headers=self._headers(), timeout=timeout, allow_redirects=False, stream=True)
+            r = s.request(method, url, json=body, headers=self._headers(), timeout=min(timeout, self.timeout) if timeout == TIMEOUT else timeout,
+                          allow_redirects=False, stream=True)
             raw = r.raw.read(MAX_ANSWER + 1, decode_content=True)
         except requests.exceptions.Timeout:
             raise AdapterError(f"{self.name}: did not answer within {timeout:.0f} s")

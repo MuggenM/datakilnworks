@@ -182,15 +182,32 @@ def _ai_query_calls(tree) -> List[Any]:
     return [fn for fn in tree.find_all(exp.Anonymous) if fn.name.lower() == "ai_query"]
 
 
+def _is_llm_name(name: str) -> bool:
+    """A name the SQL functions may send to a local LLM: a ticked chat model of a non-cloud server (alias or legacy bare id)."""
+    from web import llm_catalogue
+    try:
+        return llm_catalogue.resolve(name, "chat").server.get("type") not in llm_catalogue.CLOUD_TYPES
+    except llm_catalogue.UnknownModel:
+        return False
+
+
+def _default_llm() -> Optional[str]:
+    """The text functions' model when the call names none: the studio's default model, else the first ticked local chat model."""
+    from web import llm_catalogue, llm_settings
+    cfg = llm_settings.load_llm_config()
+    local = [e.alias for e in llm_catalogue.entries(cfg, "chat") if e.server.get("type") not in llm_catalogue.CLOUD_TYPES]
+    default = (cfg.get("default_model") or "").strip()
+    return default if default in local else (local[0] if local else None)
+
+
 def _names_registered_model(fn) -> bool:
     from sqlglot import exp
     args = fn.expressions
     if not args or not (isinstance(args[0], exp.Literal) and args[0].is_string):
         return False
     name = args[0].this.strip()
-    from web import llm_settings
-    if name in (llm_settings.load_llm_config().get("ai_query_models") or []):
-        return False          # an allowed LLM's name stays the LLM: a registered model of the same name never takes its rows
+    if _is_llm_name(name):
+        return False          # an offered LLM's name stays the LLM: a registered model of the same name never takes its rows
     from web.serving import resolve_model_and_version
     try:
         return bool(resolve_model_and_version(name)[0])
@@ -417,12 +434,10 @@ def text_call(fn) -> Tuple[str, Any, Dict[str, Any]]:
     if rest:
         raise TextAiError(f"{function}: too many arguments" if function != "ai_analyze_sentiment"
                           else "ai_analyze_sentiment takes the text and optionally the settings {'max_calls': n}")
-    from web import llm_settings
-    models = llm_settings.load_llm_config().get("ai_query_models") or []
-    model = settings.get("model") or (models[0] if models else None)
+    model = settings.get("model") or _default_llm()
     if not model:
-        raise TextAiError(f"{function}: no model is allowed yet (Platform Settings, the ai_query models)")
-    if model not in models:
+        raise TextAiError(f"{function}: no model is allowed yet (Platform Settings > AI > LLM servers)")
+    if not _is_llm_name(model):
         raise TextAiError(f"{function}: model '{model}' is not allowed")
     opts["model"] = model
     return function, text, opts

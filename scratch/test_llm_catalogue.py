@@ -227,5 +227,65 @@ with cat.using(cat.resolve("LM_x"), POWER) as secs:
     pass
 check("LM Studio (loads by itself, cannot unload): no request at all", LMS.paths() == [] and secs is None, LMS.paths())
 
+print("4. every feature calls a model by its alias")
+import sqlite3
+for f in (LEM, UNS, LMS): f.stop()
+L4 = FakeServer("lemonade", 18913, models=[("Qwen", "chat"), ("B", "chat"), ("nomic", "embedding")], loaded={"Qwen", "nomic"}).start()
+S4 = FakeServer("lmstudio", 18914, models=[("google/gemma-4-12b", "chat")]).start()
+with open(llm_settings.LLM_CONFIG_FILE, "w") as f:          # a studio from before the catalogue
+    json.dump({"local_openai_base_url": "http://127.0.0.1:18913/api/v1", "ai_query_models": ["Qwen"], "embedding_models": ["nomic"]}, f)
+up = [dict(x) for x in cat.servers() if x["type"] not in ("ollama", "lmstudio")]
+up[0].update(type="lemonade", prefix="LEM", machine="ai", models=[M("Qwen"), M("B"), M("nomic", "embedding")])
+up.append(srv("LM Studio", "lmstudio", "http://127.0.0.1:18914/v1", [M("google/gemma-4-12b")], machine="ws"))
+llm_settings.save_llm_config({"llm_servers": up, "default_model": "LEM_Qwen"})
+from web import auth
+from web.copilot import generate_copilot_sql
+for f in (L4, S4): f.clear()
+r = generate_copilot_sql("how many rows", model="LEM_Qwen", user=POWER)
+chats = lambda f: [b for m, p, b in f.paths("POST") if p.endswith("/chat/completions")]
+check("the copilot with LEM_Qwen asks Lemonade with the model id", r.get("success") and [b["model"] for b in chats(L4)] == ["Qwen"], (r, L4.paths()))
+r = generate_copilot_sql("how many rows", model="LM_google/gemma-4-12b", user=POWER)
+check("...with LM_google/gemma-4-12b asks LM Studio's /v1 with google/gemma-4-12b (Review Focus 4)",
+      r.get("success") and [b["model"] for b in chats(S4)] == ["google/gemma-4-12b"] and r.get("provider") == "lm_studio", (r, S4.paths()))
+r = generate_copilot_sql("how many rows", model="LEM_Qwen", user=PLAIN)
+check("a plain user cannot pick a Lemonade model", r.get("success") is False and "not available" in (r.get("error") or ""), r)
+c = sqlite3.connect(os.path.join(WH, ".metadata", "llm_usage.db"))
+last = c.execute("SELECT provider, model, feature FROM llm_calls WHERE feature = 'copilot' ORDER BY rowid").fetchall(); c.close()
+check("the gateway records provider and alias", ("local", "LEM_Qwen", "copilot") in last and ("lmstudio", "LM_google/gemma-4-12b", "copilot") in last, last)
+
+from web import ai_llm, ai_sql
+b = ai_llm.new_budget(); b.user = POWER
+check("ai_query with an alias answers", ai_llm.chat("LM_google/gemma-4-12b", "hi", b) is not None)
+check("ai_query with the old bare name still answers (Review Focus 5)", ai_llm.chat("Qwen", "hi", b) is not None)
+check("...and ai_sql treats both as LLMs", ai_sql._is_llm_name("Qwen") and ai_sql._is_llm_name("LM_google/gemma-4-12b") and not ai_sql._is_llm_name("OLL_nope"))
+check("an unknown name: not allowed for ai_query", raises(lambda: ai_llm.chat("OLL_unknown", "x", b), ai_llm.AiQueryError) == "model 'OLL_unknown' is not allowed for ai_query")
+check("the text functions default to the studio's default model", ai_sql._default_llm() == "LEM_Qwen")
+L4.clear()
+v = ai_llm.embed("nomic", ["abc"], user=POWER)
+check("an embedding by the old bare name works (indexes from before, Review Focus 5)", len(v) == 1 and [b["model"] for m, p, b in L4.paths("POST") if p.endswith("/embeddings")] == ["nomic"])
+from web import vector_index
+check("vector search offers the alias; an index may still name the old bare name", vector_index.allowed_models() == ["LEM_nomic"]
+      and vector_index.model_allowed("nomic") and vector_index.model_allowed("LEM_nomic") and not vector_index.model_allowed("LEM_Qwen"), vector_index.allowed_models())
+
+print("   Ask Data gets the busy warning as its answer")
+from web import genie
+hold = threading.Event(); inside = threading.Event()
+def slow():
+    with cat.using(cat.resolve("LEM_Qwen"), POWER):
+        inside.set(); hold.wait(15)
+t = threading.Thread(target=slow); t.start(); inside.wait(10)
+chat = genie.create_chat("t", user="pete")
+ans = genie.ask_genie(chat["id"], "how many rows", model="LEM_B", user="pete", is_admin=False, principal=POWER)["assistant_message"]
+check("Ask Data answers with the warning alone, no SQL",
+      ans["content"] == "The ai machine is busy answering with LEM_Qwen; LEM_B would have to be loaded there first. Try again in a few minutes, or use LM_google/gemma-4-12b, which is free."
+      and not ans["sql"], ans["content"])
+hold.set(); t.join(10)
+L4.clear()
+ans = genie.ask_genie(chat["id"], "how many rows", model="LEM_B", user="pete", is_admin=False, principal=POWER)["assistant_message"]
+check("once free, Ask Data loads B and says so", ans["sql"] == "SELECT 1 AS n" and "LEM_B was loaded first" in ans["explanation"]
+      and ("POST", "/api/v1/load", {"model_name": "B"}) in L4.paths("POST"), (ans["explanation"], L4.paths("POST")))
+ans = genie.ask_genie(chat["id"], "again", model="OLD_gone", user="pete", is_admin=False, principal=POWER)["assistant_message"]
+check("a chat whose model is no longer offered uses the default model", ans["model"] == "LEM_Qwen", ans.get("model"))
+
 print("\n" + ("ALL TESTS PASSED" if not FAIL else f"FAILED ({len(FAIL)}): {FAIL}"), flush=True)
 os._exit(1 if FAIL else 0)

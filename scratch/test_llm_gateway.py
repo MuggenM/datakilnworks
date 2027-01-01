@@ -263,9 +263,9 @@ for fn, prov in ((genie.call_openai, "openai"), (genie.call_gemini, "gemini"), (
 check("...and nothing was sent to any cloud service", POSTS == [], POSTS)
 from web import copilot
 POSTS.clear()
-res = copilot.generate_copilot_sql("count the rows", provider="openai", model="m", user=U)
-check("the copilot as a plain user with openai: no SQL, the provider message, nothing sent",
-      not res.get("success") and "Your role may not use openai" in str(res.get("error")) and POSTS == [], (res, POSTS))
+res = copilot.generate_copilot_sql("count the rows", model="OAI_gpt-4o-mini", user=U)
+check("the copilot as a plain user with an OpenAI model: no SQL, not offered to the role (the catalogue applies the gateway's providers), nothing sent",
+      not res.get("success") and "'OAI_gpt-4o-mini' is not available" in str(res.get("error")) and POSTS == [], (res, POSTS))
 genie.requests = real_requests
 
 # the scan: every LLM call in web/ names its feature, and no LLM request bypasses ai_llm / genie
