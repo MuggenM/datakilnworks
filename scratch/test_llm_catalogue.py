@@ -113,5 +113,54 @@ check("a bare id ticked on two servers no longer resolves", raises(lambda: cat.r
 check("...but each alias still does", cat.resolve("OAI_Qwen").server["name"] == "Local server" and cat.resolve("UNS_Qwen").server["name"] == "Unsloth")
 check("a bare id that was never on the old lists does not resolve", raises(lambda: cat.resolve("google/gemma-4-12b"), cat.UnknownModel) is not None)
 
+print("2. adapters per server type")
+from _fake_llm_servers import FakeServer
+from web import llm_adapters as ad
+F = {
+    "lemonade": FakeServer("lemonade", 18893, models=[("Qwen", "chat"), ("Nemo", "chat"), ("nomic", "embedding")], loaded={"Qwen", "nomic"}, pinned={"nomic"}).start(),
+    "unsloth": FakeServer("unsloth", 18895, models=[("UQ", "chat"), ("UR", "chat")], loaded={"UQ"}, key="k").start(),
+    "lmstudio": FakeServer("lmstudio", 18894, models=[("google/gemma-4-12b", "chat"), ("emb", "embedding")], loaded={"google/gemma-4-12b"}).start(),
+    "ollama": FakeServer("ollama", 18896, models=[("qwen2.5-coder:latest", "chat"), ("llama3.2:3b", "chat")], loaded={"llama3.2:3b"}).start(),
+    "openai": FakeServer("openai", 18897, models=[("plain-model", "chat")]).start(),
+}
+ADDR = {"lemonade": "http://127.0.0.1:18893/api/v1", "unsloth": "http://127.0.0.1:18895/v1", "lmstudio": "http://127.0.0.1:18894/v1",
+        "ollama": "http://127.0.0.1:18896/v1", "openai": "http://127.0.0.1:18897/v1"}
+def S(t, key="", machine=""):
+    return {"id": t, "name": {"lemonade": "Lemonade", "unsloth": "Unsloth", "lmstudio": "LM Studio", "ollama": "Ollama", "openai": "Plain"}[t],
+            "type": t, "address": ADDR[t], "api_key": key, "machine": machine, "prefix": cat.DEFAULT_PREFIX[t], "models": []}
+got = ad.adapter(S("lemonade")).models()
+check("Lemonade lists its models with kinds and loaded / pinned state",
+      {(m["id"], m["kind"], m["loaded"], m["pinned"]) for m in got} == {("Qwen", "chat", True, False), ("Nemo", "chat", False, False), ("nomic", "embedding", True, True)}, got)
+check("...and what is loaded", {(m["id"], m["kind"], m["pinned"]) for m in ad.adapter(S("lemonade")).loaded()} == {("Qwen", "chat", False), ("nomic", "embedding", True)})
+a = ad.adapter(S("lemonade")); F["lemonade"].clear(); a.unload("Qwen"); a.load("Nemo", 10)
+check("Lemonade unload then load send exactly those requests", F["lemonade"].paths("POST") == [("POST", "/api/v1/unload", {"model_name": "Qwen"}), ("POST", "/api/v1/load", {"model_name": "Nemo"})], F["lemonade"].paths())
+check("...and can unload", a.can_unload is True)
+u = ad.adapter(S("unsloth", key="k"))
+check("Unsloth lists its models with the key", [m["id"] for m in u.models()] == ["UQ", "UR"] and [m["id"] for m in u.loaded()] == ["UQ"])
+F["unsloth"].clear(); u.unload("UQ"); u.load("UR", 10)
+check("Unsloth unload / load: model_path, require_idle, Bearer key",
+      [(m, p, b) for m, p, b, _ in F["unsloth"].requests if m == "POST"] == [("POST", "/api/inference/unload", {"model_path": "UQ"}), ("POST", "/api/inference/load", {"model_path": "UR", "require_idle": True})]
+      and all(h == "Bearer k" for _, _, _, h in F["unsloth"].requests), F["unsloth"].requests)
+err = raises(lambda: ad.adapter(S("unsloth", key="wrong")).models(), ad.AdapterError)
+check("a refused key: 'Unsloth: the server refused the key'", err == "Unsloth: the server refused the key", err)
+l = ad.adapter(S("lmstudio"))
+check("LM Studio lists models and kinds, loaded state, cannot unload",
+      {(m["id"], m["kind"], m["loaded"]) for m in l.models()} == {("google/gemma-4-12b", "chat", True), ("emb", "embedding", False)} and l.can_unload is False)
+o = ad.adapter(S("ollama")); F["ollama"].clear(); o.unload("llama3.2:3b")
+check("Ollama lists, tells what is loaded, unloads with keep_alive 0",
+      [m["id"] for m in o.models()] == ["qwen2.5-coder:latest", "llama3.2:3b"] and [m["id"] for m in ad.adapter(S("ollama")).loaded()] == []
+      and ("POST", "/api/generate", {"model": "llama3.2:3b", "keep_alive": 0}) in F["ollama"].paths("POST"), F["ollama"].paths())
+check("...and loads on demand (load sends nothing)", (o.load("qwen2.5-coder:latest", 10) is None) and not [r for r in F["ollama"].paths("POST") if r[2].get("model") == "qwen2.5-coder:latest"])
+p = ad.adapter(S("openai"))
+check("a plain OpenAI-compatible server lists models, knows nothing loaded, cannot unload", [m["id"] for m in p.models()] == ["plain-model"] and p.loaded() == [] and p.can_unload is False)
+cloud = ad.adapter({"id": "cloud_openai", "name": "OpenAI", "type": "cloud_openai", "address": "", "api_key": "", "machine": "", "prefix": "OAI", "models": []})
+check("a cloud entry lists its fixed models", [m["id"] for m in cloud.models()] == cat.CLOUD_MODELS["cloud_openai"] and cloud.loaded() == [])
+F["lemonade"].stop()
+err = raises(lambda: ad.adapter(S("lemonade")).models(), ad.AdapterError)
+check("a server that does not answer: 'Lemonade: not reachable' (Review Focus 1)", err == "Lemonade: not reachable", err)
+err = raises(lambda: ad.adapter(S("lemonade")).load("Qwen", 2), ad.AdapterError)
+check("...for a load too, and never with the address", err and "127.0.0.1" not in err, err)
+F["lemonade"] = FakeServer("lemonade", 18893, models=[("Qwen", "chat"), ("Nemo", "chat"), ("nomic", "embedding")], loaded={"Qwen", "nomic"}, pinned={"nomic"}).start()
+
 print("\n" + ("ALL TESTS PASSED" if not FAIL else f"FAILED ({len(FAIL)}): {FAIL}"), flush=True)
 os._exit(1 if FAIL else 0)
