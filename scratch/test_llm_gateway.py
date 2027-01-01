@@ -219,5 +219,79 @@ r = rows()[-1]
 check("an HTTP 500 is recorded as an error by class", r["outcome"] == "error" and r["reason"] == "AiQueryError", r)
 clear()
 
+print("3. the direct route (Ollama, LM Studio, OpenAI, Gemini, Anthropic)", flush=True)
+import re, types
+from web import genie
+POSTS = []
+class Resp:
+    def __init__(self, data): self.status_code, self._d, self.text = 200, data, json.dumps(data)
+    def json(self): return self._d
+ANSWERS = {
+    "ollama": {"message": {"content": '{"sql": "SELECT 1"}'}, "done_reason": "stop", "prompt_eval_count": 21, "eval_count": 8},
+    "lmstudio": {"choices": [{"message": {"content": '{"sql": "SELECT 1"}'}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 13, "completion_tokens": 5}},
+    "openai": {"choices": [{"message": {"content": '{"sql": "SELECT 1"}'}}], "usage": {"prompt_tokens": 30, "completion_tokens": 6}},
+    "gemini": {"candidates": [{"content": {"parts": [{"text": '{"sql": "SELECT 1"}'}]}}], "usageMetadata": {"promptTokenCount": 17, "candidatesTokenCount": 3}},
+    "anthropic": {"content": [{"type": "text", "text": '{"sql": "SELECT 1"}'}], "usage": {"input_tokens": 19, "output_tokens": 7}},
+}
+def fake_post(url, **kw):
+    POSTS.append(url)
+    kind = ("ollama" if "/api/chat" in url else "lmstudio" if ":1234" in url else "openai" if "openai.com" in url
+            else "gemini" if "googleapis" in url else "anthropic")
+    return Resp(ANSWERS[kind])
+real_requests = genie.requests
+genie.requests = types.SimpleNamespace(post=fake_post, exceptions=real_requests.exceptions, get=real_requests.get)
+llm_settings.save_llm_config({"openai_api_key": "k1-test", "gemini_api_key": "k2-test", "anthropic_api_key": "k3-test"}, updated_by="test")   # synced into the environment
+MSG = [{"role": "system", "content": "s"}, {"role": "user", "content": "q"}]
+clear(); set_limits()
+genie.call_ollama("http://127.0.0.1:11434", "llama", MSG, user=U, feature="copilot")
+r = rows()[-1]
+check("call_ollama: one ok row, provider ollama, prompt_eval_count / eval_count", r["provider"] == "ollama" and r["outcome"] == "ok"
+      and r["tokens_in"] == 21 and r["tokens_out"] == 8 and r["estimated"] == 0 and r["user"] == "ursula", r)
+genie.call_lmstudio("http://127.0.0.1:1234", "m", MSG, user=U, feature="ask_data")
+check("call_lmstudio: usage tokens", rows()[-1]["tokens_in"] == 13 and rows()[-1]["provider"] == "lmstudio" and rows()[-1]["feature"] == "ask_data", rows()[-1])
+for fn, prov, tin, tout in ((genie.call_openai, "openai", 30, 6), (genie.call_gemini, "gemini", 17, 3), (genie.call_anthropic, "anthropic", 19, 7)):
+    fn("m", MSG, user=P, feature="copilot")
+    r = rows()[-1]
+    check(f"{prov}: the provider's token fields are read", r["provider"] == prov and r["tokens_in"] == tin and r["tokens_out"] == tout, r)
+POSTS.clear()
+for fn, prov in ((genie.call_openai, "openai"), (genie.call_gemini, "gemini"), (genie.call_anthropic, "anthropic")):
+    try:
+        fn("m", MSG, user=U, feature="copilot"); got = None
+    except gw.LlmLimitError as e:
+        got = e
+    check(f"a plain user is refused {prov} with the provider message", got is not None and got.reason == "provider", got)
+check("...and nothing was sent to any cloud service", POSTS == [], POSTS)
+from web import copilot
+POSTS.clear()
+res = copilot.generate_copilot_sql("count the rows", provider="openai", model="m", user=U)
+check("the copilot as a plain user with openai: no SQL, the provider message, nothing sent",
+      not res.get("success") and "Your role may not use openai" in str(res.get("error")) and POSTS == [], (res, POSTS))
+genie.requests = real_requests
+
+# the scan: every LLM call in web/ names its feature, and no LLM request bypasses ai_llm / genie
+FN = re.compile(r"\b(call_ollama|call_lmstudio|call_openai|call_gemini|call_anthropic|call_local|ai_llm\.chat|ai_llm\.embed)\(")
+bad = []
+for name in sorted(os.listdir(os.path.join(ROOT, "web"))):
+    if not name.endswith(".py"): continue
+    text = open(os.path.join(ROOT, "web", name), encoding="utf-8").read()
+    for m in FN.finditer(text):
+        line = text[:m.start()].count("\n") + 1
+        start = text.rfind("\n", 0, m.start()) + 1
+        if text[start:m.start()].lstrip().startswith("def "): continue
+        depth, i = 0, m.end() - 1          # the call's argument text up to its closing parenthesis
+        while i < len(text):
+            depth += {"(": 1, ")": -1}.get(text[i], 0)
+            if depth == 0: break
+            i += 1
+        args = text[m.end():i]
+        ok = "feature=" in args or (m.group(1) == "ai_llm.chat" and name == "ai_sql.py")   # ai_query / text functions: the statement's budget carries both
+        if not ok: bad.append(f"{name}:{line} {m.group(1)}")
+    for m in re.finditer(r"requests\.post\(|session\.post\(", text):
+        if name in ("ai_llm.py", "genie.py"): continue
+        line_text = text[text.rfind("\n", 0, m.start()) + 1: text.find("\n", m.end())]
+        if re.search(r"chat/completions|/api/chat|/v1/messages|generateContent|/embeddings", line_text):
+            bad.append(f"{name}: an LLM request outside ai_llm / genie: {line_text.strip()[:80]}")
+check("scan: every LLM call in web/ passes feature= (or runs on an ai_query budget)", not bad, bad)
+
 print("\n" + ("ALL TESTS PASSED" if not FAIL else f"FAILED ({len(FAIL)}): {FAIL}"), flush=True)
 sys.exit(1 if FAIL else 0)

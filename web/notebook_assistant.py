@@ -190,15 +190,15 @@ def _call(provider: str, model: str, system: str, user_message: str, user: Optio
     messages = [{"role": "system", "content": system}, {"role": "user", "content": user_message}]
     info = genie.get_available_providers()
     if provider == "ollama" and info.get("ollama_host"):
-        raw = genie.call_ollama(info["ollama_host"], model, messages, raw=True)
+        raw = genie.call_ollama(info["ollama_host"], model, messages, raw=True, user=user, feature="notebook_assistant")
     elif provider == "lmstudio" and info.get("lmstudio_host"):
-        raw = genie.call_lmstudio(info["lmstudio_host"], model, messages, raw=True)
+        raw = genie.call_lmstudio(info["lmstudio_host"], model, messages, raw=True, user=user, feature="notebook_assistant")
     elif provider == "openai":
-        raw = genie.call_openai(model, messages, raw=True)
+        raw = genie.call_openai(model, messages, raw=True, user=user, feature="notebook_assistant")
     elif provider == "gemini":
-        raw = genie.call_gemini(model, messages, raw=True)
+        raw = genie.call_gemini(model, messages, raw=True, user=user, feature="notebook_assistant")
     elif provider == "anthropic":
-        raw = genie.call_anthropic(model, messages, raw=True)
+        raw = genie.call_anthropic(model, messages, raw=True, user=user, feature="notebook_assistant")
     else:
         raise ValueError(f"the LLM provider '{provider}' is not available")
     return str(raw.get("_raw") or "")
