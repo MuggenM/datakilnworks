@@ -162,5 +162,70 @@ err = raises(lambda: ad.adapter(S("lemonade")).load("Qwen", 2), ad.AdapterError)
 check("...for a load too, and never with the address", err and "127.0.0.1" not in err, err)
 F["lemonade"] = FakeServer("lemonade", 18893, models=[("Qwen", "chat"), ("Nemo", "chat"), ("nomic", "embedding")], loaded={"Qwen", "nomic"}, pinned={"nomic"}).start()
 
+print("3. loading on demand, the busy warning")
+import threading, time
+for f in F.values(): f.stop()
+LEM = FakeServer("lemonade", 18903, models=[("A", "chat"), ("B", "chat"), ("P", "chat"), ("nomic", "embedding")], loaded={"A", "nomic"}, pinned={"nomic"}).start()
+UNS = FakeServer("unsloth", 18905, models=[("C", "chat")], loaded={"C"}).start()
+LMS = FakeServer("lmstudio", 18904, models=[("x", "chat")]).start()
+def setup(fallback="LM_x", lms_ticked=True):
+    llm_settings.save_llm_config({"fallback_model": fallback, "llm_servers": [
+        srv("Lemonade", "lemonade", "http://127.0.0.1:18903/api/v1", [M("A"), M("B"), M("P"), M("nomic", "embedding")], machine="ai"),
+        srv("Unsloth", "unsloth", "http://127.0.0.1:18905/v1", [M("C")], machine="ai"),
+        srv("LM Studio", "lmstudio", "http://127.0.0.1:18904/v1", [M("x", ticked=lms_ticked)], machine="ws")]})
+setup()
+for f in (LEM, UNS, LMS): f.clear()
+with cat.using(cat.resolve("LEM_B"), POWER) as secs:
+    pass
+check("loading B unloads A on Lemonade and C on Unsloth (same machine), then loads B",
+      LEM.paths("POST") == [("POST", "/api/v1/unload", {"model_name": "A"}), ("POST", "/api/v1/load", {"model_name": "B"})]
+      and UNS.paths("POST") == [("POST", "/api/inference/unload", {"model_path": "C"})], (LEM.paths("POST"), UNS.paths("POST")))
+check("...the pinned embedding model is never unloaded", "nomic" in LEM.loaded)
+check("...and the seconds spent loading are given", isinstance(secs, float) and secs >= 0, secs)
+for f in (LEM, UNS, LMS): f.clear()
+with cat.using(cat.resolve("LEM_B"), POWER) as secs:
+    pass
+check("a model that is loaded: no load, no unload, no seconds", LEM.paths("POST") == [] and UNS.paths("POST") == [] and secs is None, (LEM.paths(), secs))
+
+print("   two calls, two models, one machine (Review Focus 2)")
+hold = threading.Event(); inside = threading.Event(); out = {}
+def first():
+    with cat.using(cat.resolve("LEM_B"), POWER):
+        inside.set(); hold.wait(10)
+t = threading.Thread(target=first); t.start(); inside.wait(10)
+for f in (LEM, UNS): f.clear()
+err = raises(lambda: cat.using(cat.resolve("LEM_A"), POWER).__enter__(), cat.ModelBusy)
+check("the second call gets the busy warning naming the free fallback",
+      err == "The ai machine is busy answering with LEM_B; LEM_A would have to be loaded there first. Try again in a few minutes, or use LM_x, which is free.", err)
+check("...and nothing was unloaded while the first call runs", LEM.paths("POST") == [] and UNS.paths("POST") == [] and "B" in LEM.loaded)
+with cat.using(cat.resolve("LEM_B"), POWER) as secs:
+    same = secs
+check("a second call for the running model goes straight through", same is None)
+setup(fallback="", lms_ticked=False)
+err = raises(lambda: cat.using(cat.resolve("LEM_A"), POWER).__enter__(), cat.ModelBusy)
+check("no free alternative: ask an administrator",
+      err == "The ai machine is busy answering with LEM_B; LEM_A would have to be loaded there first. Try again in a few minutes, or ask an administrator to make this model available on LM Studio.", err)
+hold.set(); t.join(10); setup()
+with cat.using(cat.resolve("LEM_A"), POWER):
+    pass
+check("after the first call ended, the swap happens", "A" in LEM.loaded and "B" not in LEM.loaded)
+
+print("   a pinned chat model, a failing load, a server that loads by itself")
+LEM.loaded = {"P", "nomic"}; LEM.pinned = {"P", "nomic"}; LEM.clear()
+err = raises(lambda: cat.using(cat.resolve("LEM_B"), POWER).__enter__(), cat.ModelPinned)
+check("a pinned chat model in the way: the pinned error", err == "LEM_B cannot be loaded: the server keeps P pinned. An administrator has to unload it on the server.", err)
+check("...and nothing was unloaded", ("POST", "/api/v1/unload", {"model_name": "P"}) not in LEM.paths("POST"))
+LEM.loaded = {"A", "nomic"}; LEM.pinned = {"nomic"}; LEM.fail_load = True; LEM.clear()
+err = raises(lambda: cat.using(cat.resolve("LEM_B"), POWER).__enter__(), Exception)
+check("a failing load is an AdapterError in plain words (Review Focus 3)", err == "Lemonade: the server answered HTTP 500", err)
+LEM.fail_load = False
+with cat.using(cat.resolve("LEM_B"), POWER):
+    pass
+check("...the lock is free again: the next call loads", LEM.paths("POST").count(("POST", "/api/v1/load", {"model_name": "B"})) == 2 and "B" in LEM.loaded, LEM.paths("POST"))
+LMS.clear()
+with cat.using(cat.resolve("LM_x"), POWER) as secs:
+    pass
+check("LM Studio (loads by itself, cannot unload): no request at all", LMS.paths() == [] and secs is None, LMS.paths())
+
 print("\n" + ("ALL TESTS PASSED" if not FAIL else f"FAILED ({len(FAIL)}): {FAIL}"), flush=True)
 os._exit(1 if FAIL else 0)

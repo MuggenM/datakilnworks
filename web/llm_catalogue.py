@@ -235,3 +235,124 @@ def public_servers(cfg: Dict[str, Any]) -> List[Dict[str, Any]]:
                     "models": [{"id": m["id"], "kind": m.get("kind", "chat"), "ticked": bool(m.get("ticked")),
                                 "alias": alias_of(s, m["id"])} for m in s.get("models") or []]})
     return out
+
+
+# ---- loading on demand (one studio process: the counts and locks live here) ----------------------------------------------
+import os
+import threading
+import time
+from collections import Counter
+from contextlib import contextmanager
+
+_STATE_LOCK = threading.Lock()
+_MACHINE_LOCKS: Dict[str, threading.Lock] = {}
+_RUNNING: Dict[str, Counter] = {}          # machine -> aliases of the studio's calls running there
+
+
+class ModelBusy(RuntimeError):
+    pass
+
+
+class ModelPinned(RuntimeError):
+    pass
+
+
+def load_timeout() -> float:
+    try:
+        return float(max(10, min(3600, int(os.environ.get("LLM_LOAD_TIMEOUT", "600")))))
+    except ValueError:
+        return 600.0
+
+
+def machine_of(server: Dict[str, Any]) -> str:
+    return (server.get("machine") or "").strip() or f"server:{server.get('id')}"
+
+
+def _machine_lock(machine: str) -> threading.Lock:
+    with _STATE_LOCK:
+        return _MACHINE_LOCKS.setdefault(machine, threading.Lock())
+
+
+def _running(machine: str) -> Counter:
+    with _STATE_LOCK:
+        return Counter(_RUNNING.get(machine) or {})
+
+
+def _where(server: Dict[str, Any]) -> str:
+    label = (server.get("machine") or "").strip()
+    return f"The {label} machine" if label else f"The server {server.get('name')}"
+
+
+def _busy_text(entry: Entry, busy_with: str, user, cfg) -> str:
+    fallback = (cfg.get("fallback_model") or "").strip()
+    machine = machine_of(entry.server)
+    usable = [e for e in offered(user, "chat", cfg) if e.alias != entry.alias and machine_of(e.server) != machine
+              and not _running(machine_of(e.server))]
+    usable.sort(key=lambda e: (e.alias != fallback, e.alias))
+    names = [e.alias for e in usable[:3]]
+    head = (f"{_where(entry.server)} is busy answering with {busy_with}; {entry.alias} would have to be loaded there first. "
+            "Try again in a few minutes, or ")
+    if not names:
+        return head + "ask an administrator to make this model available on LM Studio."
+    if len(names) == 1:
+        return head + f"use {names[0]}, which is free."
+    return head + f"use {', '.join(names[:-1])} or {names[-1]}, which are free."
+
+
+def ensure_loaded(entry: Entry, user=None, cfg: Optional[Dict[str, Any]] = None) -> Optional[float]:
+    """Make sure the entry's model is loaded; call it holding the entry's machine lock. None = nothing was loaded (it was loaded,
+    or the server loads it by itself), else the seconds the load took. ModelBusy / ModelPinned / AdapterError otherwise."""
+    from web import llm_adapters
+    if cfg is None:
+        from web.llm_settings import load_llm_config
+        cfg = load_llm_config()
+    ad = llm_adapters.adapter(entry.server)
+    if not ad.can_unload and ad.loads_itself:
+        return None                                     # LM Studio, a plain OpenAI-compatible server, the cloud
+    if any(m["id"] == entry.model_id for m in ad.loaded()):
+        return None
+    machine = machine_of(entry.server)
+    same = [s for s in servers(cfg) if machine_of(s) == machine]
+    loaded = [(s, m) for s in same for m in llm_adapters.adapter(s).loaded()]
+    running = _running(machine)
+    if running:
+        raise ModelBusy(_busy_text(entry, sorted(running)[0], user, cfg))
+    busy = [(s, m) for s, m in loaded if m.get("busy")]
+    if busy:
+        raise ModelBusy(_busy_text(entry, alias_of(busy[0][0], busy[0][1]["id"]), user, cfg))
+    in_way = [(s, m) for s, m in loaded if m.get("kind", "chat") == "chat" and not (s["id"] == entry.server["id"] and m["id"] == entry.model_id)]
+    for s, m in in_way:
+        if m.get("pinned"):
+            raise ModelPinned(f"{entry.alias} cannot be loaded: the server keeps {m['id']} pinned. "
+                              "An administrator has to unload it on the server.")
+    t0 = time.monotonic()
+    for s, m in in_way:
+        a = llm_adapters.adapter(s)
+        if a.can_unload:
+            a.unload(m["id"])
+    if not ad.loads_itself:
+        ad.load(entry.model_id, load_timeout())
+    seconds = round(time.monotonic() - t0, 1)
+    logger.info("model loaded: server=%s model=%s seconds=%s user=%s", entry.server.get("name"), entry.alias, seconds,
+                (user or {}).get("username") or "-")
+    return seconds if not ad.loads_itself else None
+
+
+@contextmanager
+def using(entry: Entry, user=None):
+    """Run one call on the entry's model: loaded first when needed, counted as running on its machine until the block ends.
+    Yields the seconds spent loading, or None."""
+    machine = machine_of(entry.server)
+    with _machine_lock(machine):
+        seconds = ensure_loaded(entry, user)
+        with _STATE_LOCK:
+            _RUNNING.setdefault(machine, Counter())[entry.alias] += 1
+    try:
+        yield seconds
+    finally:
+        with _STATE_LOCK:
+            c = _RUNNING.get(machine)
+            if c is not None:
+                c[entry.alias] -= 1
+                if c[entry.alias] <= 0:
+                    del c[entry.alias]
