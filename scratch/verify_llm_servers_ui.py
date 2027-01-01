@@ -66,8 +66,12 @@ with sync_playwright() as p:
           and not lem.locator('[data-testid="llm-model-LEM_B"] [data-testid=llm-model-loaded]').is_visible())
     check("...the ticks from the settings are shown", lem.locator('[data-testid="llm-model-LEM_B"] [data-testid=llm-model-tick]').is_checked()
           and not lem.locator('[data-testid="llm-model-LEM_C"] [data-testid=llm-model-tick]').is_checked())
-    html = admin.content()
-    check("...and no address reaches the page", "127.0.0.1:8893" not in html and "127.0.0.1:8894" not in html)
+    check("...each server shows its address", admin.locator("[data-testid=llm-server-lm_studio] [data-testid=llm-server-address]").input_value() == "http://127.0.0.1:8894/v1",
+          admin.locator("[data-testid=llm-server-lm_studio] [data-testid=llm-server-address]").input_value())
+    check("...and its own type (the field used to show its first option, Lemonade, for every server)",
+          admin.evaluate("() => document.querySelector('[data-testid=llm-server-lm_studio] [data-testid=llm-server-type]').selectedOptions[0]?.textContent") == "LM Studio",
+          admin.evaluate("() => document.querySelector('[data-testid=llm-server-lm_studio] [data-testid=llm-server-type]').selectedOptions[0]?.textContent"))
+    check("...and the type of a saved server can be changed", admin.locator("[data-testid=llm-server-lm_studio] [data-testid=llm-server-type]").is_enabled())
     admin.locator(f"{GEMMA} [data-testid=llm-model-tick]").check()
     admin.locator("[data-testid=llm-fallback-model]").select_option("LM_google/gemma-4-12b")
     admin.locator("[data-testid=llm-servers-save]").click()
@@ -87,6 +91,7 @@ with sync_playwright() as p:
     pat.wait_for_selector("input[x-ref=copilotInput]", state="visible", timeout=15000)
     names = pat.eval_on_selector_all("[data-testid=copilot-model-name]", "els => els.map(e => e.textContent.trim())")
     check("the picker lists the ticked models by alias", {"LEM_Qwen", "LEM_B", "LM_google/gemma-4-12b"} <= set(names), names)
+    check("...and no address reaches the power user's page", "127.0.0.1:889" not in pat.content())
     check("...and not the unticked ones", "LEM_C" not in names and "LM_other/model" not in names, names)
     marks = pat.evaluate("() => [...document.querySelectorAll('[data-testid=copilot-model-name]')].filter(e => e.parentElement.querySelector('[data-testid=copilot-model-loaded]')?.style.display !== 'none').map(e => e.textContent.trim())")
     check("...LEM_Qwen carries the loaded mark", "LEM_Qwen" in marks and "LEM_B" not in marks, marks)
