@@ -106,6 +106,8 @@ sp = msgs[0].get("content", "")
 check("...it says where DuckDB lists the tables (information_schema.tables with table_catalog / table_schema / table_name; duckdb_tables() "
       "shows no lakehouse table, they are views) and that row counts need COUNT(*)",
       all(w in sp for w in ("information_schema.tables", "table_catalog", "table_schema", "table_name", "VIEW", "COUNT(*)")) and "duckdb_tables" not in sp, sp[-700:])
+check("...and how DuckDB computes time spans and periods (epoch / date_diff, never SQLite's strftime('%s'); a year as >= start and < next start)",
+      all(w in sp for w in ("epoch(b - a) / 3600", "date_diff('hour', a, b)", "never strftime('%s'", "< '2026-01-01'")), sp[-900:])
 check("...no demo table is named in the prompt", "silver_employees" not in json.dumps(body) and "nyse_tickers" not in json.dumps(body))
 check("...the question is the user's message", msgs[-1].get("role") == "user" and "count the rows of the table orders" in msgs[-1].get("content", ""), msgs[-1])
 fake.content = "Here you go:\n```sql\nSELECT count(*) FROM orders\n```"
@@ -163,6 +165,7 @@ with mock.patch.object(genie, "get_available_providers", lambda: FAKE), mock.pat
 gp = (seen_msgs[0][0].get("content", "") if seen_msgs else "")
 check("Ask Data's instructions point catalogue questions at information_schema.tables and row counts at COUNT(*), like the copilot's",
       all(w in gp for w in ("information_schema.tables", "table_catalog", "table_schema", "table_name", "VIEW")) and "COUNT(*) per table" in gp, gp[-900:])
+check("...and the same time-span and period rule as the copilot", all(w in gp for w in ("epoch(b - a) / 3600", "date_diff('hour', a, b)", "never strftime('%s'", "< '2026-01-01'")), gp[-900:])
 check("...ask for full catalog.schema.table names and no longer show a bare table name as the example",
       "catalog.schema.table" in gp and "SELECT * FROM silver_employees" not in gp and "Table: warehouse.dbo.orders (" in gp, gp[-900:])
 check("a model that answers still gets its SQL run", m.get("sql") == "SELECT count(*) AS n FROM warehouse.dbo.orders" and (m.get("query_result") or {}).get("success"), r)

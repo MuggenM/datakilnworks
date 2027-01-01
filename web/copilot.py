@@ -308,8 +308,11 @@ Rules:
 4. For questions about the catalogue itself (which catalogs, schemas or tables exist), query information_schema.tables: its
    columns are table_catalog, table_schema, table_name and table_type (lakehouse tables are of type 'VIEW'), and
    information_schema.columns for columns. It holds no row counts: count rows with COUNT(*) per table.
-5. When business definitions are listed, use their join columns, the SQL of their terms and the style of their example SQL.
-6. Answer with ONLY a JSON object, no markdown fence: {{"sql": "...", "explanation": "one sentence", "tables_used": ["catalog.schema.table"]}}
+5. Time spans and periods: hours between two timestamps a and b = epoch(b - a) / 3600 or date_diff('hour', a, b) (whole hours);
+   never strftime('%s', ...), which DuckDB does not know. A period such as the year 2025 is ts >= '2025-01-01' AND ts < '2026-01-01'
+   (or year(ts) = 2025), never <= its last day, which drops everything after midnight of that day.
+6. When business definitions are listed, use their join columns, the SQL of their terms and the style of their example SQL.
+7. Answer with ONLY a JSON object, no markdown fence: {{"sql": "...", "explanation": "one sentence", "tables_used": ["catalog.schema.table"]}}
 """
     user_message = f"{prompt.strip()}{context_text}"
     messages = [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_message}]

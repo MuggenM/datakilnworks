@@ -415,6 +415,9 @@ Rules & Guidelines:
    columns are table_catalog, table_schema, table_name and table_type (lakehouse tables are of type 'VIEW'), and
    information_schema.columns for columns. It holds no row counts: count rows with COUNT(*) per table.
 2. Use appropriate DuckDB SQL functions: `COUNT(*)`, `ROUND(val, 2)`, `AVG(val)`, `SUM(val)`, `DATE_TRUNC('month', dt)`, `CASE WHEN ... END`.
+   Time spans and periods: hours between two timestamps a and b = epoch(b - a) / 3600 or date_diff('hour', a, b) (whole hours);
+   never strftime('%s', ...), which DuckDB does not know. A period such as the year 2025 is ts >= '2025-01-01' AND ts < '2026-01-01'
+   (or year(ts) = 2025), never <= its last day, which drops everything after midnight of that day.
 3. For aggregations and rankings, always include appropriate `GROUP BY` and `ORDER BY` clauses.
 4. Default to read-only `SELECT` queries. Do NOT write DROP, DELETE, or destructive queries unless explicitly instructed.
 5. If the user asks for a chart or visualization, specify the best visualization type: 'bar', 'line', 'pie', or 'table', along with the suggested x_axis and y_axis column names.
