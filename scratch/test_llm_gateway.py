@@ -293,5 +293,45 @@ for name in sorted(os.listdir(os.path.join(ROOT, "web"))):
             bad.append(f"{name}: an LLM request outside ai_llm / genie: {line_text.strip()[:80]}")
 check("scan: every LLM call in web/ passes feature= (or runs on an ai_query budget)", not bad, bad)
 
+print("4. routes", flush=True)
+from fastapi.testclient import TestClient
+from web import auth
+import web.app as app_module
+with auth.get_db_connection() as c: c.execute("UPDATE users SET must_change_password = 0")
+for name, role in (("ursula", "user"), ("pete", "power_user")):
+    auth.create_user(name, name + "pass12345", name, role=role)
+with auth.get_db_connection() as c: c.execute("UPDATE users SET must_change_password = 0")
+def client(name):
+    c = TestClient(app_module.app)
+    c.cookies.set(auth.COOKIE_NAME, auth.create_access_token(auth.get_user_by_username(name)))
+    return c
+clear(); set_limits()
+with gw.guard(auth.get_user_by_username("ursula"), "copilot", "ollama", "m") as t: t.usage(5, 5, 0, 0)
+with gw.guard(auth.get_user_by_username("pete"), "copilot", "ollama", "m") as t: t.usage(7, 7, 0, 0)
+cu, cp, ca = client("ursula"), client("pete"), client("admin")
+r = cu.get("/api/llm/usage?days=7")
+check("a plain user's usage holds only their own rows", r.status_code == 200 and {x["user"] for x in r.json()["rows"]} == {"ursula"}, r.text[:300])
+check("...with today's tokens and their daily limit", r.json().get("today", {}).get("tokens") == 10 and r.json()["today"].get("limit") == 200000, r.json().get("today"))
+check("all=1 as a plain user is 403", cu.get("/api/llm/usage?days=7&all=1").status_code == 403)
+r = ca.get("/api/llm/usage?days=30&all=1")
+check("all=1 as admin has both users", r.status_code == 200 and {x["user"] for x in r.json()["rows"]} == {"ursula", "pete"}, r.text[:300])
+check("days must be 1, 7 or 30", cu.get("/api/llm/usage?days=2").status_code in (400, 422))
+check("limits: GET as a power user is 403", cp.get("/api/llm/limits").status_code == 403)
+r = ca.get("/api/llm/limits")
+check("limits: GET as admin has the limits, features and providers", r.status_code == 200 and r.json()["limits"]["roles"]["user"]["calls_per_minute"] == 20
+      and "copilot" in r.json()["features"] and "openai" in r.json()["providers"], r.text[:300])
+new = r.json()["limits"]; new["roles"]["user"]["calls_per_minute"] = 7
+check("limits: PUT as a power user is 403", cp.put("/api/llm/limits", json=new).status_code == 403)
+bad = json.loads(json.dumps(new)); bad["roles"]["user"]["tokens_per_day"] = -5
+r = ca.put("/api/llm/limits", json=bad)
+check("limits: a negative value is 400 with the reason", r.status_code == 400 and "tokens_per_day" in r.text, r.text[:200])
+r = ca.put("/api/llm/limits", json=new)
+check("limits: PUT as admin saves", r.status_code == 200 and ca.get("/api/llm/limits").json()["limits"]["roles"]["user"]["calls_per_minute"] == 7, r.text[:200])
+from web.governance import store as gstore
+check("...audited LLM_LIMITS_SAVE", any(x.get("action") == "LLM_LIMITS_SAVE" for x in gstore.list_audit(action="LLM_LIMITS_SAVE")))
+check("the settings answer never carries the limits' key names as secrets (llm config masked view unchanged)",
+      "llm_limits" not in json.dumps(llm_settings.get_masked_llm_config()))
+check("usage needs a session", TestClient(app_module.app).get("/api/llm/usage?days=1").status_code == 401)
+
 print("\n" + ("ALL TESTS PASSED" if not FAIL else f"FAILED ({len(FAIL)}): {FAIL}"), flush=True)
 sys.exit(1 if FAIL else 0)
