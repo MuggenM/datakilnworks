@@ -141,6 +141,31 @@ F["unsloth"].clear(); u.unload("UQ"); u.load("UR", 10)
 check("Unsloth unload / load: model_path, require_idle, Bearer key",
       [(m, p, b) for m, p, b, _ in F["unsloth"].requests if m == "POST"] == [("POST", "/api/inference/unload", {"model_path": "UQ"}), ("POST", "/api/inference/load", {"model_path": "UR", "require_idle": True})]
       and all(h == "Bearer k" for _, _, _, h in F["unsloth"].requests), F["unsloth"].requests)
+# hand test N86: a bare name made Unsloth pick a variant itself and download it from Hugging Face although one was on disk;
+# its own list also names each downloaded GGUF variant as "<model>:<variant>": the studio offers and loads those
+UV = FakeServer("unsloth", 18926, models=[("NC", "chat"), ("NC:Q4", "chat"), ("NC:Q8", "chat"), ("DS", "chat"), ("PL", "chat")], key="k").start()
+UV.quants = {"NC": "Q4", "NC:Q4": "Q4", "NC:Q8": "Q8", "DS": "Q6"}
+uv = ad.adapter({"id": "unsloth", "name": "Unsloth", "type": "unsloth", "address": "http://127.0.0.1:18926/v1", "api_key": "k"})
+check("Unsloth offers the pinned variants, not the bare name of a model that has them", [m["id"] for m in uv.models()] == ["NC:Q4", "NC:Q8", "DS", "PL"],
+      [m["id"] for m in uv.models()])
+UV.clear(); uv.load("NC:Q4", 10); uv.load("DS", 10); uv.load("PL", 10)
+check("...and loads a pinned variant as model_path + gguf_variant, a bare GGUF name with the variant its list names, a plain model as before",
+      [b for m, p, b, _ in UV.requests if p == "/api/inference/load"] == [{"model_path": "NC", "gguf_variant": "Q4", "require_idle": True},
+                                                                        {"model_path": "DS", "gguf_variant": "Q6", "require_idle": True},
+                                                                        {"model_path": "PL", "require_idle": True}], UV.requests)
+check("...and reports the pinned variant as loaded", "NC:Q4" in [m["id"] for m in uv.loaded()] and "NC" not in [m["id"] for m in uv.loaded()],
+      uv.loaded())
+uv.unload("NC:Q4")
+check("...and unloads it by the same two fields", [b for m, p, b, _ in UV.requests if p == "/api/inference/unload"] == [{"model_path": "NC", "gguf_variant": "Q4"}],
+      UV.requests)
+UV.stop()
+# hand test N86: a load past 15 s that then fails answers HTTP 200, padding and {"_deferred_error": ...}; it was taken as loaded
+F["unsloth"].late_fail = "ValueError: richardyoung/deepseek-coder is not a local folder and is not a valid model identifier"
+err = raises(lambda: u.load("UQ2", 10), ad.AdapterError)
+check("an Unsloth load that fails after the answer started is an error naming Unsloth's reason",
+      err and err.startswith("Unsloth: the model could not be loaded") and "not a local folder" in err, err)
+check("...and that model is not loaded", "UQ2" not in [m["id"] for m in u.loaded()])
+F["unsloth"].late_fail = None
 err = raises(lambda: ad.adapter(S("unsloth", key="wrong")).models(), ad.AdapterError)
 check("a refused key: 'Unsloth: the server refused the key'", err == "Unsloth: the server refused the key", err)
 l = ad.adapter(S("lmstudio"))

@@ -13,6 +13,8 @@ class FakeServer:
         self.models = [(m, k) for m, k in models]
         self.loaded, self.pinned = set(loaded), set(pinned)
         self.requests, self.delay, self.fail_load, self.busy = [], 0.0, False, False
+        self.quants = {}             # Unsloth: the downloaded GGUF variant its list names per model
+        self.late_fail = None       # Unsloth: a slow load that fails answers 200, spaces, then {"_deferred_error": ...}
         self.lock = threading.Lock()
         self.httpd = None
 
@@ -73,6 +75,11 @@ class FakeServer:
                       "usage": {"prompt_tokens": 3 * len(texts)}})
 
     def load(self, h, m):
+        if self.late_fail:
+            out = b"    " + json.dumps({"_deferred_error": {"status_code": 500, "detail": self.late_fail}}).encode()
+            h.send_response(200); h.send_header("Content-Type", "application/json")
+            h.send_header("Content-Length", str(len(out))); h.end_headers(); h.wfile.write(out)
+            return
         if self.fail_load:
             return h._send(500, {"error": {"message": "out of memory"}})
         self.loaded.add(m); h._send(200, {"status": "loaded", "model": m})
@@ -97,12 +104,16 @@ class FakeServer:
             if path == "/api/v1/unload": return self.unload(h, (body or {}).get("model_name"))
         if t == "unsloth":
             if path == "/v1/models":
-                return h._send(200, {"data": [{"id": m} for m, _ in self.models]})
+                return h._send(200, {"data": [{"id": m, "loaded": m in self.loaded, **({"quant": self.quants[m]} if m in self.quants else {})} for m, _ in self.models]})   # Unsloth: local models carry "loaded"
             if path == "/api/inference/status":
                 return h._send(200, {"loaded": sorted(self.loaded), "active_model": next(iter(sorted(self.loaded)), None),
                                      "load_in_flight": False})
-            if path == "/api/inference/load": return self.load(h, (body or {}).get("model_path"))
-            if path == "/api/inference/unload": return self.unload(h, (body or {}).get("model_path"))
+            if path == "/api/inference/load":
+                b = body or {}
+                return self.load(h, b.get("model_path") + (":" + b["gguf_variant"] if b.get("gguf_variant") else ""))
+            if path == "/api/inference/unload":
+                b = body or {}
+                return self.unload(h, b.get("model_path") + (":" + b["gguf_variant"] if b.get("gguf_variant") else ""))
         if t == "lmstudio" and path == "/api/v0/models":
             return h._send(200, {"data": [{"id": m, "type": "embeddings" if k == "embedding" else "llm",
                                            "state": "loaded" if m in self.loaded else "not-loaded"} for m, k in self.models]})
