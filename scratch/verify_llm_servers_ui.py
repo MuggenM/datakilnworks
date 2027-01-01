@@ -58,6 +58,10 @@ with sync_playwright() as p:
     b = p.chromium.launch()
     print("the admin's LLM servers card")
     admin, aerr = session(b, "admin", "adminpassword123")
+    want = admin.evaluate("async () => (await (await fetch('/api/status')).json()).duckdb_version")
+    admin.wait_for_function(f"() => {J}.status?.duckdb_version", timeout=20000)
+    head = admin.locator("[data-testid=header-duckdb-version]").inner_text() if admin.locator("[data-testid=header-duckdb-version]").count() else ""
+    check("the header names the DuckDB version the studio runs (it said 1.5.5 on 2.0.1)", want and head == f"(DuckDB {want})", (head, want))
     open_card(admin)
     lem = admin.locator("[data-testid=llm-server-lemonade]")
     check("both servers are listed with their models by alias", lem.locator('[data-testid="llm-model-LEM_Qwen"]').count() == 1
@@ -82,6 +86,16 @@ with sync_playwright() as p:
     open_card(admin)
     check("...and after a reload the new tick is still there", admin.locator(f"{GEMMA} [data-testid=llm-model-tick]").is_checked())
     check("...with the fallback model", admin.locator("[data-testid=llm-fallback-model]").input_value() == "LM_google/gemma-4-12b")
+    # hand test N86: changes saved with the window's own Save Settings button were lost (it saved only the cloud keys)
+    admin.locator("[data-testid=llm-server-lm_studio] [data-testid=llm-server-machine]").fill("ws2")
+    admin.get_by_role("button", name="Save Settings").click()
+    admin.wait_for_function(f"() => !{J}.showSettingsModal", timeout=20000)
+    open_card(admin)
+    check("the window's Save Settings button saves the servers card too", admin.locator("[data-testid=llm-server-lm_studio] [data-testid=llm-server-machine]").input_value() == "ws2",
+          admin.locator("[data-testid=llm-server-lm_studio] [data-testid=llm-server-machine]").input_value())
+    admin.locator("[data-testid=llm-server-lm_studio] [data-testid=llm-server-machine]").fill("ws")
+    admin.locator("[data-testid=llm-servers-save]").click()
+    admin.wait_for_function(f"() => {J}.llmSrv.message === 'Saved.'", timeout=20000)
 
     print("the power user's copilot")
     pat, perr = session(b, "pat", "patpass12345")
