@@ -66,7 +66,7 @@ def _model_id(value: Any) -> str:
 
 def clean_servers(payload: Any, old: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """The servers as stored, or ValueError with the reason. A server without `api_key` keeps the key of the server with the same id
-    in `old`; an empty `api_key` clears it."""
+    in `old`; an empty `api_key` clears it. A server without `address` keeps its stored address the same way."""
     from web.llm_settings import check_local_base_url
     if not isinstance(payload, list):
         raise ValueError("llm_servers must be a list")
@@ -93,7 +93,10 @@ def clean_servers(payload: Any, old: List[Dict[str, Any]]) -> List[Dict[str, Any
         prefix = str(raw.get("prefix") or DEFAULT_PREFIX[typ]).strip()
         if not _PREFIX_RE.match(prefix):
             raise ValueError(f"{name}: the prefix must be 1-8 capital letters A-Z")
-        address = str(raw.get("address") or "").strip()
+        if raw.get("address") is None:          # the settings screen never gets an address: an existing server keeps its own
+            address = str((old_by_id.get(sid) or {}).get("address") or "").strip()
+        else:
+            address = str(raw.get("address") or "").strip()
         if typ in CLOUD_TYPES:
             address = ""
         else:

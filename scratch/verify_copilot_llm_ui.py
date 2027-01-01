@@ -73,19 +73,19 @@ try:
         page, errs = session("admin", "adminpassword123")
         # The providers come from a background load after sign-in (it probes for local LLM servers first): on a slow
         # runner the menu was opened before they arrived and read "No LLM is set up" (CI run 47995343946).
-        page.wait_for_function("() => Alpine.$data(document.body).copilotProviders.some(p => p.id === 'local')", timeout=30000)
+        page.wait_for_function("() => Alpine.$data(document.body).copilotProviders.some(p => p.id === 'local_server')", timeout=30000)
         page.locator("[data-testid=copilot-model-menu]").click()
         page.locator("[data-testid=copilot-model-menu] + div").wait_for(state="visible", timeout=10000)
         models = page.locator("[data-testid=copilot-model]")
         names = page.locator("[data-testid=copilot-model-name]").all_inner_texts()
         # (on a developer machine a real Ollama / LM Studio may be listed after them)
-        check("the model menu lists the ai_query server's allowed models first", names[:2] == ["small-model", "big-model"], names)
+        check("the model menu lists the ai_query server's allowed models first, by alias (web/llm_catalogue.py)", names[:2] == ["OAI_small-model", "OAI_big-model"], names)
         menu_text = page.locator("[data-testid=copilot-model-menu] + div").inner_text()
-        check("...under the local server's name", "Local server (ai_query)" in menu_text, menu_text[:300])
+        check("...under the local server's name", "Local server" in menu_text, menu_text[:300])
         models.nth(1).click()
         out = ask(page)
         check("the copilot answers with the chosen model's SQL", (out["r"] or {}).get("sql") == "SELECT count(*) AS n FROM warehouse.dbo.orders"
-              and (out["r"] or {}).get("model") == "big-model", out)
+              and (out["r"] or {}).get("model") == "OAI_big-model", out)
         check("...which the fake server really got", in_studio("print(open('/tmp/fake_llm_models.log').read().split())").stdout.strip() == "['big-model']",
               in_studio("print(open('/tmp/fake_llm_models.log').read())").stdout)
         page.screenshot(path=f"{ART}/copilot_local_llm.png")
@@ -97,7 +97,7 @@ try:
         # Alpine shows the menu on its next update: reading the page text at once missed it on a slow runner (CI run 48007808405).
         page.locator("[data-testid=copilot-model-menu] + div").wait_for(state="visible", timeout=10000)
         names = page.locator("[data-testid=copilot-model-name]").all_inner_texts()
-        check("the plain user is not offered the ai_query server", "small-model" not in names and "big-model" not in names, names)
+        check("the plain user is not offered the ai_query server", not any(n.endswith("small-model") or n.endswith("big-model") for n in names), names)
         if not names:
             check("...the menu says no LLM is set up", "No LLM is set up for the copilot" in page.inner_text("body"))
             page.locator("[data-testid=copilot-model-menu]").click()

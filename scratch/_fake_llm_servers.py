@@ -126,5 +126,8 @@ class FakeServer:
 if __name__ == "__main__":
     typ, port, models = sys.argv[1], int(sys.argv[2]), json.loads(sys.argv[3])
     loaded = sys.argv[4].split(",") if len(sys.argv) > 4 and sys.argv[4] else []
-    FakeServer(typ, port, models=models, loaded=loaded).start()
+    import os
+    srv = FakeServer(typ, port, models=models, loaded=loaded)
+    srv.delay = float(os.environ.get("FAKE_DELAY") or 0)          # seconds each chat answer takes (the busy warning in a browser test)
+    srv.start()
     threading.Event().wait()

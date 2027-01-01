@@ -287,5 +287,69 @@ check("once free, Ask Data loads B and says so", ans["sql"] == "SELECT 1 AS n" a
 ans = genie.ask_genie(chat["id"], "again", model="OLD_gone", user="pete", is_admin=False, principal=POWER)["assistant_message"]
 check("a chat whose model is no longer offered uses the default model", ans["model"] == "LEM_Qwen", ans.get("model"))
 
+print("5. the settings routes")
+from fastapi.testclient import TestClient
+from web import app as app_module
+from web.governance import store as gstore
+with auth.get_db_connection() as c:
+    c.execute("UPDATE users SET must_change_password = 0")
+if not auth.get_user_by_username("pete"):
+    auth.create_user("pete", "petepassword1", "Pete", role="power_user")
+def client(name):
+    cl = TestClient(app_module.app, client=("203.0.113.9", 50000))
+    cl.cookies.set(auth.COOKIE_NAME, auth.create_access_token(auth.get_user_by_username(name)))
+    return cl
+CA, CP = client("admin"), client("pete")
+check("a power user may not read the servers", CP.get("/api/llm/servers").status_code == 403)
+check("...nor save them", CP.put("/api/llm/servers", json={"servers": []}).status_code == 403)
+r = CA.get("/api/llm/servers"); d = r.json()
+byid = {x["id"]: x for x in d.get("servers", [])}
+lem = next((x for x in d.get("servers", []) if x.get("type") == "lemonade"), {})
+lms = byid.get("lm_studio", {})
+check("the admin gets both servers, reachable, with aliases", r.status_code == 200 and lem.get("reachable") is True and lms.get("reachable") is True
+      and any(m.get("alias") == "LEM_Qwen" for m in lem.get("models", [])) and any(m.get("alias") == "LM_google/gemma-4-12b" for m in lms.get("models", [])), d)
+check("...with what is loaded", any(m.get("loaded") for m in lem.get("models", [])) and all("loaded" in m for m in lem.get("models", [])), lem.get("models"))
+check("...default, fallback, types and prefixes", d.get("default_model") == "LEM_Qwen" and "fallback_model" in d and "lemonade" in d.get("types", [])
+      and d.get("prefixes", {}).get("lmstudio") == "LM", {k: d.get(k) for k in ("default_model", "fallback_model", "types", "prefixes")})
+check("...and no address in the answer", "127.0.0.1" not in r.text and "18913" not in r.text, r.text[:300])
+srvs = [dict(x) for x in cat.servers()]
+for x in srvs:
+    if x["id"] == "lm_studio":
+        x["api_key"] = "SECRET-KEY-123"
+r = CA.put("/api/llm/servers", json={"servers": srvs, "default_model": "LEM_Qwen", "fallback_model": "LM_google/gemma-4-12b"})
+check("saving works", r.status_code == 200, r.text[:300])
+check("...audited with the server names only", any(x.get("action") == "LLM_SERVERS_SAVE" and "SECRET" not in json.dumps(x)
+                                                   and "127.0.0.1" not in json.dumps(x) for x in gstore.list_audit(action="LLM_SERVERS_SAVE")))
+r = CA.get("/api/llm/servers")
+check("the key is kept but never sent", "SECRET-KEY-123" not in r.text and r.json()["servers"][[x["id"] for x in r.json()["servers"]].index("lm_studio")].get("has_key") is True
+      and cat.server_key(next(x for x in cat.servers() if x["id"] == "lm_studio"), llm_settings.load_llm_config()) == "SECRET-KEY-123", r.text[:300])
+check("the fallback is saved", r.json().get("fallback_model") == "LM_google/gemma-4-12b")
+pub = [{k: v for k, v in x.items() if k not in ("reachable", "error")} for x in CA.get("/api/llm/servers").json()["servers"]]
+r = CA.put("/api/llm/servers", json={"servers": pub, "default_model": "LEM_Qwen"})
+check("a save from the screen (no addresses, no keys: it never gets them) keeps both", r.status_code == 200
+      and next(x for x in cat.servers() if x["id"] == "lm_studio").get("address") == "http://127.0.0.1:18914/v1"
+      and cat.server_key(next(x for x in cat.servers() if x["id"] == "lm_studio"), llm_settings.load_llm_config()) == "SECRET-KEY-123", r.text[:300])
+r = CA.put("/api/llm/servers", json={"servers": srvs, "default_model": "LEM_nope"})
+check("a default model nobody offers is refused", r.status_code == 400 and "LEM_nope" in r.text, r.text[:300])
+dup = [dict(x) for x in srvs]
+dup[1]["prefix"] = dup[0]["prefix"]; dup[1]["models"] = list(dup[1]["models"]) + [{"id": "Qwen", "kind": "chat", "ticked": True}]
+r = CA.put("/api/llm/servers", json={"servers": dup})
+check("a duplicate ticked alias is refused, naming both servers", r.status_code == 400 and dup[0]["name"] in r.text and dup[1]["name"] in r.text, r.text[:300])
+llm_settings.save_llm_config({"gemini_api_key": "gem-key-xyz"})
+r = CA.get("/api/llm/servers"); gem = next((x for x in r.json()["servers"] if x["type"] == "cloud_gemini"), {})
+check("a cloud key set after the servers were saved: its provider is listed, models unticked, the key not sent",
+      gem.get("has_key") is True and gem.get("models") and not any(m["ticked"] for m in gem["models"]) and "gem-key-xyz" not in r.text
+      and any(m.get("alias") == "GEM_gemini-1.5-flash" for m in gem["models"]), gem)
+S4.stop()
+r = CA.get("/api/llm/servers"); lms = {x["id"]: x for x in r.json().get("servers", [])}.get("lm_studio", {})
+check("a server that does not answer: not reachable, its ticked models still listed (Review Focus 1)",
+      r.status_code == 200 and lms.get("reachable") is False and lms.get("error") and any(m.get("alias") == "LM_google/gemma-4-12b" and m.get("ticked") for m in lms.get("models", [])), lms)
+r = CA.post("/api/llm/servers/lm_studio/refresh")
+check("refreshing a server that does not answer says so, never a 500", r.status_code == 200 and r.json().get("reachable") is False, r.text[:300])
+r = CA.post("/api/llm/servers/nope/refresh")
+check("refreshing an unknown server = 404", r.status_code == 404)
+r = CA.post(f"/api/llm/servers/{lem['id']}/refresh")
+check("refreshing a server lists its models now", r.status_code == 200 and r.json().get("reachable") and any(m.get("alias") == "LEM_B" for m in r.json().get("models", [])), r.text[:300])
+
 print("\n" + ("ALL TESTS PASSED" if not FAIL else f"FAILED ({len(FAIL)}): {FAIL}"), flush=True)
 os._exit(1 if FAIL else 0)
