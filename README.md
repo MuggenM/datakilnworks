@@ -15,7 +15,7 @@ Includes **Data Kiln Works**—a powerful data lakehouse web workbench with **Da
 │  DATA KILN WORKS WEB UI (Port 8891)                                              │
 │  - Data Ingestion Wizard (CSV, TSV, Parquet, JSON drag-and-drop across Catalogs) │
 │  - Dashboards (KPI tiles, Bar, Line, Pie/Donut charts, Data tables)              │
-│  - AI Query Assistant (Conversational Text-to-SQL with LM Studio, Ollama & charts)│
+│  - AI Query Assistant (Conversational Text-to-SQL with your chosen models & charts)│
 │  - SQL Warehouses Manager (Compute cluster sizing, vCPU threads & RAM controls)  │
 │  - Query History & Audit Logging (SQLite WAL log with Warehouse & Catalog tags)  │
 │  - Jobs & Pipelines / Local Workflows (DAG engine, Delta compaction & Papermill) │
@@ -139,10 +139,8 @@ docker compose up -d
   - Automatically recommends and renders visual charts (Bar, Line, Donut) or data tables based on query shape.
   - Interactive chart metric toggles and dynamic type switching directly in the chat stream.
 * **Flexible Provider Support**:
-  - **Local LM Studio**: Auto-detects local host LM Studio instances (e.g. `http://localhost:1234`), enumerates loaded VRAM models with `⚡ (Loaded)` prioritization, and generates zero-latency local queries via OpenAI-compatible endpoints with 100% data privacy.
-  - **Local Ollama**: Auto-detects local host Ollama instances (`qwen2.5-coder:latest`, `llama3.2:3b`, `deepseek-r1:latest`, `qwen3.6:latest`, etc.) with zero cloud data egress.
-  - **Cloud LLMs**: Optional API support for OpenAI (`gpt-4o-mini`), Google Gemini (`gemini-1.5-flash`), and Anthropic Claude.
-  - **The ai_query server**: for administrators and power users, the local OpenAI-compatible server set up under Settings > LLM (its allowed models only, as for `ai_query` and the SQL copilot); it is then their default.
+  - **Chosen models on your own servers** (`web/llm_catalogue.py`): an administrator adds the LLM servers under Platform Settings > AI > LLM servers (Lemonade, Unsloth, LM Studio, Ollama, any OpenAI-compatible server, plus OpenAI, Google Gemini and Anthropic with a key) and ticks the models people may pick. Each model is named `<PREFIX>_<model id>` (`LEM_Qwen3-35B`, `LM_google/gemma-4-12b`), so one list serves Ask Data, the SQL copilot, the notebook assistant and `ai_query`; the studio knows the model's server.
+  - **Loaded when needed**: picking a model that is not loaded loads it on its server, after unloading the other chat models of every server on the same machine (they share its memory). When that machine is busy answering with another model, the answer says so and names a free model on another machine, or advises asking an administrator to make the model available on LM Studio.
   - **No model, no query**: without a model, or when the model fails or gives no SQL, Ask Data says why and runs nothing. It never makes up a query.
 * **One gateway for all AI calls** (`web/llm_gateway.py`): every LLM call of the studio (SQL `ai_query` and the text AI functions, the SQL copilot, Ask Data, the notebook assistant, vector search and its index builds; the local server, Ollama, LM Studio and the cloud providers) passes the same limits per role, set under Platform Settings > AI: calls per minute (interactive features), tokens per day, which providers the role may use (by default plain users get no cloud provider), and optional model lists per feature. Each call is recorded without its prompt or answer (who, feature, provider, model, tokens, seconds, outcome; tokens estimated from characters when the server reports none; kept `LLM_USAGE_DAYS`, 90). Admins see everyone's usage in the same tab; every user sees their own under the user menu > *My AI usage*.
 * **Persistent Multi-Turn Conversations**: Preserves chat threads and execution history across sessions in `warehouse/.metadata/genie_chats.json`.

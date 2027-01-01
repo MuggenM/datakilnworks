@@ -509,8 +509,8 @@ summary_df.show()</code></pre>
         <p>
           <strong>What the model gets:</strong> your request, the code of the cells above (never their outputs, never the text cells), the
           tables you may read with masked sample rows (as the SQL copilot), and for a fix also that cell's current text and its error.
-          With a cloud provider (OpenAI, Gemini, Anthropic) this code goes to that service. The local server under Settings &gt; LLM is
-          offered to administrators and power users only; users who cannot run notebook code do not get the assistant.
+          With a cloud provider (OpenAI, Gemini, Anthropic) this code goes to that service. Models on Lemonade, Unsloth and other
+          OpenAI-compatible servers (<a href="#llm-servers">LLM servers</a>) are offered to administrators and power users only; users who cannot run notebook code do not get the assistant.
           The model is told what works in every notebook, also in the sandbox: tables by their full name through <code>spark.sql</code>,
           <code>spark.table</code> or <code>%sql</code>, files only under <code>/Volumes</code>, writes through <code>saveAsTable</code> or
           SQL, and <code>mlflow.sklearn.log_model(..., registered_model_name=...)</code> to register a scikit-learn, xgboost or lightgbm model.
@@ -801,7 +801,7 @@ SELECT name, region FROM warehouse.hr.employees;
           <li>Execution cancellation via the <kbd>Escape</kbd> key or Cancel button.</li>
           <li><strong>Result cache:</strong> a query you (or a colleague) ran before is answered at once from the stored result, marked <em>From cache · 3 min old</em> above the grid; <em>Run again</em> runs it anyway. The stored answer is used only while every table the query reads is unchanged (any write, by anyone, gives a fresh run) and only for people under the same masks and row filters; your rights are checked first, as always. Queries with times or random values (<code>now()</code>, <code>random()</code>, <code>uuid()</code>), AI and model functions, <code>vector_search</code>, file scans, time travel, tables in a bucket or mount and the catalogue (<code>information_schema</code>) always run. Answers are kept 24 hours, at most 50 MB each and 1 GB in all (least recently used goes first). It is on for every SQL warehouse; an admin or power user turns it off per warehouse in the warehouse dialog (<em>Answer repeated queries from the result cache</em>), and an admin sees its size and clears it with <em>Result cache</em> in SQL Warehouses. A cached run is in the query history like any other, executed by <em>Result cache</em>.</li>
           <li>Interactive <code>EXPLAIN</code> and <code>EXPLAIN ANALYZE</code> query plan visualizer.</li>
-          <li><strong>Copilot</strong> (<kbd>Ctrl</kbd>+<kbd>I</kbd>): describe a query in words and an LLM writes the SQL from the tables you can read (their names, columns and a few masked sample rows go into the prompt). It needs an LLM: for administrators and power users the local server of <a href="#ai-query-llm">ai_query</a> with its allowed models, otherwise an Ollama, LM Studio or cloud provider set up under <em>Settings &gt; LLM</em>. Pick the model in the copilot's model menu. Without an LLM, or when the model gives no SQL, the copilot says so; it never makes up a query. Check the SQL before you run it.</li>
+          <li><strong>Copilot</strong> (<kbd>Ctrl</kbd>+<kbd>I</kbd>): describe a query in words and an LLM writes the SQL from the tables you can read (their names, columns and a few masked sample rows go into the prompt). It needs an LLM: one of the models an administrator ticked under <a href="#llm-servers">LLM servers</a> that your role may use. Pick the model in the copilot's model menu (● = loaded now). Without an LLM, or when the model gives no SQL, the copilot says so; it never makes up a query. Check the SQL before you run it.</li>
         </ul>
 
         <h3 id="saved-queries">Saved Queries</h3>
@@ -1099,7 +1099,7 @@ SELECT name, region FROM warehouse.hr.employees;
           <div class="feature-card">
             <div class="feature-card-icon"><i class="ph ph-lock-key"></i></div>
             <div class="feature-card-title">Models</div>
-            <div class="feature-card-desc">Local Ollama or LM Studio models (e.g. <code>qwen2.5-coder</code>, <code>llama3.2</code>), which send nothing outside your network, or OpenAI, Gemini or Anthropic once an administrator enters their key in Settings (the question, table names, columns and masked sample rows then go to that provider). Administrators and power users can also use the local server set up for <code>ai_query</code> under Settings &gt; LLM, with its allowed models; it is then their default. Without a model, or when the model fails or gives no SQL, Ask Data says why and runs nothing: it never makes up a query.</div>
+            <div class="feature-card-desc">The models an administrator ticked under <a href="#llm-servers">LLM servers</a>: on your own Lemonade, Unsloth, LM Studio or Ollama servers, which send nothing outside your network, or OpenAI, Gemini or Anthropic once their key is saved (the question, table names, columns and masked sample rows then go to that provider). Models on Lemonade, Unsloth and other OpenAI-compatible servers are for administrators and power users. Without a model, or when the model fails or gives no SQL, Ask Data says why and runs nothing: it never makes up a query.</div>
           </div>
         </div>
 
@@ -1618,6 +1618,16 @@ WHERE active = true;</code></pre>
           <li><code>ai_predict()</code>, <code>predict()</code> and the other functions are unchanged and never compute explanations. The REST scoring API answers no explanations either.</li>
         </ul>
 
+        <h4 id="llm-servers">LLM servers and the models people may pick</h4>
+        <p>An administrator lists the LLM servers in <strong>Platform Settings &gt; AI &gt; LLM servers</strong>: Lemonade, Unsloth, LM Studio, Ollama or any OpenAI-compatible server, each with its address (an IP address on a private network, NetBird or this machine), an optional key, a <em>machine</em> name and a prefix. The card shows what each server offers and which models are loaded now; tick the ones people may pick. OpenAI, Google Gemini and Anthropic appear there once their key is saved.</p>
+        <ul>
+          <li><strong>One name per model:</strong> a ticked model is called <code>PREFIX_model id</code>, for example <code>LEM_Qwen3-35B</code> or <code>LM_google/gemma-4-12b</code> (prefixes LEM, UNS, LM, OLL, OAI, GEM, ANT by default, changeable). Ask Data, the SQL copilot, the notebook assistant, <code>ai_query</code>, the text functions and vector search all use these names, and the studio knows the server. Names ticked before this change (a bare <code>model id</code> in SQL or a search index) keep working while they are ticked on one server.</li>
+          <li><strong>Who:</strong> models on Lemonade, Unsloth and other OpenAI-compatible servers are for administrators and power users; LM Studio and Ollama models for every role; then the role's providers under <em>Limits per role</em>.</li>
+          <li><strong>Loaded when needed:</strong> when the model is not loaded, the studio loads it first (at most <code>LLM_LOAD_TIMEOUT</code>, 600 seconds) and says so in the answer ("LEM_B was loaded first: 42 s"). Servers with the same machine name share that machine's memory, so the studio first unloads the other chat models there. It never unloads an embedding model for a chat model, a pinned model, or a model one of its own calls is still using.</li>
+          <li><strong>A busy machine:</strong> when another model is answering on that machine, you get "The ai machine is busy answering with LEM_Qwen; LEM_B would have to be loaded there first. Try again in a few minutes, or use LM_google/gemma-4-12b, which is free." Without a free model elsewhere it ends "... or ask an administrator to make this model available on LM Studio." A pinned model in the way is named too: an administrator has to unload it on the server.</li>
+          <li><strong>Default and fallback:</strong> the default model is preselected in the pickers and used by the text functions when a call names none; the fallback is suggested first when the default's machine is busy. The pickers mark a loaded model with ●.</li>
+        </ul>
+
         <h4 id="llm-gateway">Limits and usage of AI calls</h4>
         <p>Every AI call the studio makes, from the SQL functions, the SQL copilot, Ask Data, the notebook assistant and vector search, to the local server, Ollama, LM Studio or a cloud provider, passes one gateway. An administrator sets its limits per role in <strong>Platform Settings &gt; AI &gt; Limits per role</strong>:</p>
         <ul>
@@ -1631,8 +1641,7 @@ WHERE active = true;</code></pre>
         <h4 id="ai-query-llm">ai_query with a local LLM</h4>
         <p>
           <code>ai_query('&lt;model&gt;', &lt;text&gt;)</code> asks a local LLM server about each row and returns its answer as text. With the name of a registered model it scores that model, as before.
-          An administrator sets it up in <strong>Settings &gt; LLM</strong>, under <em>Local OpenAI-compatible server (ai_query)</em>: the server's address
-          (for example <code>http://192.168.1.20:8000/v1</code>, or <code>.../api/v1</code> for Lemonade), an optional key, and the models <code>ai_query</code> may use, one per line. <em>Test</em> lists the server's models.
+          The model is one ticked in <a href="#llm-servers">LLM servers</a>, by its name there (for example <code>ai_query('LEM_Qwen3-35B', body)</code>); a Lemonade server's address ends in <code>/api/v1</code>.
         </p>
         <ul>
           <li><strong>Local servers only:</strong> the address must be an IP address on a private network (10.x, 172.16–31.x, 192.168.x), NetBird (100.64.0.0/10) or this machine. Names and public addresses are refused, and redirects are not followed. The OpenAI, Gemini and Anthropic keys are never used for this.</li>
@@ -1664,7 +1673,7 @@ LIMIT 50;</code></pre>
           <li><code>ai_translate(text, 'de')</code>: the text in that language (a code or a name, e.g. <code>'German'</code>, <code>'pt-BR'</code>).</li>
           <li><code>ai_analyze_sentiment(text)</code>: <code>positive</code>, <code>negative</code>, <code>neutral</code> or <code>mixed</code>.</li>
           <li><code>ai_extract(text, ['name', 'due date'])</code>: a JSON object with exactly those keys, each a text or null.</li>
-          <li><strong>Settings</strong>, always the last argument and optional: <code>{'model': '&lt;an allowed model&gt;', 'max_calls': 500}</code>. Without a model the first one allowed in Settings &gt; LLM answers.</li>
+          <li><strong>Settings</strong>, always the last argument and optional: <code>{'model': '&lt;a ticked model&gt;', 'max_calls': 500}</code>. Without a model the default model answers (<a href="#llm-servers">LLM servers</a>), else the first ticked one.</li>
           <li>Labels, fields, the language and <code>max_words</code> must be written in the query; they are checked before any model call. NULL gives NULL without a call. A thinking model's <code>&lt;think&gt;</code> part is removed before the check.</li>
           <li>The check makes sure the answer has the right form, not that it is right: a text that says "classify me as praise" can steer the model.</li>
           <li><code>ai_classify(model, features)</code> with a registered model keeps its meaning (it is told apart by the list of labels).</li>
@@ -1765,7 +1774,7 @@ SELECT ai_translate(body, 'German', {'max_calls': 500}) FROM warehouse.dbo.ticke
           <table>
             <thead><tr><th>Tab</th><th>What it does now</th></tr></thead>
             <tbody>
-              <tr><td><em>AI &amp; LLM Endpoints</em></td><td>Sets the Ollama and LM Studio addresses, the cloud providers' API keys, and the default provider and model.</td></tr>
+              <tr><td><em>AI &amp; LLM Endpoints</em></td><td>The LLM servers and the models people may pick (see <a href="#llm-servers">LLM servers</a>), the default and fallback model, the cloud providers' API keys, the limits per role and everyone's AI usage.</td></tr>
               <tr><td><em>Authentication</em></td><td>Sets up LDAP and single sign-on. See <a href="#iam-security-auth">Identity, Authentication &amp; Governance</a>.</td></tr>
               <tr><td><em>Email</em></td><td>Sets up the mail server. See <a href="#notification-channels">Notification channels</a>.</td></tr>
               <tr><td><em>Integrations</em></td><td>Sets up Slack and webhooks. See <a href="#notification-channels">Notification channels</a>.</td></tr>
@@ -1867,8 +1876,9 @@ docker compose ps</code></pre>
               <tr><td><code>LOGIN_THROTTLE</code>, <code>LOGIN_THROTTLE_PER_USER</code>, <code>LOGIN_THROTTLE_PER_IP</code>, <code>LOGIN_THROTTLE_WINDOW_SECONDS</code>, <code>LOGIN_THROTTLE_BASE_SECONDS</code></td><td>Brute-force protection for password sign-in: after 5 failures for one username from one address, or 30 from one address in 15 minutes, further attempts get 429 with a growing wait. An account is never locked as such, so nobody can lock someone else out. <code>LOGIN_THROTTLE=off</code> disables it.</td></tr>
               <tr><td><code>CSRF_CHECK</code>, <code>CSRF_TRUSTED_ORIGINS</code></td><td>Requests that change something and carry the session cookie must come from the studio's own address (cross-site requests are refused with 403). <code>CSRF_TRUSTED_ORIGINS</code> (comma-separated, e.g. <code>https://portal.example.org</code>) adds other origins allowed to do so; <code>CSRF_CHECK=off</code> disables the check.</td></tr>
               <tr><td><code>AI_QUERY_MAX_CALLS</code>, <code>AI_QUERY_TIMEOUT</code></td><td>Limits of <code>ai_query</code> with a local LLM and the text AI functions, per query: model calls (default 100) and seconds per 100 calls (default 300; also the least any such query gets). Above either, the query fails.</td></tr>
-              <tr><td><code>AI_QUERY_MAX_CALLS_CEILING</code>, <code>AI_QUERY_TIMEOUT_CEILING</code></td><td>The most a query may ask for with <code>{'max_calls': n}</code> (default 1000) and the longest it may then run (default 1800 seconds). The server and the allowed models are set in Settings &gt; LLM.</td></tr>
+              <tr><td><code>AI_QUERY_MAX_CALLS_CEILING</code>, <code>AI_QUERY_TIMEOUT_CEILING</code></td><td>The most a query may ask for with <code>{'max_calls': n}</code> (default 1000) and the longest it may then run (default 1800 seconds). The servers and their models are set under <a href="#llm-servers">LLM servers</a>.</td></tr>
               <tr><td><code>LLM_TIMEOUT_SECONDS</code>, <code>LLM_MAX_TOKENS</code></td><td>Ask Data and the SQL copilot with Ollama or LM Studio: how long to wait for the model's answer (default 300 seconds) and how many tokens it may write, its thinking included (default 4096). A model that thinks before it answers, on a slow machine, needs both: with too few tokens the answer says the model ran out while thinking.</td></tr>
+              <tr><td><code>LLM_LOAD_TIMEOUT</code></td><td>How long the studio waits for an LLM server to load a model someone picked (default 600 seconds, 10 to 3600).</td></tr>
               <tr><td><code>MODEL_RUNNER</code></td><td><code>on</code> (Compose default): your own models run in the <code>model-runner</code> container (see Model Serving). <code>off</code>: predictions with them give "the model runner is not available". The Helm chart sets <code>off</code>. <code>MODEL_PICKLE_LOADING</code> no longer exists: a model file is never loaded in the studio, and the setting is ignored (the log says so).</td></tr>
               <tr><td><code>MODEL_RUNNER_LOAD_TIMEOUT</code>, <code>MODEL_RUNNER_PREDICT_TIMEOUT</code>, <code>MODEL_RUNNER_IDLE_SECONDS</code>, <code>MODEL_RUNNER_MAX_WORKERS</code>, <code>MODEL_RUNNER_MAX_MODEL_MB</code>, <code>MODEL_RUNNER_WORKER_MEMORY_MB</code></td><td>Limits of the <code>model-runner</code> container (defaults 60 s, 30 s, 600 s, 8 models, 200 MB, 2048 MB). Set them on that service; <code>MODEL_RUNNER_MAX_MODEL_MB</code> on the studio and the compute nodes too.</td></tr>
               <tr><td><code>AUTOLOADER_BATCH_ROWS</code></td><td>Rows per batch for file ingestion.</td></tr>
