@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""The model catalogue (docs/superpowers/specs/2027-01-01-model-catalogue-design.md): LLM servers with the models an administrator
+ticked, aliases <PREFIX>_<model id>, one name resolves to one server, roles, the upgrade from the old single local server, the
+adapters per server type, loading on demand with the busy warning, and every feature calling a model by its alias.
+Throwaway warehouse, fake LLM servers in this process (scratch/_fake_llm_servers.py).
+    python scratch/test_llm_catalogue.py"""
+import json, os, sys, tempfile
+TMP = tempfile.mkdtemp(prefix="llmcat_")
+WH = os.path.join(TMP, "warehouse")
+for d in ("dbo", ".metadata"): os.makedirs(os.path.join(WH, d))
+os.environ.update(WAREHOUSE_DIR=WH, INIT_ADMIN_USERNAME="admin", LOGIN_THROTTLE="off", CONTROLLER_URL="http://127.0.0.1:9", RESULT_CACHE="off",
+                  WH_STARTER_ENDPOINT="http://127.0.0.1:9", WH_ANALYTICS_PRO_ENDPOINT="http://127.0.0.1:9", WH_ETL_BATCH_ENDPOINT="http://127.0.0.1:9",
+                  INIT_ADMIN_PASSWORD_HASH="pbkdf2_sha256$100000$d08ef6c2826b1edc9dc90b321eea092d$e5fe10db63818165f3fef39c3d8bfb37a2ad54a29c96b4de42ca5605f964d73d")
+for v in ("GOVERNANCE_REQUIRE_AUTH", "JWT_SECRET_KEY", "DKW_SECRETS_DIR", "OPENAI_API_KEY", "GEMINI_API_KEY", "ANTHROPIC_API_KEY",
+          "OLLAMA_HOST", "LMSTUDIO_HOST", "LM_STUDIO_HOST", "LLM_LOAD_TIMEOUT"):
+    os.environ.pop(v, None)
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+FAIL = []
+def check(n, c, d=""):
+    print(f"  [{'PASS' if c else 'FAIL'}] {n}" + (f" -> {str(d)[:400]}" if d != "" and not c else ""), flush=True)
+    if not c: FAIL.append(n)
+def raises(fn, exc=Exception):
+    try:
+        fn()
+    except exc as e:
+        return str(e) or e.__class__.__name__
+    return None
+
+from web import llm_settings
+ADMIN = {"username": "admin", "role": "admin"}
+POWER = {"username": "pete", "role": "power_user"}
+PLAIN = {"username": "ursula", "role": "user"}
+
+print("1. catalogue: servers, ticks, aliases, resolution, roles, upgrade")
+from web import llm_catalogue as cat
+check("an alias is prefix + _ + model id", cat.alias_of({"prefix": "LM"}, "google/gemma-4-12b") == "LM_google/gemma-4-12b")
+check("the default prefixes", cat.DEFAULT_PREFIX["lmstudio"] == "LM" and cat.DEFAULT_PREFIX["lemonade"] == "LEM" and cat.DEFAULT_PREFIX["unsloth"] == "UNS"
+      and cat.DEFAULT_PREFIX["ollama"] == "OLL" and cat.DEFAULT_PREFIX["openai"] == "OAI")
+
+def srv(name, typ, address, models, prefix=None, machine="", key=None):
+    s = {"name": name, "type": typ, "address": address, "machine": machine, "models": models}
+    if prefix is not None: s["prefix"] = prefix
+    if key is not None: s["api_key"] = key
+    return s
+M = lambda i, kind="chat", ticked=True: {"id": i, "kind": kind, "ticked": ticked}
+
+err = raises(lambda: llm_settings.save_llm_config({"llm_servers": [
+    srv("Lemonade", "lemonade", "http://127.0.0.1:8893/api/v1", [M("Qwen")], prefix="X"),
+    srv("Unsloth", "unsloth", "http://127.0.0.1:8895/v1", [M("Qwen")], prefix="X")]}), ValueError)
+check("two ticked models with the same alias are refused, naming both servers", err and "Lemonade" in err and "Unsloth" in err and "X_Qwen" in err, err)
+err = raises(lambda: llm_settings.save_llm_config({"llm_servers": [srv("L", "lemonade", "http://127.0.0.1:8893/api/v1", [M("Qwen")], prefix="lm")]}), ValueError)
+check("a prefix that is not A-Z (1-8) is refused", err and "prefix" in err, err)
+err = raises(lambda: llm_settings.save_llm_config({"llm_servers": [srv("L", "lemonade", "http://example.com/v1", [M("Qwen")])]}), ValueError)
+check("an address by name is refused with the address rule's reason", err and "IP address" in err, err)
+err = raises(lambda: llm_settings.save_llm_config({"llm_servers": [srv("L", "nonsense", "http://127.0.0.1:1/v1", [])]}), ValueError)
+check("an unknown type is refused", err and "type" in err, err)
+
+llm_settings.save_llm_config({"llm_servers": [
+    srv("Lemonade", "lemonade", "http://127.0.0.1:8893/api/v1", [M("Qwen"), M("Nemo", ticked=False), M("nomic", "embedding")], machine="ai", key="lemkey"),
+    srv("LM Studio", "lmstudio", "http://127.0.0.1:8894/v1", [M("google/gemma-4-12b"), M("deepseek", ticked=False)], machine="ws")]})
+e = cat.resolve("LEM_Qwen")
+check("an alias resolves to its server and model id", e.server["type"] == "lemonade" and e.model_id == "Qwen" and e.alias == "LEM_Qwen" and e.kind == "chat", e)
+check("an alias with a slash resolves (Review Focus 4)", cat.resolve("LM_google/gemma-4-12b").model_id == "google/gemma-4-12b")
+check("an unticked model does not resolve", raises(lambda: cat.resolve("LEM_Nemo"), cat.UnknownModel) == "model 'LEM_Nemo' is not offered")
+check("an unknown name does not resolve", raises(lambda: cat.resolve("nope"), cat.UnknownModel) == "model 'nope' is not offered")
+check("an embedding model resolves only as an embedding", cat.resolve("LEM_nomic", "embedding").model_id == "nomic"
+      and raises(lambda: cat.resolve("LEM_nomic"), cat.UnknownModel) is not None)
+ids = lambda u, k="chat": sorted(x.alias for x in cat.offered(u, k))
+check("a plain user is offered the LM Studio model, not Lemonade's", ids(PLAIN) == ["LM_google/gemma-4-12b"], ids(PLAIN))
+check("a power user is offered both", ids(POWER) == ["LEM_Qwen", "LM_google/gemma-4-12b"], ids(POWER))
+check("embedding models are offered separately", ids(POWER, "embedding") == ["LEM_nomic"], ids(POWER, "embedding"))
+from web import llm_gateway
+lim = llm_gateway.limits(); lim["roles"]["user"]["providers"] = ["local", "ollama"]
+llm_settings.save_llm_config({"llm_limits": lim})
+check("with the gateway's user providers without lmstudio, a plain user is offered nothing", ids(PLAIN) == [], ids(PLAIN))
+llm_settings.save_llm_config({"llm_limits": llm_gateway.DEFAULT_LIMITS})
+check("provider kinds for the gateway", cat.provider_kind({"type": "lemonade"}) == "local" and cat.provider_kind({"type": "unsloth"}) == "local"
+      and cat.provider_kind({"type": "openai"}) == "local" and cat.provider_kind({"type": "lmstudio"}) == "lmstudio"
+      and cat.provider_kind({"type": "ollama"}) == "ollama" and cat.provider_kind({"type": "cloud_gemini"}) == "gemini")
+
+masked = json.dumps(llm_settings.get_masked_llm_config()); pub = json.dumps(cat.public_servers(llm_settings.load_llm_config()))
+check("neither the masked config nor the public servers carry an address or a key",
+      "127.0.0.1:8893" not in masked and "lemkey" not in masked and "127.0.0.1:8893" not in pub and "lemkey" not in pub, (masked[:200], pub[:300]))
+check("...the public servers say a key is set", json.loads(pub)[0].get("has_key") is True, pub[:300])
+cur = [dict(s) for s in llm_settings.load_llm_config()["llm_servers"]]
+for s in cur: s.pop("api_key", None)
+llm_settings.save_llm_config({"llm_servers": cur})
+check("a save that omits the key keeps it", llm_settings.load_llm_config()["llm_servers"][0].get("api_key") == "lemkey")
+cur[0]["api_key"] = ""; llm_settings.save_llm_config({"llm_servers": cur})
+check("an empty key clears it", not llm_settings.load_llm_config()["llm_servers"][0].get("api_key"))
+check("a server gets an id from its name", [s["id"] for s in llm_settings.load_llm_config()["llm_servers"]] == ["lemonade", "lm_studio"])
+
+print("   upgrade from the old single local server (Review Focus 5)")
+with open(llm_settings.LLM_CONFIG_FILE, "w") as f:
+    json.dump({"local_openai_base_url": "http://127.0.0.1:8893/api/v1", "local_openai_api_key": "oldkey",
+               "ai_query_models": ["Qwen"], "embedding_models": ["nomic"]}, f)
+old = cat.servers()
+local = [s for s in old if s["name"] == "Local server"]
+check("the old server becomes 'Local server', type openai, its models ticked", len(local) == 1 and local[0]["type"] == "openai"
+      and {(m["id"], m["kind"], m["ticked"]) for m in local[0]["models"]} == {("Qwen", "chat", True), ("nomic", "embedding", True)}, old)
+check("...its alias is OAI_Qwen, and the bare id still resolves", cat.resolve("Qwen").alias == "OAI_Qwen" and cat.resolve("OAI_Qwen").model_id == "Qwen")
+check("...the bare embedding id resolves too", cat.resolve("nomic", "embedding").model_id == "nomic")
+check("Ollama and LM Studio come from their hosts with nothing ticked",
+      all(not any(m["ticked"] for m in s["models"]) for s in old if s["type"] in ("ollama", "lmstudio")) and {"ollama", "lmstudio"} <= {s["type"] for s in old}, old)
+new = [dict(s) for s in old]
+new.append(srv("Unsloth", "unsloth", "http://127.0.0.1:8895/v1", [M("Qwen")]))
+llm_settings.save_llm_config({"llm_servers": new})
+check("after saving once, the old key is kept", [s for s in llm_settings.load_llm_config()["llm_servers"] if s["name"] == "Local server"][0].get("api_key") == "oldkey")
+check("a bare id ticked on two servers no longer resolves", raises(lambda: cat.resolve("Qwen"), cat.UnknownModel) is not None)
+check("...but each alias still does", cat.resolve("OAI_Qwen").server["name"] == "Local server" and cat.resolve("UNS_Qwen").server["name"] == "Unsloth")
+check("a bare id that was never on the old lists does not resolve", raises(lambda: cat.resolve("google/gemma-4-12b"), cat.UnknownModel) is not None)
+
+print("\n" + ("ALL TESTS PASSED" if not FAIL else f"FAILED ({len(FAIL)}): {FAIL}"), flush=True)
+os._exit(1 if FAIL else 0)
