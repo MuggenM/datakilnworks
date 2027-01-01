@@ -217,6 +217,18 @@ def usage(user: Optional[str], days: int) -> Dict[str, Any]:
 
 # ---------------------------------------------------------------- the guard
 
+def _allowed_names(allowed) -> set:
+    """A feature's model list as the names calls carry: each entry plus the alias it stands for (web/llm_catalogue.py canonical),
+    so a bare model id saved before the catalogue still allows that model."""
+    out = set(allowed)
+    try:
+        from web import llm_catalogue
+        out |= {llm_catalogue.canonical(a) for a in allowed}
+    except Exception:          # the catalogue unreadable: the names as stored (the stricter answer)
+        pass
+    return out
+
+
 class Ticket:
     """One guarded call: `usage(...)` while inside, the record is written on exit."""
 
@@ -249,7 +261,7 @@ class Ticket:
         if self.provider not in rl["providers"]:
             self._refuse("provider", f"Your role may not use {self.provider}; an administrator can allow it in Platform Settings > AI.")
         allowed = self._lim["feature_models"].get(self.feature) or []
-        if allowed and self.model not in allowed:
+        if allowed and self.model not in _allowed_names(allowed):
             self._refuse("model", f"The model {self.model} is not allowed for {self.feature}.")
         try:
             c = _conn()

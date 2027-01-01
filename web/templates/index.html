@@ -3788,7 +3788,7 @@
                           <div class="px-2.5 pt-1.5 text-[10px] font-semibold text-slate-500" x-text="p.name"></div>
                           <template x-for="m in (p.models || [])" :key="p.id + '/' + m">
                             <button type="button" data-testid="copilot-model" @click="copilotProvider = p.id; copilotModel = m; openModel = false" class="w-full text-left pl-4 pr-2.5 py-1 hover:bg-purple-50 dark:hover:bg-purple-950/50 flex items-center justify-between text-slate-700 dark:text-slate-300 font-mono">
-                              <span data-testid="copilot-model-name" x-text="m"></span>
+                              <span><span data-testid="copilot-model-name" x-text="m"></span><span data-testid="copilot-model-loaded" x-show="(p.loaded_models || []).includes(m)" class="ml-1 text-emerald-600 dark:text-emerald-400" title="loaded now">●</span></span>
                               <span x-show="copilotProvider === p.id && copilotModel === m" class="text-purple-600 dark:text-purple-400 font-bold">✓</span>
                             </button>
                           </template>
@@ -8960,7 +8960,7 @@
               <span class="text-[10px] uppercase font-bold text-slate-500 dark:text-slate-400">Model</span>
               <select x-model="genieSelectedModel" class="bg-transparent text-xs text-slate-900 dark:text-white font-mono focus:outline-none cursor-pointer max-w-[240px] truncate">
                 <template x-for="m in genieAvailableModels" :key="m">
-                  <option :value="m" x-text="m + (isGenieModelLoaded(m) ? ' ⚡ (Loaded)' : '')" class="bg-white dark:bg-slate-900 text-slate-900 dark:text-white"></option>
+                  <option :value="m" x-text="(isGenieModelLoaded(m) ? '● ' : '') + m" class="bg-white dark:bg-slate-900 text-slate-900 dark:text-white"></option>
                 </template>
               </select>
             </div>
@@ -17673,112 +17673,85 @@
               <span class="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded bg-indigo-100 dark:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300">Admin Only</span>
             </div>
             <p class="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
-              Configure local inference servers (Ollama, LM Studio) and cloud LLM providers (OpenAI, Google Gemini, Anthropic Claude).
-              These endpoints hot-update across <strong>Ask Data</strong>, <strong>Copilot SQL Assistant</strong>, and the <strong>Prompt Playground</strong>.
+              The LLM servers (Lemonade, Unsloth, LM Studio, Ollama, any OpenAI-compatible server) and the cloud providers, with the models
+              people may pick in <strong>Ask Data</strong>, the <strong>SQL copilot</strong>, the <strong>notebook assistant</strong> and <code>ai_query</code>.
             </p>
           </div>
 
-          <!-- Section 1: Local LLM Engines -->
-          <div class="space-y-3">
-            <div class="flex items-center justify-between pb-1 border-b border-slate-200 dark:border-dbx-border">
-              <span class="text-[11px] font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 flex items-center">
-                <i class="ph ph-hard-drives mr-1.5 text-emerald-500"></i>
-                Local Inference Engines (Zero Cloud Egress)
-              </span>
-              <span class="text-[10px] text-slate-500">Fast, private, offline capable</span>
-            </div>
-
-            <!-- 1.1 Ollama -->
-            <div class="p-3.5 bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-dbx-border rounded-xl space-y-2.5">
-              <div class="flex items-center justify-between">
-                <div class="flex items-center space-x-2">
-                  <span class="font-bold text-slate-900 dark:text-white text-xs">Ollama Server</span>
-                  <!-- Status badge -->
-                  <span x-show="llmStatus.ollama.connected === true" class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 flex items-center space-x-1">
-                    <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
-                    <span x-text="'Connected (' + (llmStatus.ollama.latency_ms || 0) + 'ms)'"></span>
-                  </span>
-                  <span x-show="llmStatus.ollama.connected === false" class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300 flex items-center space-x-1">
-                    <span class="w-1.5 h-1.5 rounded-full bg-rose-500"></span>
-                    <span>Unreachable</span>
-                  </span>
-                </div>
-                <button type="button" @click="testLlmProvider('ollama')" :disabled="llmStatus.ollama.testing" class="px-2.5 py-1 bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded text-[11px] font-medium transition flex items-center space-x-1">
-                  <i class="ph" :class="llmStatus.ollama.testing ? 'ph-spinner animate-spin text-indigo-500' : 'ph-plugs-connected'"></i>
-                  <span x-text="llmStatus.ollama.testing ? 'Testing...' : 'Test Connection'"></span>
-                </button>
-              </div>
-
+          <!-- LLM servers: the model catalogue (web/llm_catalogue.py, /api/llm/servers). Addresses and keys are never sent to the page. -->
+          <div data-testid="llm-servers" class="p-3.5 bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-dbx-border rounded-xl space-y-3">
+            <div class="flex items-start justify-between gap-3">
               <div>
-                <label class="block text-slate-600 dark:text-slate-400 text-[10px] uppercase font-semibold mb-1">Ollama Host Address</label>
-                <input type="text" x-model="llmConfig.ollama_host" placeholder="http://10.0.2.2:11434" class="w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-dbx-border rounded-lg px-3 py-1.5 text-slate-900 dark:text-white font-mono text-xs focus:outline-none focus:border-indigo-500">
-                <p class="text-[10px] text-slate-500 mt-1">Docker host gateway default: <code class="text-indigo-500 dark:text-indigo-400">http://10.0.2.2:11434</code>. When a model is selected, Ollama loads it automatically into VRAM/RAM.</p>
+                <label class="block text-slate-700 dark:text-slate-300 font-bold uppercase text-[10px]">LLM servers</label>
+                <p class="text-[10px] text-slate-600 dark:text-slate-400">Tick the models people may pick in Ask Data, the SQL copilot, the notebook assistant and <code>ai_query</code>. Each model is named <code>PREFIX_model id</code>; the studio knows its server and loads it when needed. Servers that share a machine (the same machine name) share its memory: the studio unloads the other chat models there first. Lemonade, Unsloth and OpenAI-compatible servers are for administrators and power users only. An address must be an IP address of a private network, NetBird or this machine; it is not shown again after saving.</p>
               </div>
-
-              <!-- Ollama Detected Models Pills -->
-              <div x-show="llmStatus.ollama.models && llmStatus.ollama.models.length > 0" class="pt-1.5 border-t border-slate-200 dark:border-dbx-border/60">
-                <div class="flex items-center justify-between mb-1">
-                  <span class="text-[10px] font-semibold text-slate-500 uppercase">Discovered Models (<span x-text="llmStatus.ollama.models.length"></span>)</span>
-                </div>
-                <div class="flex flex-wrap gap-1 max-h-20 overflow-y-auto">
-                  <template x-for="m in llmStatus.ollama.models" :key="m">
-                    <span class="px-2 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[10px] font-mono" x-text="m"></span>
-                  </template>
-                </div>
-              </div>
-
-              <!-- Status message -->
-              <div x-show="llmStatus.ollama.message" class="text-[10px] px-2 py-1 rounded" :class="llmStatus.ollama.connected ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400' : 'bg-rose-500/10 text-rose-600 dark:text-rose-400'" x-text="llmStatus.ollama.message"></div>
+              <button type="button" data-testid="llm-servers-reload" @click="loadLlmServers()" :disabled="llmSrv.loading" class="shrink-0 px-2.5 py-1 bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded text-[10px] font-semibold flex items-center gap-1">
+                <i class="ph" :class="llmSrv.loading ? 'ph-spinner animate-spin' : 'ph-arrows-clockwise'"></i><span>Ask the servers again</span>
+              </button>
             </div>
-
-            <!-- 1.2 LM Studio -->
-            <div class="p-3.5 bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-dbx-border rounded-xl space-y-2.5">
-              <div class="flex items-center justify-between">
-                <div class="flex items-center space-x-2">
-                  <span class="font-bold text-slate-900 dark:text-white text-xs">LM Studio Server</span>
-                  <!-- Status badge -->
-                  <span x-show="llmStatus.lmstudio.connected === true" class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 flex items-center space-x-1">
-                    <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
-                    <span x-text="'Connected (' + (llmStatus.lmstudio.latency_ms || 0) + 'ms)'"></span>
-                  </span>
-                  <span x-show="llmStatus.lmstudio.connected === false" class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300 flex items-center space-x-1">
-                    <span class="w-1.5 h-1.5 rounded-full bg-rose-500"></span>
-                    <span>Unreachable</span>
+            <div x-show="llmSrv.loading && !llmSrv.servers.length" class="text-[11px] text-slate-600 dark:text-slate-400">Asking the servers...</div>
+            <template x-for="(s, si) in llmSrv.servers" :key="s._k">
+              <div :data-testid="'llm-server-' + (s.id || 'new')" class="p-2.5 bg-white dark:bg-slate-950 border border-slate-200 dark:border-dbx-border rounded-lg space-y-2">
+                <div class="grid grid-cols-2 md:grid-cols-6 gap-2">
+                  <input type="text" data-testid="llm-server-name" x-model="s.name" :disabled="isCloudLlm(s)" placeholder="Name" aria-label="Server name" class="md:col-span-1 bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-2 py-1 text-slate-900 dark:text-white text-xs">
+                  <select data-testid="llm-server-type" x-model="s.type" :disabled="isCloudLlm(s) || !s._new" aria-label="Server type" class="bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-2 py-1 text-slate-900 dark:text-white text-xs">
+                    <template x-for="t in llmSrv.types.filter(t => isCloudLlm(s) ? t === s.type : !t.startsWith('cloud_'))" :key="t"><option :value="t" x-text="llmSrv.type_names[t] || t"></option></template>
+                  </select>
+                  <input type="text" data-testid="llm-server-address" x-show="!isCloudLlm(s)" x-model="s.address" :placeholder="s._new ? 'http://192.168.1.20:8000/v1' : 'address kept (type to change)'" aria-label="Address" class="md:col-span-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-2 py-1 text-slate-900 dark:text-white text-xs font-mono">
+                  <input type="password" data-testid="llm-server-key" x-show="!isCloudLlm(s)" x-model="s.api_key" :placeholder="s.has_key ? 'key kept (type to change)' : 'key (optional)'" autocomplete="off" aria-label="Key" class="bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-2 py-1 text-slate-900 dark:text-white text-xs">
+                  <div class="flex gap-2">
+                    <input type="text" data-testid="llm-server-machine" x-show="!isCloudLlm(s)" x-model="s.machine" placeholder="machine" aria-label="Machine" class="w-1/2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-2 py-1 text-slate-900 dark:text-white text-xs">
+                    <input type="text" data-testid="llm-server-prefix" x-model="s.prefix" :placeholder="llmSrv.prefixes[s.type] || ''" maxlength="8" aria-label="Prefix" class="w-1/2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-2 py-1 text-slate-900 dark:text-white text-xs font-mono uppercase">
+                  </div>
+                </div>
+                <div class="flex items-center justify-between gap-2 text-[10px]">
+                  <span data-testid="llm-server-state" :class="s.reachable === false ? 'text-rose-700 dark:text-rose-300' : 'text-slate-600 dark:text-slate-400'"
+                        x-text="s._new ? 'New server: save, then its models are listed' : (s.reachable === false ? 'Not reachable: ' + (s.error || '') + ' (its ticked models stay)' : (s.models.length + ' models offered, ' + s.models.filter(m => m.ticked).length + ' ticked'))"></span>
+                  <span class="flex items-center gap-2">
+                    <button type="button" data-testid="llm-server-refresh" x-show="!s._new" @click="refreshLlmServer(s)" :disabled="s._refreshing" class="px-2 py-0.5 bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded font-semibold" x-text="s._refreshing ? 'Asking...' : 'Ask again'"></button>
+                    <button type="button" data-testid="llm-server-remove" x-show="!isCloudLlm(s)" @click="llmSrv.servers.splice(si, 1)" class="text-rose-700 dark:text-rose-300 hover:underline font-semibold">Remove</button>
                   </span>
                 </div>
-                <button type="button" @click="testLlmProvider('lmstudio')" :disabled="llmStatus.lmstudio.testing" class="px-2.5 py-1 bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded text-[11px] font-medium transition flex items-center space-x-1">
-                  <i class="ph" :class="llmStatus.lmstudio.testing ? 'ph-spinner animate-spin text-indigo-500' : 'ph-plugs-connected'"></i>
-                  <span x-text="llmStatus.lmstudio.testing ? 'Testing...' : 'Test Connection'"></span>
-                </button>
-              </div>
-
-              <div>
-                <label class="block text-slate-600 dark:text-slate-400 text-[10px] uppercase font-semibold mb-1">LM Studio Host Address</label>
-                <input type="text" x-model="llmConfig.lmstudio_host" placeholder="http://10.0.2.2:1234" class="w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-dbx-border rounded-lg px-3 py-1.5 text-slate-900 dark:text-white font-mono text-xs focus:outline-none focus:border-indigo-500">
-                <p class="text-[10px] text-slate-500 mt-1">Docker host gateway default: <code class="text-indigo-500 dark:text-indigo-400">http://10.0.2.2:1234</code>. When Just-in-Time (JIT) loading is enabled in LM Studio, selected models load automatically.</p>
-              </div>
-
-              <!-- LM Studio Detected Models Pills -->
-              <div x-show="llmStatus.lmstudio.models && llmStatus.lmstudio.models.length > 0" class="pt-1.5 border-t border-slate-200 dark:border-dbx-border/60">
-                <div class="flex items-center justify-between mb-1">
-                  <span class="text-[10px] font-semibold text-slate-500 uppercase">Available Models (<span x-text="llmStatus.lmstudio.models.length"></span>)</span>
-                  <span x-show="llmStatus.lmstudio.loaded_models && llmStatus.lmstudio.loaded_models.length > 0" class="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 flex items-center space-x-1">
-                    <i class="ph ph-check-circle"></i>
-                    <span x-text="llmStatus.lmstudio.loaded_models.length + ' Loaded in RAM/VRAM'"></span>
-                  </span>
-                </div>
-                <div class="flex flex-wrap gap-1 max-h-24 overflow-y-auto">
-                  <template x-for="m in llmStatus.lmstudio.models" :key="m">
-                    <span class="px-2 py-0.5 rounded text-[10px] font-mono flex items-center space-x-1" :class="llmStatus.lmstudio.loaded_models && llmStatus.lmstudio.loaded_models.includes(m) ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 font-semibold border border-emerald-500/30' : 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'">
-                      <span x-show="llmStatus.lmstudio.loaded_models && llmStatus.lmstudio.loaded_models.includes(m)" class="w-1.5 h-1.5 rounded-full bg-emerald-500 mr-1"></span>
-                      <span x-text="m"></span>
-                    </span>
+                <div class="space-y-0.5" x-show="s.models.length">
+                  <template x-for="m in llmModelsShown(s)" :key="m.id">
+                    <div :data-testid="'llm-model-' + m.alias" class="flex items-center gap-2 text-[11px]">
+                      <input type="checkbox" data-testid="llm-model-tick" x-model="m.ticked" :aria-label="'Offer ' + m.alias">
+                      <span class="font-mono text-slate-900 dark:text-slate-100" x-text="m.alias"></span>
+                      <span data-testid="llm-model-loaded" x-show="m.loaded" class="px-1.5 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 text-[9px] font-bold uppercase">loaded</span>
+                      <span x-show="m.pinned" class="px-1.5 rounded bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 text-[9px] font-bold uppercase">pinned</span>
+                      <span x-show="m.offered === false" class="text-[10px] text-rose-700 dark:text-rose-300">no longer offered by the server</span>
+                      <select data-testid="llm-model-kind" x-model="m.kind" :aria-label="'Kind of ' + m.alias" class="ml-auto bg-white dark:bg-slate-900 border border-slate-300 dark:border-dbx-border rounded px-1 py-0 text-[10px] text-slate-900 dark:text-white">
+                        <option value="chat">chat</option><option value="embedding">embedding</option>
+                      </select>
+                    </div>
                   </template>
+                  <button type="button" data-testid="llm-models-all" x-show="s.models.length > 10 && !llmSrv.showAll[s._k]" @click="llmSrv.showAll[s._k] = true" class="text-[10px] text-indigo-700 dark:text-indigo-300 hover:underline font-semibold" x-text="'Show all ' + s.models.length"></button>
                 </div>
               </div>
-
-              <!-- Status message -->
-              <div x-show="llmStatus.lmstudio.message" class="text-[10px] px-2 py-1 rounded" :class="llmStatus.lmstudio.connected ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400' : 'bg-rose-500/10 text-rose-600 dark:text-rose-400'" x-text="llmStatus.lmstudio.message"></div>
+            </template>
+            <button type="button" data-testid="llm-server-add" @click="addLlmServer()" class="px-2.5 py-1 bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded text-[10px] font-semibold">+ Add a server</button>
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2 border-t border-slate-200 dark:border-dbx-border">
+              <label class="text-[10px] text-slate-700 dark:text-slate-300 font-bold uppercase">Default model
+                <select data-testid="llm-default-model" x-model="llmSrv.default_model" class="mt-1 w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-dbx-border rounded-lg px-2 py-1.5 text-slate-900 dark:text-white text-xs font-mono normal-case">
+                  <option value="">(the first ticked chat model)</option>
+                  <template x-for="a in llmChatAliases()" :key="a"><option :value="a" x-text="a" :selected="a === llmSrv.default_model"></option></template>
+                </select>
+              </label>
+              <label class="text-[10px] text-slate-700 dark:text-slate-300 font-bold uppercase">Fallback model (suggested when the default's machine is busy)
+                <select data-testid="llm-fallback-model" x-model="llmSrv.fallback_model" class="mt-1 w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-dbx-border rounded-lg px-2 py-1.5 text-slate-900 dark:text-white text-xs font-mono normal-case">
+                  <option value="">(none)</option>
+                  <template x-for="a in llmChatAliases()" :key="a"><option :value="a" x-text="a" :selected="a === llmSrv.fallback_model"></option></template>
+                </select>
+              </label>
+            </div>
+            <div class="flex items-center justify-between gap-2">
+              <span data-testid="llm-servers-msg" class="text-[11px]" :class="llmSrv.ok ? 'text-emerald-700 dark:text-emerald-300' : 'text-rose-700 dark:text-rose-300'" x-text="llmSrv.message"></span>
+              <button type="button" data-testid="llm-servers-save" @click="saveLlmServers()" :disabled="llmSrv.saving" class="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-[11px] font-semibold" x-text="llmSrv.saving ? 'Saving...' : 'Save the servers'"></button>
+            </div>
+            <div class="flex items-center gap-2 pt-2 border-t border-slate-200 dark:border-dbx-border">
+              <input type="text" data-testid="embedding-test-model" x-model="embedTest.model" placeholder="an embedding model (alias)" aria-label="Embedding model to test" class="w-64 bg-white dark:bg-slate-950 border border-slate-300 dark:border-dbx-border rounded px-2 py-1 text-slate-900 dark:text-white text-xs font-mono">
+              <button type="button" @click="testEmbeddingModel()" :disabled="embedTest.testing" data-testid="embedding-test" class="px-2 py-0.5 bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded text-[10px] font-semibold">Test an embedding model</button>
+              <span x-show="embedTest.message" data-testid="embedding-test-result" class="text-[10px]" :class="embedTest.ok ? 'text-emerald-700 dark:text-emerald-300' : 'text-rose-700 dark:text-rose-300'" x-text="embedTest.message"></span>
             </div>
           </div>
 
@@ -17869,78 +17842,6 @@
                   </button>
                 </div>
                 <div x-show="llmStatus.anthropic.message" class="text-[9px] px-1.5 py-0.5 rounded mt-1" :class="llmStatus.anthropic.connected ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400' : 'bg-rose-500/10 text-rose-600 dark:text-rose-400'" x-text="llmStatus.anthropic.message"></div>
-              </div>
-            </div>
-          </div>
-
-          <!-- Local OpenAI-compatible server: the LLM that ai_query may use (web/ai_llm.py) -->
-          <div class="p-3.5 bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-dbx-border rounded-xl space-y-2" data-testid="llm-local-openai">
-            <div class="flex items-center justify-between">
-              <div>
-                <label class="block text-slate-700 dark:text-slate-300 font-bold uppercase text-[10px]">Local OpenAI-compatible server (ai_query)</label>
-                <p class="text-[10px] text-slate-500">Used only by <code>ai_query</code> in SQL, for admins and power users. The address must be an IP address of a private network, NetBird or this machine. Table values are sent to it.</p>
-              </div>
-              <span x-show="llmConfig.local_openai_base_url" class="px-1.5 py-0.2 rounded text-[9px] font-bold bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 uppercase">Set</span>
-            </div>
-            <input type="text" x-model="llmConfig.local_openai_base_url" placeholder="http://192.168.1.20:8000/v1" class="w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-dbx-border rounded-lg px-3 py-1.5 text-slate-900 dark:text-white font-mono text-xs focus:outline-none focus:border-indigo-500">
-            <div class="relative">
-              <input :type="showLlmKey.local_openai ? 'text' : 'password'" x-model="llmConfig.local_openai_api_key" :placeholder="llmConfig.local_openai_api_key_set ? llmConfig.local_openai_api_key_masked : 'Key (optional)'" class="w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-dbx-border rounded-lg pl-2.5 pr-8 py-1.5 text-slate-900 dark:text-white font-mono text-[11px] focus:outline-none focus:border-indigo-500">
-              <button type="button" @click="showLlmKey.local_openai = !showLlmKey.local_openai" class="absolute right-2 top-2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200">
-                <i class="ph" :class="showLlmKey.local_openai ? 'ph-eye-slash' : 'ph-eye'"></i>
-              </button>
-            </div>
-            <label class="block text-slate-700 dark:text-slate-300 font-bold uppercase text-[10px]">Models ai_query may use (one per line)</label>
-            <textarea x-model="llmConfig.ai_query_models_text" rows="3" placeholder="model-id" class="w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-dbx-border rounded-lg px-3 py-1.5 text-slate-900 dark:text-white font-mono text-xs focus:outline-none focus:border-indigo-500"></textarea>
-            <label class="block text-slate-700 dark:text-slate-300 font-bold uppercase text-[10px]">Embedding models for vector search (one per line)</label>
-            <textarea x-model="llmConfig.embedding_models_text" data-testid="embedding-models" rows="2" placeholder="nomic-embed-text" class="w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-dbx-border rounded-lg px-3 py-1.5 text-slate-900 dark:text-white font-mono text-xs focus:outline-none focus:border-indigo-500"></textarea>
-            <div class="flex items-center gap-2">
-              <button type="button" @click="testEmbeddingModel()" :disabled="embedTest.testing" data-testid="embedding-test" class="px-2 py-0.5 bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded text-[10px] font-semibold">Test the first model above</button>
-              <span x-show="embedTest.message" data-testid="embedding-test-result" class="text-[10px]" :class="embedTest.ok ? 'text-emerald-700 dark:text-emerald-300' : 'text-rose-700 dark:text-rose-300'" x-text="embedTest.message"></span>
-            </div>
-            <div class="flex items-center justify-between pt-1">
-              <button type="button" x-show="llmConfig.local_openai_api_key_set" @click="clearLlmKey('local_openai')" class="text-[10px] text-rose-500 hover:text-rose-600 font-medium">Remove Key</button>
-              <span x-show="!llmConfig.local_openai_api_key_set" class="text-[10px] text-slate-400">No key</span>
-              <button type="button" @click="testLlmProvider('local_openai')" :disabled="llmStatus.local_openai.testing" class="px-2 py-0.5 bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded text-[10px] font-medium transition flex items-center space-x-1">
-                <i class="ph" :class="llmStatus.local_openai.testing ? 'ph-spinner animate-spin text-indigo-500' : 'ph-paper-plane-tilt'"></i>
-                <span x-text="llmStatus.local_openai.testing ? 'Checking...' : 'Test'"></span>
-              </button>
-            </div>
-            <div x-show="llmStatus.local_openai.message" class="text-[9px] px-1.5 py-0.5 rounded mt-1" :class="llmStatus.local_openai.connected ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400' : 'bg-rose-500/10 text-rose-600 dark:text-rose-400'" x-text="llmStatus.local_openai.message"></div>
-            <div x-show="llmStatus.local_openai.models && llmStatus.local_openai.models.length" class="text-[10px] text-slate-500">
-              Models on the server: <span class="font-mono" x-text="(llmStatus.local_openai.models || []).join(', ')"></span>
-            </div>
-          </div>
-
-          <!-- Section 3: Default Routing & Quick Diagnostic Actions -->
-          <div class="p-3.5 bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-dbx-border rounded-xl space-y-3">
-            <div class="flex items-center justify-between">
-              <div>
-                <label class="block text-slate-700 dark:text-slate-300 font-bold uppercase text-[10px]">Studio Default LLM Provider</label>
-                <p class="text-[10px] text-slate-500">Default inference provider used across Ask Data and Copilot SQL assistant</p>
-              </div>
-              <div class="w-64">
-                <select x-model="llmConfig.default_provider" class="w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-dbx-border rounded-lg px-2.5 py-1.5 text-slate-900 dark:text-white text-xs focus:outline-none focus:border-indigo-500">
-                  <option value="auto">Auto (Prefers Local LLM, then Cloud)</option>
-                  <option value="ollama">Ollama (Local LLM)</option>
-                  <option value="lmstudio">LM Studio (Local Server)</option>
-                  <option value="openai">OpenAI (Cloud)</option>
-                  <option value="gemini">Google Gemini (Cloud)</option>
-                  <option value="anthropic">Anthropic Claude (Cloud)</option>
-                </select>
-              </div>
-            </div>
-
-            <div class="pt-2 border-t border-slate-200 dark:border-dbx-border flex items-center justify-between">
-              <span class="text-[10px] text-slate-500">Run a complete health check across all local endpoints and cloud APIs:</span>
-              <div class="flex items-center space-x-2">
-                <button type="button" @click="testAllLlmProviders()" class="px-2.5 py-1.5 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 rounded-lg hover:bg-indigo-100 transition text-[11px] font-semibold flex items-center space-x-1">
-                  <i class="ph ph-activity"></i>
-                  <span>Test All Providers</span>
-                </button>
-                <button type="button" @click="resetLlmDefaults()" class="px-2.5 py-1.5 bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 rounded-lg hover:bg-slate-300 transition text-[11px] font-semibold flex items-center space-x-1">
-                  <i class="ph ph-arrow-counter-clockwise"></i>
-                  <span>Reset Defaults</span>
-                </button>
               </div>
             </div>
           </div>
@@ -20409,7 +20310,9 @@
         mvx: { list: [], form: null, saving: false, error: '', open: '' },
         semKnow: { open: false, loading: false, error: '', data: null, tab: 'examples', form: { kind: 'examples', id: null }, formOpen: false, saving: false, test: { running: false, result: '', error: '' } },
         semDesc: { loading: false, error: '', data: null, edit: { description: '', synonyms: '', columns: {} }, saving: false, saved: false, ref: '' },
-        embedTest: { testing: false, ok: false, message: '' },
+        embedTest: { testing: false, ok: false, message: '', model: '' },
+        llmSrv: { loading: false, saving: false, servers: [], default_model: '', fallback_model: '', types: [], type_names: {}, prefixes: {},
+                  message: '', ok: false, showAll: {}, seq: 0 },
         vx: { loading: false, error: '', data: null, ref: '', saving: false, column: '', model: '', timer: null },
         mv: { view: null, ref: '', busy: false, error: '' },
         qc: { loading: false, error: '', data: null, ref: '', saving: false, running: false, scheduleSaved: false,
@@ -24628,11 +24531,7 @@
               const data = await res.json();
               if (data.success && data.config) {
                 this.llmConfig = Object.assign({}, this.llmConfig, data.config);
-                this.llmConfig.ai_query_models_text = (data.config.ai_query_models || []).join('\n');
-                this.llmConfig.embedding_models_text = (data.config.embedding_models || []).join('\n');
-                // Trigger non-intrusive live check for local inference and configured keys
-                this.testLlmProvider('ollama', true);
-                this.testLlmProvider('lmstudio', true);
+                if (this.currentUser?.role === 'admin') this.loadLlmServers();
                 if (this.llmConfig.openai_api_key_set) this.testLlmProvider('openai', true);
                 if (this.llmConfig.gemini_api_key_set) this.testLlmProvider('gemini', true);
                 if (this.llmConfig.anthropic_api_key_set) this.testLlmProvider('anthropic', true);
@@ -24649,10 +24548,9 @@
             const res = await fetch('/api/settings/llm', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(Object.assign({}, this.llmConfig, {
-                ai_query_models: (this.llmConfig.ai_query_models_text || '').split('\n').map(s => s.trim()).filter(Boolean),
-                embedding_models: (this.llmConfig.embedding_models_text || '').split('\n').map(s => s.trim()).filter(Boolean)
-              }))
+              // only the cloud keys: the servers and their models are saved by saveLlmServers (the LLM servers card)
+              body: JSON.stringify({ openai_api_key: this.llmConfig.openai_api_key, gemini_api_key: this.llmConfig.gemini_api_key,
+                                     anthropic_api_key: this.llmConfig.anthropic_api_key })
             });
             if (!res.ok) {
               const err = await res.json().catch(() => ({}));
@@ -24663,8 +24561,7 @@
               const data = await res.json();
               if (data.success && data.config) {
                 this.llmConfig = Object.assign({}, this.llmConfig, data.config);
-                this.llmConfig.ai_query_models_text = (data.config.ai_query_models || []).join('\n');
-                this.llmConfig.embedding_models_text = (data.config.embedding_models || []).join('\n');
+                if (this.currentUser?.role === 'admin') this.loadLlmServers();       // a new cloud key offers its models
                 if (this.fetchGenieConfig) this.fetchGenieConfig();
                 if (this.playgroundFetchModels) this.playgroundFetchModels();
               }
@@ -24684,15 +24581,9 @@
 
           try {
             const payload = { provider: provider };
-            if (provider === 'ollama') payload.host = this.llmConfig.ollama_host;
-            if (provider === 'lmstudio') payload.host = this.llmConfig.lmstudio_host;
             if (provider === 'openai' && this.llmConfig.openai_api_key) payload.api_key = this.llmConfig.openai_api_key;
             if (provider === 'gemini' && this.llmConfig.gemini_api_key) payload.api_key = this.llmConfig.gemini_api_key;
             if (provider === 'anthropic' && this.llmConfig.anthropic_api_key) payload.api_key = this.llmConfig.anthropic_api_key;
-            if (provider === 'local_openai') {
-              if (this.llmConfig.local_openai_base_url) payload.host = this.llmConfig.local_openai_base_url;
-              if (this.llmConfig.local_openai_api_key && this.llmConfig.local_openai_api_key !== '__CLEAR__') payload.api_key = this.llmConfig.local_openai_api_key;
-            }
 
             const res = await fetch('/api/settings/llm/test', {
               method: 'POST',
@@ -24746,32 +24637,6 @@
           }
         },
 
-        async testAllLlmProviders() {
-          this.showToast('Testing all LLM endpoints and API keys...', 'info');
-          await Promise.allSettled([
-            this.testLlmProvider('ollama', true),
-            this.testLlmProvider('lmstudio', true),
-            this.llmConfig.openai_api_key_set || this.llmConfig.openai_api_key ? this.testLlmProvider('openai', true) : Promise.resolve(),
-            this.llmConfig.gemini_api_key_set || this.llmConfig.gemini_api_key ? this.testLlmProvider('gemini', true) : Promise.resolve(),
-            this.llmConfig.anthropic_api_key_set || this.llmConfig.anthropic_api_key ? this.testLlmProvider('anthropic', true) : Promise.resolve()
-          ]);
-          this.showToast('Diagnostics completed across all providers', 'success');
-        },
-
-        async resetLlmDefaults() {
-          if (!confirm('Reset all LLM endpoints and API keys to environment defaults?')) return;
-          try {
-            const res = await fetch('/api/settings/llm/reset', { method: 'POST' });
-            if (res.ok) {
-              const data = await res.json();
-              if (data.config) this.llmConfig = data.config;
-              this.showToast('LLM settings reset to defaults', 'success');
-              this.testAllLlmProviders();
-            }
-          } catch (e) {
-            this.showToast('Reset failed: ' + e.message, 'error');
-          }
-        },
 
         async loadEmailConfig() {
           try {
@@ -27017,7 +26882,7 @@
         nbAiChoices() {
           const out = [];
           for (const p of (this.nbAiProviders || [])) {
-            for (const m of (p.models || [])) out.push({ value: `${p.id}|${m}`, label: `${m} (${p.name || p.id})` });
+            for (const m of (p.models || [])) out.push({ value: `${p.id}|${m}`, label: `${(p.loaded_models || []).includes(m) ? '● ' : ''}${m} (${p.name || p.id})` });
           }
           return out;
         },
@@ -27467,16 +27332,95 @@
           } catch (e) { /* the dots are a hint only */ }
         },
         async testEmbeddingModel() {
-          const model = (this.llmConfig.embedding_models_text || '').split('\n').map(s => s.trim()).filter(Boolean)[0];
-          if (!model) { this.embedTest = { testing: false, ok: false, message: 'Type an embedding model name first.' }; return; }
-          this.embedTest = { testing: true, ok: false, message: '' };
+          const model = (this.embedTest.model || '').trim();
+          if (!model) { this.embedTest = { testing: false, ok: false, message: 'Type an embedding model name first.', model: '' }; return; }
+          this.embedTest = { testing: true, ok: false, message: '', model };
           try {
             const res = await fetch('/api/vector-indexes/test-model', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model }) });
             const data = await res.json().catch(() => ({}));
-            this.embedTest = res.ok ? { testing: false, ok: true, message: `${model} works: ${data.dimension} numbers per text. Save Settings to allow it.` }
-                                    : { testing: false, ok: false, message: typeof data.detail === 'string' ? data.detail : 'The test failed.' };
+            this.embedTest = res.ok ? { testing: false, ok: true, model, message: `${model} works: ${data.dimension} numbers per text. Tick it as an embedding model to offer it.` }
+                                    : { testing: false, ok: false, model, message: typeof data.detail === 'string' ? data.detail : 'The test failed.' };
           } catch (e) {
-            this.embedTest = { testing: false, ok: false, message: 'The test failed.' };
+            this.embedTest = { testing: false, ok: false, model, message: 'The test failed.' };
+          }
+        },
+
+        // ---- the LLM servers card (web/llm_catalogue_routes.py): addresses and keys are typed, never shown ----
+        isCloudLlm(s) { return String(s?.type || '').startsWith('cloud_'); },
+        _llmServerRow(x) {
+          return Object.assign({}, x, { _k: 'k' + (++this.llmSrv.seq), _new: false, address: '', api_key: '', _refreshing: false,
+                                        models: (x.models || []).map(m => Object.assign({}, m)) });
+        },
+        async loadLlmServers() {
+          this.llmSrv.loading = true;
+          try {
+            const res = await fetch('/api/llm/servers');
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) { this.llmSrv.ok = false; this.llmSrv.message = typeof data.detail === 'string' ? data.detail : 'The servers could not be loaded.'; return; }
+            this._takeLlmServers(data);
+          } catch (e) {
+            this.llmSrv.ok = false; this.llmSrv.message = 'The servers could not be loaded.';
+          } finally {
+            this.llmSrv.loading = false;
+          }
+        },
+        _takeLlmServers(data) {
+          this.llmSrv.servers = (data.servers || []).map(x => this._llmServerRow(x));
+          this.llmSrv.default_model = data.default_model || '';
+          this.llmSrv.fallback_model = data.fallback_model || '';
+          this.llmSrv.types = data.types || [];
+          this.llmSrv.type_names = data.type_names || {};
+          this.llmSrv.prefixes = data.prefixes || {};
+          this.llmSrv.showAll = {};
+        },
+        addLlmServer() {
+          this.llmSrv.servers.push({ _k: 'k' + (++this.llmSrv.seq), _new: true, id: '', name: '', type: 'lmstudio', address: '', api_key: '',
+                                     machine: '', prefix: '', has_key: false, models: [], reachable: null, error: '', _refreshing: false });
+        },
+        llmModelsShown(s) {
+          const all = s.models || [];
+          return (all.length > 10 && !this.llmSrv.showAll[s._k]) ? [...all.filter(m => m.ticked), ...all.filter(m => !m.ticked)].slice(0, 10) : all;
+        },
+        llmChatAliases() {
+          return this.llmSrv.servers.flatMap(s => (s.models || []).filter(m => m.ticked && m.kind === 'chat')
+            .map(m => ((s.prefix || this.llmSrv.prefixes[s.type] || '').toUpperCase()) + '_' + m.id));
+        },
+        async refreshLlmServer(s) {
+          s._refreshing = true;
+          try {
+            const res = await fetch('/api/llm/servers/' + encodeURIComponent(s.id) + '/refresh', { method: 'POST' });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) { this.llmSrv.ok = false; this.llmSrv.message = typeof data.detail === 'string' ? data.detail : 'The server could not be asked.'; return; }
+            const ticked = new Set((s.models || []).filter(m => m.ticked).map(m => m.id));   // keep ticks not saved yet
+            s.models = (data.models || []).map(m => Object.assign({}, m, { ticked: m.ticked || ticked.has(m.id) }));
+            s.reachable = data.reachable; s.error = data.error || '';
+          } finally {
+            s._refreshing = false;
+          }
+        },
+        async saveLlmServers() {
+          this.llmSrv.saving = true; this.llmSrv.message = '';
+          const servers = this.llmSrv.servers.map(s => {
+            const out = { name: (s.name || '').trim(), type: s.type, machine: (s.machine || '').trim(), prefix: (s.prefix || '').trim().toUpperCase(),
+                          models: (s.models || []).filter(m => m.ticked).map(m => ({ id: m.id, kind: m.kind || 'chat', ticked: true })) };
+            if (!s._new && s.id) out.id = s.id;
+            if ((s.address || '').trim()) out.address = s.address.trim();       // empty = the stored address is kept
+            if ((s.api_key || '').trim()) out.api_key = s.api_key.trim();       // empty = the stored key is kept
+            return out;
+          });
+          try {
+            const res = await fetch('/api/llm/servers', { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ servers, default_model: this.llmSrv.default_model, fallback_model: this.llmSrv.fallback_model }) });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) { this.llmSrv.ok = false; this.llmSrv.message = typeof data.detail === 'string' ? data.detail : 'The servers were not saved.'; return; }
+            this._takeLlmServers(data);
+            this.llmSrv.ok = true; this.llmSrv.message = 'Saved.';
+            if (this.fetchGenieConfig) this.fetchGenieConfig();
+            if (this.fetchCopilotProviders) this.fetchCopilotProviders();
+          } catch (e) {
+            this.llmSrv.ok = false; this.llmSrv.message = 'The servers were not saved.';
+          } finally {
+            this.llmSrv.saving = false;
           }
         },
 

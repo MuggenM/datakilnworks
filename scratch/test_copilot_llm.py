@@ -82,20 +82,21 @@ llm_settings.save_llm_config({"local_openai_base_url": fake.url, "ai_query_model
 
 print("providers")
 prov = ADMIN.get("/api/sql/copilot/providers").json()
-local = [p for p in prov.get("providers", []) if p.get("id") == "local"]
-check("an admin sees the ai_query server with its allowed models", local and local[0].get("models") == ["small-model", "big-model"], prov)
-check("...as the default", prov.get("default_provider") == "local" and prov.get("default_model") == "small-model", prov)
+local = [p for p in prov.get("providers", []) if p.get("id") == "local_server"]
+check("an admin sees the ai_query server with its allowed models (by alias: the catalogue made it from the old settings)",
+      local and local[0].get("models") == ["OAI_small-model", "OAI_big-model"], prov)
+check("...as the default", prov.get("default_provider") == "local_server" and prov.get("default_model") == "OAI_small-model", prov)
 check("...and its address is not sent to the browser", fake.url not in json.dumps(prov), prov)
-check("a power user sees it too", any(p.get("id") == "local" for p in POWER.get("/api/sql/copilot/providers").json().get("providers", [])))
-check("a plain user does not", not any(p.get("id") == "local" for p in USER.get("/api/sql/copilot/providers").json().get("providers", [])))
+check("a power user sees it too", any(p.get("id") == "local_server" for p in POWER.get("/api/sql/copilot/providers").json().get("providers", [])))
+check("a plain user does not", not any(p.get("id") == "local_server" for p in USER.get("/api/sql/copilot/providers").json().get("providers", [])))
 
 print("generating")
 fake.content = json.dumps({"sql": "SELECT count(*) AS n FROM customers", "explanation": "Counts rows.", "tables_used": ["customers"]})
 r = gen(ADMIN)
 check("the admin gets the model's SQL unchanged (no rewrite to demo tables)", r.get("success") is True and r.get("sql") == "SELECT count(*) AS n FROM customers", r)
-check("...from the local server", r.get("provider") == "local" and r.get("model") == "small-model", r)
+check("...from the local server", r.get("provider") == "local_server" and r.get("model") == "OAI_small-model", r)
 path, body = fake.posts[-1] if fake.posts else ("", {})
-check("...the request went to the configured server with the allowed model", path == "/v1/chat/completions" and body.get("model") == "small-model", (path, body.get("model")))
+check("...the request went to the configured server with the model's own id", path == "/v1/chat/completions" and body.get("model") == "small-model", (path, body.get("model")))
 msgs = body.get("messages") or [{}]
 check("...the schema (table orders, its columns) is in the system prompt", msgs[0].get("role") == "system" and "orders" in msgs[0].get("content", "") and "amount" in msgs[0].get("content", ""), msgs[0].get("content", "")[:300])
 check("...the table is named in full, catalog and schema included (a bare name made models think there was no warehouse catalog)",
@@ -106,6 +107,8 @@ sp = msgs[0].get("content", "")
 check("...it says where DuckDB lists the tables (information_schema.tables with table_catalog / table_schema / table_name; duckdb_tables() "
       "shows no lakehouse table, they are views) and that row counts need COUNT(*)",
       all(w in sp for w in ("information_schema.tables", "table_catalog", "table_schema", "table_name", "VIEW", "COUNT(*)")) and "duckdb_tables" not in sp, sp[-700:])
+check("...and how DuckDB computes time spans and periods (epoch / date_diff, never SQLite's strftime('%s'); a year as >= start and < next start)",
+      all(w in sp for w in ("epoch(b - a) / 3600", "date_diff('hour', a, b)", "never strftime('%s'", "< '2026-01-01'")), sp[-900:])
 check("...no demo table is named in the prompt", "silver_employees" not in json.dumps(body) and "nyse_tickers" not in json.dumps(body))
 check("...the question is the user's message", msgs[-1].get("role") == "user" and "count the rows of the table orders" in msgs[-1].get("content", ""), msgs[-1])
 fake.content = "Here you go:\n```sql\nSELECT count(*) FROM orders\n```"
@@ -118,9 +121,9 @@ check("an answer without SQL is an error, not a guess", r.get("success") is Fals
 print("refusals")
 n = len(fake.posts)
 r = gen(ADMIN, provider="local", model="not-allowed")
-check("a model that is not allowed is refused", r.get("success") is False and "not allowed" in (r.get("error") or ""), r)
+check("a model that is not offered is refused", r.get("success") is False and "not available" in (r.get("error") or ""), r)
 r = gen(USER, provider="local", model="small-model")
-check("a plain user cannot use the ai_query server", r.get("success") is False and "administrators and power users" in (r.get("error") or ""), r)
+check("a plain user cannot use the ai_query server (by its old bare name)", r.get("success") is False and "'OAI_small-model' is not available" in (r.get("error") or ""), r)
 r = gen(USER)
 check("...nor by default", r.get("success") is False and not r.get("sql"), r)
 check("...and nothing reached the server", len(fake.posts) == n, len(fake.posts) - n)
@@ -143,26 +146,24 @@ check("without a model Ask Data answers with no SQL (a plain user: the local ser
 check("...and says that no model is available", "No language model" in (r.get("assistant_message") or {}).get("content", ""), r)
 r = ask(USER, provider="heuristic")
 check("asking for the old rule-based engine gives no SQL either", no_sql(r), r)
-FAKE = {"providers": [{"id": "ollama", "name": "fake", "available": True, "models": ["m"]}], "default_provider": "ollama", "default_model": "m",
-        "ollama_host": "http://127.0.0.1:9", "ollama_models": ["m"]}
 def boom(*a, **k): raise RuntimeError("connection refused by the fake model")
-with mock.patch.object(genie, "get_available_providers", lambda: FAKE), mock.patch.object(genie, "call_ollama", boom):
-    r = ask(provider="ollama", model="m")
+with mock.patch.object(genie, "call_model", boom):          # every model is called through genie.call_model (web/llm_catalogue.py)
+    r = ask()
 check("a failing model gives no SQL, never a fallback query", no_sql(r), r)
 check("...and names the model's error", "connection refused by the fake model" in (r.get("assistant_message") or {}).get("content", ""), r)
-with mock.patch.object(genie, "get_available_providers", lambda: FAKE), \
-     mock.patch.object(genie, "call_ollama", lambda *a, **k: {"sql": "SELECT count(*) AS n FROM warehouse.dbo.orders", "explanation": "Counts orders."}):
-    r = ask(provider="ollama", model="m")
+with mock.patch.object(genie, "call_model", lambda *a, **k: {"sql": "SELECT count(*) AS n FROM warehouse.dbo.orders", "explanation": "Counts orders."}):
+    r = ask()
 m = r.get("assistant_message") or {}
 seen_msgs = []
-def record(host, model, msgs, **kw):
+def record(alias, msgs, *a, **kw):
     seen_msgs.append(msgs)
     return {"sql": "SELECT 1 AS x", "explanation": "one"}
-with mock.patch.object(genie, "get_available_providers", lambda: FAKE), mock.patch.object(genie, "call_ollama", record):
-    ask(provider="ollama", model="m")
+with mock.patch.object(genie, "call_model", record):
+    ask()
 gp = (seen_msgs[0][0].get("content", "") if seen_msgs else "")
 check("Ask Data's instructions point catalogue questions at information_schema.tables and row counts at COUNT(*), like the copilot's",
       all(w in gp for w in ("information_schema.tables", "table_catalog", "table_schema", "table_name", "VIEW")) and "COUNT(*) per table" in gp, gp[-900:])
+check("...and the same time-span and period rule as the copilot", all(w in gp for w in ("epoch(b - a) / 3600", "date_diff('hour', a, b)", "never strftime('%s'", "< '2026-01-01'")), gp[-900:])
 check("...ask for full catalog.schema.table names and no longer show a bare table name as the example",
       "catalog.schema.table" in gp and "SELECT * FROM silver_employees" not in gp and "Table: warehouse.dbo.orders (" in gp, gp[-900:])
 check("a model that answers still gets its SQL run", m.get("sql") == "SELECT count(*) AS n FROM warehouse.dbo.orders" and (m.get("query_result") or {}).get("success"), r)
@@ -170,16 +171,16 @@ check("a model that answers still gets its SQL run", m.get("sql") == "SELECT cou
 print("Ask Data on the local server (ai_query), like the copilot")
 fake.status, n = 200, len(fake.posts)
 cfg = ADMIN.get("/api/genie/config").json()
-local = [p for p in cfg.get("providers", []) if p.get("id") == "local"]
-check("an admin's Ask Data offers the ai_query server with its allowed models", local and local[0].get("models") == ["small-model", "big-model"], cfg.get("providers"))
-check("...as the default", cfg.get("default_provider") == "local" and cfg.get("default_model") == "small-model", (cfg.get("default_provider"), cfg.get("default_model")))
+local = [p for p in cfg.get("providers", []) if p.get("id") == "local_server"]
+check("an admin's Ask Data offers the ai_query server with its allowed models", local and local[0].get("models") == ["OAI_small-model", "OAI_big-model"], cfg.get("providers"))
+check("...as the default", cfg.get("default_provider") == "local_server" and cfg.get("default_model") == "OAI_small-model", (cfg.get("default_provider"), cfg.get("default_model")))
 check("...without sending its address to the browser", fake.url not in json.dumps(cfg) and "127.0.0.1:%d" % fake.server.server_port not in json.dumps(cfg))
-check("a power user's offers it too", any(p.get("id") == "local" for p in POWER.get("/api/genie/config").json().get("providers", [])))
-check("a plain user's does not", not any(p.get("id") == "local" for p in USER.get("/api/genie/config").json().get("providers", [])))
+check("a power user's offers it too", any(p.get("id") == "local_server" for p in POWER.get("/api/genie/config").json().get("providers", [])))
+check("a plain user's does not", not any(p.get("id") == "local_server" for p in USER.get("/api/genie/config").json().get("providers", [])))
 fake.content = json.dumps({"sql": "SELECT count(*) AS n FROM warehouse.dbo.orders", "explanation": "Counts orders.", "suggested_visualization": "table"})
 r = ask(prompt="how many orders are there")
 m = r.get("assistant_message") or {}
-check("an admin's question is answered by the local server by default", m.get("provider") == "local" and m.get("model") == "small-model", (m.get("provider"), m.get("model")))
+check("an admin's question is answered by the local server by default", m.get("provider") == "local_server" and m.get("model") == "OAI_small-model", (m.get("provider"), m.get("model")))
 check("...its SQL is run", m.get("sql") == "SELECT count(*) AS n FROM warehouse.dbo.orders" and (m.get("query_result") or {}).get("success"), m)
 path, body = fake.posts[-1] if len(fake.posts) > n else ("", {})
 msgs = body.get("messages") or [{}]
@@ -194,7 +195,7 @@ check("a follow-up in the same chat sends the earlier turn too (question, then t
       [x.get("role") for x in msgs] == ["system", "user", "assistant", "user"] and msgs[1].get("content") == "how many orders are there"
       and "SELECT count(*) AS n FROM warehouse.dbo.orders" in msgs[2].get("content", "") and msgs[3].get("content") == "and what is their total amount",
       [(x.get("role"), x.get("content", "")[:60]) for x in msgs])
-check("...with the model chosen", fake.posts[-1][1].get("model") == "big-model" and (r2.get("assistant_message") or {}).get("model") == "big-model", fake.posts[-1][1].get("model"))
+check("...with the model chosen (an old bare name resolves to its alias)", fake.posts[-1][1].get("model") == "big-model" and (r2.get("assistant_message") or {}).get("model") == "OAI_big-model", fake.posts[-1][1].get("model"))
 n = len(fake.posts)
 fake.content = [json.dumps({"sql": "SELECT count(*) FROM warehouse.dbo.no_such_table", "explanation": "x"}),
                 json.dumps({"sql": "SELECT count(*) AS n FROM warehouse.dbo.orders", "explanation": "Counts orders."})]
@@ -204,14 +205,14 @@ check("...and the fixed query is run", m.get("sql") == "SELECT count(*) AS n FRO
 n = len(fake.posts)
 fake.content = json.dumps({"sql": "SELECT 1", "explanation": "x"})
 m = ask(USER, provider="local", model="small-model").get("assistant_message") or {}
-check("a plain user cannot use the local server from Ask Data", not m.get("sql") and "administrators and power users" in m.get("content", ""), m)
+check("a plain user cannot use the local server from Ask Data", not m.get("sql") and "No language model" in m.get("content", ""), m)
 check("...and nothing reached the server", len(fake.posts) == n, len(fake.posts) - n)
 fake.content = "I would rather not."
 m = ask().get("assistant_message") or {}
 check("an answer without SQL from the local server gives no SQL", not m.get("sql") and not (m.get("query_result") or {}).get("success"), m)
 fake.status = 500
 m = ask().get("assistant_message") or {}
-check("a failing local server gives no SQL and says why", not m.get("sql") and "could not answer (local)" in m.get("content", ""), m)
+check("a failing local server gives no SQL and says why", not m.get("sql") and "could not answer (OAI_small-model)" in m.get("content", "") and "500" in m.get("content", ""), m)
 fake.status = 200
 
 print("slow thinking models (hand test N36: a reasoning model at 6 tokens/s hit the 60 s timeout and the 512-token limit)")

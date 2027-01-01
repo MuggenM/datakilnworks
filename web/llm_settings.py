@@ -193,6 +193,11 @@ def load_llm_config() -> Dict[str, Any]:
     return config
 
 
+def _public_servers(raw: Dict[str, Any]) -> list:
+    from web import llm_catalogue
+    return llm_catalogue.public_servers(raw)
+
+
 def get_masked_llm_config() -> Dict[str, Any]:
     """Returns platform LLM configuration with secrets masked for safe client transmission."""
     raw = load_llm_config()
@@ -212,6 +217,8 @@ def get_masked_llm_config() -> Dict[str, Any]:
         "embedding_models": list(raw.get("embedding_models") or []),
         "default_provider": (raw.get("default_provider") if raw.get("default_provider") not in (None, "", "heuristic") else "auto"),   # the rule-based engine is gone
         "default_model": raw.get("default_model") or "",
+        "fallback_model": raw.get("fallback_model") or "",
+        "llm_servers": _public_servers(raw),
         "auto_load_models": raw.get("auto_load_models", True),
         "updated_at": raw.get("updated_at"),
         "updated_by": raw.get("updated_by")
@@ -272,6 +279,16 @@ def save_llm_config(payload: Dict[str, Any], updated_by: str = "admin") -> Dict[
 
     if payload.get("embedding_models") is not None:
         current["embedding_models"] = clean_ai_query_models(payload["embedding_models"])
+
+    if payload.get("llm_servers") is not None:         # web/llm_catalogue.py: the LLM servers and their ticked models
+        from web import llm_catalogue
+        if "legacy_model_ids" not in current:          # the old bare names keep resolving (existing SQL, vector indexes)
+            current["legacy_model_ids"] = {"chat": list(current.get("ai_query_models") or []),
+                                           "embedding": list(current.get("embedding_models") or [])}
+        current["llm_servers"] = llm_catalogue.clean_servers(payload["llm_servers"], llm_catalogue.servers(current))
+
+    if "fallback_model" in payload and payload["fallback_model"] is not None:
+        current["fallback_model"] = str(payload["fallback_model"]).strip()
 
     if payload.get("llm_limits") is not None:          # web/llm_gateway.py: limits per role (validated there)
         from web.llm_gateway import clean_limits

@@ -264,6 +264,8 @@ from web import semantics as semantics_module  # noqa: E402
 app.include_router(semantics_module.router)               # /api/semantics/* : business definitions for Ask Data and the copilot (web/semantics.py)
 from web import llm_gateway_routes as llm_gateway_routes_module  # noqa: E402
 app.include_router(llm_gateway_routes_module.router)      # /api/llm/usage, /api/llm/limits : the LLM gateway (web/llm_gateway.py)
+from web import llm_catalogue_routes as llm_catalogue_routes_module  # noqa: E402
+app.include_router(llm_catalogue_routes_module.router)    # /api/llm/servers : the model catalogue (web/llm_catalogue.py)
 from web import metric_views_routes as metric_views_routes_module  # noqa: E402
 app.include_router(metric_views_routes_module.router)     # /api/metric-views* : metric views, MEASURE() (web/metric_views.py)
 from web import quality as quality_module  # noqa: E402

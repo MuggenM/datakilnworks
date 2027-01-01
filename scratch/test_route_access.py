@@ -55,11 +55,12 @@ for label, get in SEES.items():
 check("lineage of the private table itself is not found", "hiddentable" not in json.dumps(ALICE.get("/api/lineage/table/dbo/hiddentable").json().get("edges", "")) and
       ALICE.get("/api/lineage/node/table:private.dbo.hiddentable/impact").status_code == 404)
 check("autocomplete still has the open table", "opentable" in SEES["autocomplete"](ALICE))
-FAKE_LLM = {"providers": [{"id": "ollama", "name": "fake", "models": ["m"]}], "default_provider": "ollama", "default_model": "m",
-            "ollama_host": "http://127.0.0.1:9"}
+FAKE_LLM = {"providers": [{"id": "ollama", "name": "fake", "type": "ollama", "available": True, "models": ["OLL_m"], "loaded_models": []}],
+            "default_provider": "ollama", "default_model": "OLL_m"}
 def _copilot(u):          # the copilot needs an LLM now (it never answers from keywords): a stub one, the schema is what is checked
-    with mock.patch.object(genie, "get_available_providers", lambda: FAKE_LLM), \
-         mock.patch.object(genie, "call_ollama", lambda *a, **k: {"sql": "SELECT 1", "explanation": ""}):
+    from web import llm_catalogue
+    with mock.patch.object(llm_catalogue, "picker", lambda *a, **k: FAKE_LLM), \
+         mock.patch.object(genie, "call_model", lambda *a, **k: {"sql": "SELECT 1", "explanation": ""}):
         return copilot.generate_copilot_sql("show tables", user=u)
 for label, fn in (("the copilot", _copilot),
                   ("Genie", lambda u: genie.ask_genie(None, "show tables", "heuristic", user=u["username"], principal=u))):

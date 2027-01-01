@@ -505,15 +505,27 @@ def _may_manage(user: Dict[str, Any], catalog: str) -> None:
 
 
 def allowed_models() -> List[str]:
-    from web import llm_settings
-    return list(llm_settings.load_llm_config().get("embedding_models") or [])
+    """The embedding models an index may use: the ticked embedding models of the local servers (web/llm_catalogue.py), by alias,
+    plus the old bare names that still resolve (indexes made before the catalogue)."""
+    from web import llm_catalogue, llm_settings
+    cfg = llm_settings.load_llm_config()
+    return [e.alias for e in llm_catalogue.entries(cfg, "embedding") if e.server.get("type") not in llm_catalogue.CLOUD_TYPES]
+
+
+def model_allowed(name: str) -> bool:
+    """A model an index may be built with: an offered embedding model by alias, or an old bare name that still resolves."""
+    from web import llm_catalogue
+    try:
+        return llm_catalogue.resolve(name, "embedding").server.get("type") not in llm_catalogue.CLOUD_TYPES
+    except llm_catalogue.UnknownModel:
+        return False
 
 
 def create(user: Dict[str, Any], ref: str, column: str, model: str) -> Dict[str, Any]:
     cat, sch, tbl = parse_ref(ref)
     ref = f"{cat}.{sch}.{tbl}"
     _may_manage(user, cat)
-    if model not in allowed_models():
+    if not model_allowed(model):
         raise VectorIndexError("choose one of the embedding models allowed in Platform Settings")
     duck = _open_connection()
     try:

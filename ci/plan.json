@@ -270,6 +270,9 @@
    "name": "llm_gateway"
   },
   {
+   "name": "llm_catalogue"
+  },
+  {
    "name": "ai_query_llm"
   },
   {
@@ -727,6 +730,9 @@
   },
   {
    "name": "llm_gateway_ui"
+  },
+  {
+   "name": "llm_servers_ui"
   },
   {
    "name": "time_travel_ui"

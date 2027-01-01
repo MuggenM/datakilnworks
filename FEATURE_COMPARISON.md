@@ -111,7 +111,7 @@ Snowflake at their scale, and it is not fully compatible with either.
 | Confidence score | Not compared | Not compared | ❌ **Does not exist.** Ask Data gives an explanation, not a score or step-by-step reasoning |
 | SQL assistant in the editor | ✅ [Genie Code, formerly Databricks Assistant][dbx-gcode] | ✅ [CoCo, formerly Cortex Code][sf-coco] | ⚠️ Writes SQL with a connected model only. Without one, or when the model fails, it says so and **never makes up a query** |
 | AI assistant in notebooks | ✅ [Genie Code, formerly Databricks Assistant][dbx-gcode] | ✅ [CoCo, formerly Cortex Code][sf-coco] | ⚠️ *Ask AI* writes one new cell from a request (not run, marked AI-written) and *Fix with AI* rewrites a failed cell from its error, with a connected model only (`web/notebook_assistant.py`); one cell at a time, no agent that runs code or edits several cells |
-| Models on your own hardware | ⚠️ [External models can call any OpenAI-compatible server Databricks can reach][dbx-extmodel]; the platform itself stays in the cloud | ❌ [Your own model for `AI_COMPLETE` runs in Snowpark Container Services, on Snowflake][sf-byom] | ✅ Ollama, LM Studio or any OpenAI-compatible server on a private address |
+| Models on your own hardware | ⚠️ [External models can call any OpenAI-compatible server Databricks can reach][dbx-extmodel]; the platform itself stays in the cloud | ❌ [Your own model for `AI_COMPLETE` runs in Snowpark Container Services, on Snowflake][sf-byom] | ✅ Lemonade, Unsloth, LM Studio, Ollama or any OpenAI-compatible server on a private address; the admin ticks the models people may pick, the studio loads one on its server when it is picked (unloading the others on that machine) and warns when the machine is busy |
 
 ## 6. AI and models in SQL
 

@@ -221,23 +221,14 @@ def get_autocomplete_metadata(conn=None) -> Dict[str, Any]:
 # ==================== INLINE COPILOT (Ctrl+I) ====================
 
 from web.genie import LOCAL_PROVIDER, LLM_ROLES, local_provider  # noqa: E402  (one rule for the copilot and Ask Data)
-NO_LLM = ("No LLM is set up for the SQL copilot. An administrator can set up the local server under Settings > LLM "
-          "(ai_query, for administrators and power users) or an Ollama / LM Studio server.")
+NO_LLM = ("No LLM is set up for the SQL copilot. An administrator can tick models under Platform Settings > AI > LLM servers.")
 
 
 def providers_for(user: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    """The LLMs this user's copilot can use: the detected ones (Ollama, LM Studio, cloud keys) and, for administrators and power
-    users, the ai_query server with its allowed models. Never a keyword engine, never a server address."""
-    from web.genie import get_available_providers
-    info = get_available_providers()
-    providers = [{k: v for k, v in p.items() if k != "host"} for p in info.get("providers", []) if p.get("id") != "heuristic"]
-    default_provider = info.get("default_provider") if info.get("default_provider") != "heuristic" else ""
-    default_model = info.get("default_model") if default_provider else ""
-    local = local_provider(user)
-    if local:
-        providers.insert(0, local)
-        default_provider, default_model = LOCAL_PROVIDER, local["models"][0]
-    return {"providers": providers, "default_provider": default_provider, "default_model": default_model}
+    """The models this user's copilot can use (web/llm_catalogue.py picker): one entry per LLM server with the ticked models the
+    user may pick, by alias. Never a keyword engine, never a server address. Asks each server what is loaded: off the event loop."""
+    from web import llm_catalogue
+    return llm_catalogue.picker(user)
 
 
 def _sql_from_answer(text: str) -> Dict[str, Any]:
@@ -266,24 +257,22 @@ def generate_copilot_sql(
 ) -> Dict[str, Any]:
     """DuckDB SQL for a request in plain words, from an LLM. Without a usable LLM, or when it fails, an error: the copilot never
     invents a query (hand test J2: a keyword engine answered with `SELECT * FROM <first table>` and dev-only demo tables)."""
-    from web.genie import extract_schema_context, call_ollama, call_lmstudio, call_openai, call_gemini, call_anthropic
+    from web.genie import extract_schema_context, call_model, ModelUnavailableError
     from web.permissions import table_reader
+    from web import llm_catalogue
 
-    available = providers_for(user)
-    ids = {p["id"]: p for p in available["providers"]}
-    selected_provider = provider or available["default_provider"]
-    selected_model = model or (available["default_model"] if selected_provider == available["default_provider"] else "") \
-        or ((ids.get(selected_provider) or {}).get("models") or [""])[0]
+    available = llm_catalogue.picker(user, probe_timeout=1.0)
+    aliases = [m for p in available["providers"] for m in p.get("models") or []]
+    selected_model = llm_catalogue.canonical(model) or available["default_model"]
+    selected_provider = next((p["id"] for p in available["providers"] if selected_model in (p.get("models") or [])), provider or "")
 
     def fail(msg: str) -> Dict[str, Any]:
         return {"success": False, "error": msg, "provider": selected_provider or None, "model": selected_model or None}
 
-    if not selected_provider:
+    if not aliases and not model:
         return fail(NO_LLM)
-    if selected_provider == LOCAL_PROVIDER and (user or {}).get("role") not in LLM_ROLES:
-        return fail("The local LLM server (ai_query) is for administrators and power users.")
-    if selected_provider not in ids:
-        return fail(f"The LLM provider '{selected_provider}' is not available for the SQL copilot.")
+    if selected_model not in aliases:
+        return fail(f"The model '{selected_model}' is not available for the SQL copilot.")
 
     schema_info = extract_schema_context(conn, can_read=table_reader(user))
     from web import semantics
@@ -308,35 +297,25 @@ Rules:
 4. For questions about the catalogue itself (which catalogs, schemas or tables exist), query information_schema.tables: its
    columns are table_catalog, table_schema, table_name and table_type (lakehouse tables are of type 'VIEW'), and
    information_schema.columns for columns. It holds no row counts: count rows with COUNT(*) per table.
-5. When business definitions are listed, use their join columns, the SQL of their terms and the style of their example SQL.
-6. Answer with ONLY a JSON object, no markdown fence: {{"sql": "...", "explanation": "one sentence", "tables_used": ["catalog.schema.table"]}}
+5. Time spans and periods: hours between two timestamps a and b = epoch(b - a) / 3600 or date_diff('hour', a, b) (whole hours);
+   never strftime('%s', ...), which DuckDB does not know. A period such as the year 2025 is ts >= '2025-01-01' AND ts < '2026-01-01'
+   (or year(ts) = 2025), never <= its last day, which drops everything after midnight of that day.
+6. When business definitions are listed, use their join columns, the SQL of their terms and the style of their example SQL.
+7. Answer with ONLY a JSON object, no markdown fence: {{"sql": "...", "explanation": "one sentence", "tables_used": ["catalog.schema.table"]}}
 """
     user_message = f"{prompt.strip()}{context_text}"
     messages = [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_message}]
 
+    from web import ai_llm
+    budget = ai_llm.new_budget()
     try:
-        if selected_provider == LOCAL_PROVIDER:
-            from web import ai_llm
-            answer = ai_llm.chat(selected_model, user_message, ai_llm.new_budget(), system=system_prompt, user=user, feature="copilot")
-            raw = _sql_from_answer(answer or "")
-        else:
-            from web.genie import get_available_providers
-            info = get_available_providers()
-            if selected_provider == "ollama" and info.get("ollama_host"):
-                raw = call_ollama(info["ollama_host"], selected_model, messages, user=user, feature="copilot")
-            elif selected_provider == "lmstudio" and info.get("lmstudio_host"):
-                raw = call_lmstudio(info["lmstudio_host"], selected_model, messages, user=user, feature="copilot")
-            elif selected_provider == "openai":
-                raw = call_openai(selected_model, messages, user=user, feature="copilot")
-            elif selected_provider == "gemini":
-                raw = call_gemini(selected_model, messages, user=user, feature="copilot")
-            elif selected_provider == "anthropic":
-                raw = call_anthropic(selected_model, messages, user=user, feature="copilot")
-            else:
-                return fail(f"The LLM provider '{selected_provider}' is not available for the SQL copilot.")
+        answer = call_model(selected_model, messages, budget, user=user, feature="copilot", raw=True)
+        raw = _sql_from_answer(answer.get("_raw") or "") if "_raw" in answer else answer
         sql = str(raw.get("sql") or "").strip()
         if not sql:
             raise ValueError("the model did not return a SQL statement")
+    except ModelUnavailableError as e:
+        return fail(str(e))
     except Exception as e:
         logger.warning(f"Copilot LLM call failed: {e}")
         return fail(f"The copilot could not get SQL from {selected_provider} / {selected_model}: {e}")
@@ -349,7 +328,8 @@ Rules:
     return {
         "success": True,
         "sql": sql,
-        "explanation": str(raw.get("explanation") or ""),
+        "explanation": str(raw.get("explanation") or "") + (f" ({budget.loaded[0][0]} was loaded first: {budget.loaded[0][1]:.0f} s)"
+                                                           if budget.loaded else ""),
         "tables_used": tables_used or list(raw.get("tables_used") or []),
         "provider": selected_provider,
         "model": selected_model,
