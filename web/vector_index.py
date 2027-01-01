@@ -388,7 +388,7 @@ def _build(index_id: str, full: bool = False) -> None:
         done = 0
         for start in range(0, len(todo), batch_size()):
             part = todo[start:start + batch_size()]
-            got = ai_llm.embed(ix["model"], [t[:max_chars()] for _, t in part])
+            got = ai_llm.embed(ix["model"], [t[:max_chars()] for _, t in part], user=owner, feature="vector_index")
             if dim is None:
                 dim = len(got[0])
             if len(got[0]) != dim:
@@ -682,7 +682,7 @@ async def vector_test_model(payload: Dict[str, Any] = Body(...), user: Dict[str,
 
     def work():
         try:
-            return {"dimension": len(ai_llm.embed(model, ["hello"], timeout=60, any_model=True)[0])}
+            return {"dimension": len(ai_llm.embed(model, ["hello"], timeout=60, any_model=True, user=user, feature="embedding_test")[0])}
         except ai_llm.AiQueryError as exc:
             raise VectorIndexError(str(exc)) from None
     return await _http(work)

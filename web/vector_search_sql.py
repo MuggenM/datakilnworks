@@ -121,7 +121,7 @@ def ask_timeout() -> float:
         return 15.0
 
 
-def _query_vector(model: str, text: str):
+def _query_vector(model: str, text: str, user: Optional[Dict[str, Any]] = None):
     import numpy as np
     from web import ai_llm
     ask = getattr(_ASK, "state", None)
@@ -131,7 +131,7 @@ def _query_vector(model: str, text: str):
         if model in ask["cache"]:
             return ask["cache"][model]
     try:
-        vec = ai_llm.embed(model, [text], **({"timeout": ask["timeout"]} if ask is not None else {}))[0]
+        vec = ai_llm.embed(model, [text], user=user, feature="vector_search", **({"timeout": ask["timeout"]} if ask is not None else {}))[0]
     except ai_llm.AiQueryError as exc:
         if ask is not None:
             ask["failed"] = str(exc)
@@ -142,10 +142,10 @@ def _query_vector(model: str, text: str):
     return q
 
 
-def _rank(ix: Dict[str, Any], visible: List[str], text: str, k: int) -> List[Tuple[str, float]]:
+def _rank(ix: Dict[str, Any], visible: List[str], text: str, k: int, user: Optional[Dict[str, Any]] = None) -> List[Tuple[str, float]]:
     import numpy as np
     from web import vector_index
-    q = _query_vector(ix["model"], text)            # first: a server that is down says so even when nothing is visible
+    q = _query_vector(ix["model"], text, user)            # first: a server that is down says so even when nothing is visible
     hashes, matrix = vector_index.load_vectors(ix["id"])
     if not hashes:
         return []
@@ -262,7 +262,7 @@ def expand(sql: str, principal, client: str) -> str:
             raise VectorSearchError(f"vector_search: the search index on {ref}.{ix['column']} can no longer be used: its owner "
                                     f"{'has no active account' if owner is None else 'sees the column masked'}. "
                                     f"Someone who manages the catalog must rebuild it.")
-        ranked = _rank(ix, _visible_hashes(ref, ix["column"], principal, user), text, k)
+        ranked = _rank(ix, _visible_hashes(ref, ix["column"], principal, user), text, k, user)
         alias = node.alias if node.alias else None
         node.replace(_replacement(ref, ix["column"], ranked, k, alias))
     return tree.sql(dialect="duckdb")

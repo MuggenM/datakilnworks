@@ -317,7 +317,7 @@ Rules:
     try:
         if selected_provider == LOCAL_PROVIDER:
             from web import ai_llm
-            answer = ai_llm.chat(selected_model, user_message, ai_llm.new_budget(), system=system_prompt)
+            answer = ai_llm.chat(selected_model, user_message, ai_llm.new_budget(), system=system_prompt, user=user, feature="copilot")
             raw = _sql_from_answer(answer or "")
         else:
             from web.genie import get_available_providers

@@ -87,12 +87,15 @@ Stored in `llm_config.json` (the existing LLM settings file, under `DKW_SECRETS_
 ```json
 {"roles": {"admin":      {"calls_per_minute": 0,  "tokens_per_day": 0,       "providers": ["local","ollama","lmstudio","openai","gemini","anthropic"]},
            "power_user": {"calls_per_minute": 60, "tokens_per_day": 2000000, "providers": ["local","ollama","lmstudio","openai","gemini","anthropic"]},
-           "user":       {"calls_per_minute": 20, "tokens_per_day": 200000,  "providers": ["ollama","lmstudio"]}},
+           "user":       {"calls_per_minute": 20, "tokens_per_day": 200000,  "providers": ["local","ollama","lmstudio"]}},
  "feature_models": {"copilot": [], "ask_data": [], "notebook_assistant": []}}
 ```
 
 0 = no limit. These defaults are the builder's call (marked here): admins unlimited, power users generous, plain users modest and
-**without the cloud providers** (the owner's "cloud off for plain users by default"). `release_approver` and `external` never reach an LLM
+**without the cloud providers** (the owner's "cloud off for plain users by default"). `local` stays in the plain user's list
+(correction made while building): every user's `vector_search` and the Ask Data lookup embed on the local server, and the chat features
+keep their own rule for it (`copilot.LLM_ROLES`, `ai_query`'s admin / power user rule), so removing it would have broken vector search
+for plain users and protected nothing. `release_approver` and `external` never reach an LLM
 feature today; they get the `user` row if they ever do. An empty feature model list = no extra restriction (the existing
 `ai_query_models` / `embedding_models` allowlists stay as they are).
 

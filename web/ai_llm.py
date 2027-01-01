@@ -39,6 +39,8 @@ class Budget:
         self.cancelled = False          # the user cancelled the query
         self.timed_out = False          # AI_QUERY_TIMEOUT passed (execute_sql's timer)
         self.models = set()
+        self.user = None                # the account the calls run for (web/llm_gateway.py); set by whoever makes the budget
+        self.feature = "sql"
         self.lock = threading.Lock()
 
 
@@ -86,7 +88,8 @@ def new_budget(calls: Optional[int] = None) -> Budget:
 
 
 def chat(model: str, text: Optional[str], budget: Budget, system: Optional[str] = None,
-         history: Optional[list] = None, max_input: int = MAX_INPUT_CHARS) -> Optional[str]:
+         history: Optional[list] = None, max_input: int = MAX_INPUT_CHARS, user: Optional[dict] = None,
+         feature: Optional[str] = None) -> Optional[str]:
     """The model's answer to `text`, None for a NULL text, or AiQueryError. `system` (the SQL copilot's or Ask Data's instructions and
     schema) goes first as a system message, then `history` (Ask Data's earlier turns: user / assistant messages, at most
     MAX_HISTORY of them, each cut like `text`). `max_input` (at most MAX_CHAT_INPUT_CHARS): the notebook assistant's message holds
@@ -132,8 +135,13 @@ def chat(model: str, text: Optional[str], budget: Budget, system: Optional[str] 
     wait = min(CALL_TIMEOUT, left)
     messages = ([{"role": "system", "content": system}] if system else []) + turns + [{"role": "user", "content": text}]
     body = {"model": model, "messages": messages, "stream": False}
+    from web import llm_gateway
     try:
-        answer = _post(f"{base}/chat/completions", body, headers, wait, budget)
+        with llm_gateway.guard(user or budget.user, feature or budget.feature or "sql", "local", model) as ticket:
+            answer, tokens_in, tokens_out = _post(f"{base}/chat/completions", body, headers, wait, budget)
+            ticket.usage(tokens_in, tokens_out, sum(len(m["content"]) for m in messages), len(answer))
+    except llm_gateway.LlmLimitError as e:
+        raise AiQueryError(str(e))
     except requests.exceptions.Timeout:
         raise AiQueryError(f"the LLM server did not answer within {wait:.0f} s")
     except requests.exceptions.RequestException:
@@ -143,16 +151,25 @@ def chat(model: str, text: Optional[str], budget: Budget, system: Optional[str] 
     return answer
 
 
-def _post(url: str, body: dict, headers: dict, wait: float, budget: Budget) -> str:
-    """One chat completion: the model's text."""
+def _usage_of(data) -> tuple:
+    """(prompt tokens, completion tokens) of an OpenAI-style answer, None where the server reported none."""
+    u = data.get("usage") if isinstance(data, dict) else None
+    if not isinstance(u, dict):
+        return None, None
+    return u.get("prompt_tokens"), u.get("completion_tokens")
+
+
+def _post(url: str, body: dict, headers: dict, wait: float, budget: Budget) -> tuple:
+    """One chat completion: (the model's text, prompt tokens, completion tokens); a count the server did not report is None."""
     raw = _post_raw(url, body, headers, wait, budget, MAX_ANSWER_BYTES)
     try:
-        content = json.loads(raw)["choices"][0]["message"]["content"]
+        data = json.loads(raw)
+        content = data["choices"][0]["message"]["content"]
     except (ValueError, KeyError, IndexError, TypeError):
         raise AiQueryError("the model gave no answer")
     if not isinstance(content, str):
         raise AiQueryError("the model gave no answer")
-    return content
+    return (content, *_usage_of(data))
 
 
 def _post_raw(url: str, body: dict, headers: dict, wait: float, budget: Budget, max_bytes: int) -> bytes:
@@ -197,7 +214,8 @@ def _post_raw(url: str, body: dict, headers: dict, wait: float, budget: Budget, 
 MAX_EMBED_ANSWER_BYTES = 64 * 1024 * 1024
 
 
-def embed(model: str, texts: list, timeout: float = 120.0, any_model: bool = False) -> list:
+def embed(model: str, texts: list, timeout: float = 120.0, any_model: bool = False, user: Optional[dict] = None,
+          feature: str = "vector_search") -> list:
     """One vector per text from the local server's /embeddings, with a model of the `embedding_models` allowlist (vector search).
     Same address rules as chat(): the checked base URL, no proxy, no redirect. AiQueryError with a reason that names no text."""
     from web import llm_settings
@@ -220,8 +238,17 @@ def embed(model: str, texts: list, timeout: float = 120.0, any_model: bool = Fal
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     budget = Budget(max_calls=1, deadline=time.monotonic() + timeout)
+    from web import llm_gateway
     try:
-        raw = _post_raw(f"{base}/embeddings", {"model": model, "input": texts}, headers, timeout, budget, MAX_EMBED_ANSWER_BYTES)
+        with llm_gateway.guard(user, feature, "local", model) as ticket:
+            raw = _post_raw(f"{base}/embeddings", {"model": model, "input": texts}, headers, timeout, budget, MAX_EMBED_ANSWER_BYTES)
+            try:
+                tokens_in = _usage_of(json.loads(raw))[0]
+            except ValueError:
+                tokens_in = None
+            ticket.usage(tokens_in, 0, sum(len(t) for t in texts), 0)
+    except llm_gateway.LlmLimitError as e:
+        raise AiQueryError(str(e))
     except requests.exceptions.Timeout:
         raise AiQueryError(f"the model server did not answer within {timeout:.0f} s")
     except requests.exceptions.RequestException:

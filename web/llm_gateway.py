@@ -35,7 +35,9 @@ DEFAULT_LIMITS: Dict[str, Any] = {
     "roles": {
         "admin": {"calls_per_minute": 0, "tokens_per_day": 0, "providers": list(PROVIDERS)},
         "power_user": {"calls_per_minute": 60, "tokens_per_day": 2000000, "providers": list(PROVIDERS)},
-        "user": {"calls_per_minute": 20, "tokens_per_day": 200000, "providers": ["ollama", "lmstudio"]},
+        # no cloud provider; `local` stays: every user's vector_search / Ask Data lookup embeds there, and the chat features keep
+        # their own role rule for it (copilot.LLM_ROLES, ai_query's admin / power user rule)
+        "user": {"calls_per_minute": 20, "tokens_per_day": 200000, "providers": ["local", "ollama", "lmstudio"]},
     },
     "feature_models": {"copilot": [], "ask_data": [], "notebook_assistant": []},
 }

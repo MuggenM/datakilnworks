@@ -121,14 +121,15 @@ def providers_for_user(user: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     return info
 
 
-def call_local(model: str, messages: List[Dict[str, str]], budget=None) -> Dict[str, Any]:
+def call_local(model: str, messages: List[Dict[str, str]], budget=None, user=None, feature: str = "ask_data") -> Dict[str, Any]:
     """Ask Data through the ai_query server: `messages` = system, earlier turns, question (the shape call_ollama gets). The same
     address checks, allowed models, no proxy and no redirect as ai_query (web/ai_llm.py)."""
     from web import ai_llm
     system = messages[0]["content"] if messages and messages[0].get("role") == "system" else None
     rest = messages[1:] if system is not None else list(messages)
     try:
-        answer = ai_llm.chat(model, rest[-1]["content"], budget or ai_llm.new_budget(), system=system, history=rest[:-1])
+        answer = ai_llm.chat(model, rest[-1]["content"], budget or ai_llm.new_budget(), system=system, history=rest[:-1],
+                             user=user, feature=feature)
     except ai_llm.AiQueryError as e:
         raise RuntimeError(str(e))
     return extract_json_from_text(answer or "")
@@ -773,7 +774,7 @@ def ask_genie(
     from web import ai_llm
     local_budget = ai_llm.new_budget()      # one budget for the question and its one self-correction
     callers = {
-        "local": lambda msgs: call_local(chosen_model, msgs, local_budget),
+        "local": lambda msgs: call_local(chosen_model, msgs, local_budget, user=principal, feature="ask_data"),
         "ollama": (lambda msgs: call_ollama(config["ollama_host"], chosen_model, msgs)) if config.get("ollama_host") else None,
         "lmstudio": (lambda msgs: call_lmstudio(config["lmstudio_host"], chosen_model, msgs)) if config.get("lmstudio_host") else None,
         "openai": lambda msgs: call_openai(chosen_model, msgs),

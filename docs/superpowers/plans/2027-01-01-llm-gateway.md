@@ -19,7 +19,7 @@ a small router module; UI in `index.html`.
 - Features: `sql`, `copilot`, `ask_data`, `notebook_assistant`, `vector_index`, `vector_search`, `embedding_test`. Interactive (counted per
   minute): `copilot`, `ask_data`, `notebook_assistant`, `vector_search`.
 - Providers: `local`, `ollama`, `lmstudio`, `openai`, `gemini`, `anthropic`.
-- Defaults: admin 0 / 0 / all six; power_user 60 / 2000000 / all six; user 20 / 200000 / `ollama`, `lmstudio`. 0 = no limit. Any role not
+- Defaults: admin 0 / 0 / all six; power_user 60 / 2000000 / all six; user 20 / 200000 / `local`, `ollama`, `lmstudio`. 0 = no limit. Any role not
   listed (release_approver, external, unknown, no user) gets the `user` row.
 - A store that cannot be opened = the limit check refuses ("the usage store is not available"); a failed record write is logged, never
   raised.

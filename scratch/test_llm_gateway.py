@@ -45,8 +45,8 @@ print("1. the gateway: limits and the record", flush=True)
 from web import llm_gateway as gw, llm_settings
 gw.init_llm_usage_db()
 check("fresh limits are the defaults", gw.limits() == gw.DEFAULT_LIMITS, gw.limits())
-check("defaults: user without the cloud providers", gw.DEFAULT_LIMITS["roles"]["user"] ==
-      {"calls_per_minute": 20, "tokens_per_day": 200000, "providers": ["ollama", "lmstudio"]})
+check("defaults: user without the cloud providers (local kept for embeddings)", gw.DEFAULT_LIMITS["roles"]["user"] ==
+      {"calls_per_minute": 20, "tokens_per_day": 200000, "providers": ["local", "ollama", "lmstudio"]})
 check("defaults: power user 60 / 2,000,000 / all", gw.DEFAULT_LIMITS["roles"]["power_user"]["calls_per_minute"] == 60
       and gw.DEFAULT_LIMITS["roles"]["power_user"]["tokens_per_day"] == 2000000
       and set(gw.DEFAULT_LIMITS["roles"]["power_user"]["providers"]) == set(gw.PROVIDERS))
@@ -148,6 +148,76 @@ gw._db_path = lambda: TMP            # a directory: the store cannot be opened
 e = refused(U, "copilot", "ollama", "m")
 gw._db_path = real
 check("a store that cannot be opened refuses (fail closed)", e is not None and e.reason == "store", e)
+
+print("2. the local server route (ai_llm)", flush=True)
+import http.server, socketserver
+SEEN = {"n": 0}
+class Fake(http.server.BaseHTTPRequestHandler):
+    usage = True
+    status = 200
+    def log_message(self, *a): pass
+    def do_POST(self):
+        SEEN["n"] += 1
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        if self.status != 200:
+            self.send_response(self.status); self.end_headers(); return
+        if self.path.endswith("/embeddings"):
+            out = {"data": [{"index": i, "embedding": [0.1, 0.2, 0.3]} for i, _ in enumerate(body.get("input") or [])]}
+            if self.usage: out["usage"] = {"prompt_tokens": 9, "total_tokens": 9}
+        else:
+            out = {"choices": [{"message": {"content": "hello from the model"}}]}
+            if self.usage: out["usage"] = {"prompt_tokens": 11, "completion_tokens": 4}
+        data = json.dumps(out).encode()
+        self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(data)))
+        self.end_headers(); self.wfile.write(data)
+class TS(socketserver.ThreadingTCPServer):
+    daemon_threads = True; allow_reuse_address = True
+srv = TS(("127.0.0.1", 0), Fake); threading.Thread(target=srv.serve_forever, daemon=True).start()
+llm_settings.save_llm_config({"local_openai_base_url": f"http://127.0.0.1:{srv.server_address[1]}/v1",
+                              "ai_query_models": ["qwen"], "embedding_models": ["embed"]}, updated_by="test")
+from web import ai_llm
+clear()
+set_limits()
+ans = ai_llm.chat("qwen", "hi", ai_llm.new_budget(), user=P, feature="copilot")
+r = rows()[-1] if rows() else {}
+check("chat answers and records one ok row, provider local, feature copilot", ans == "hello from the model" and r.get("outcome") == "ok"
+      and r.get("provider") == "local" and r.get("feature") == "copilot" and r.get("user") == "pete", r)
+check("...with the reported tokens, not estimated", r.get("tokens_in") == 11 and r.get("tokens_out") == 4 and r.get("estimated") == 0, r)
+Fake.usage = False
+ai_llm.chat("qwen", "x" * 400, ai_llm.new_budget(), user=P, feature="copilot")
+r = rows()[-1]
+check("a server without usage: tokens estimated from characters and marked", r["estimated"] == 1 and r["tokens_in"] >= 100
+      and r["tokens_out"] == len("hello from the model") // 4, r)
+Fake.usage = True
+ai_llm.embed("embed", ["a", "b"], user=P)
+r = rows()[-1]
+check("embed records feature vector_search with usage.prompt_tokens", r["feature"] == "vector_search" and r["tokens_in"] == 9 and r["provider"] == "local", r)
+clear()
+set_limits(power_user={"tokens_per_day": 20})
+b = ai_llm.new_budget(10)
+b.user, b.feature = P, "sql"
+got = []
+for i in range(3):
+    try:
+        got.append(ai_llm.chat("qwen", f"row {i}", b))
+    except ai_llm.AiQueryError as e:
+        got.append(e)
+check("an ai_query budget: the 3rd call stops with the tokens message once the day is used up",
+      got[:2] == ["hello from the model"] * 2 and isinstance(got[2], ai_llm.AiQueryError)
+      and "You have used your 20 tokens for today" in str(got[2]), got)
+check("...the two answered calls stay recorded, feature sql", [x["outcome"] for x in rows()] == ["ok", "ok", "refused"]
+      and all(x["feature"] == "sql" for x in rows()), rows())
+clear()
+set_limits()
+Fake.status = 500
+try:
+    ai_llm.chat("qwen", "hi", ai_llm.new_budget(), user=P, feature="copilot")
+except ai_llm.AiQueryError:
+    pass
+Fake.status = 200
+r = rows()[-1]
+check("an HTTP 500 is recorded as an error by class", r["outcome"] == "error" and r["reason"] == "AiQueryError", r)
+clear()
 
 print("\n" + ("ALL TESTS PASSED" if not FAIL else f"FAILED ({len(FAIL)}): {FAIL}"), flush=True)
 sys.exit(1 if FAIL else 0)
