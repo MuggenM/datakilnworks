@@ -1792,6 +1792,8 @@ async def cron_scheduler_loop():
             await asyncio.to_thread(app_forms.prune)
             from web import deliveries
             await asyncio.to_thread(deliveries.prune)
+            from web import llm_gateway
+            await asyncio.to_thread(llm_gateway.prune)
         except Exception as e:
             logger.error(f"Error in scheduler loop: {e}")
 

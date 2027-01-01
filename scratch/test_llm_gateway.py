@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""One gateway for all LLM use (docs/superpowers/specs/2027-01-01-llm-gateway-design.md): every LLM call, on the checked route
+(web/ai_llm.py), the direct route (web/genie.py call_*) and for embeddings, passes web/llm_gateway.guard, which checks the role's limits
+(providers, feature models, calls per minute for interactive features, tokens per day) and records one row in .metadata/llm_usage.db
+without any prompt, answer, address or error text. Throwaway warehouse, in-process fake LLM servers.
+    python scratch/test_llm_gateway.py"""
+import datetime, json, os, sqlite3, sys, tempfile, threading, time
+TMP = tempfile.mkdtemp(prefix="llmgw_")
+WH = os.path.join(TMP, "warehouse")
+for d in ("dbo", ".metadata"): os.makedirs(os.path.join(WH, d))
+os.environ.update(WAREHOUSE_DIR=WH, INIT_ADMIN_USERNAME="admin", LOGIN_THROTTLE="off", CONTROLLER_URL="http://127.0.0.1:9", RESULT_CACHE="off",
+                  WH_STARTER_ENDPOINT="http://127.0.0.1:9", WH_ANALYTICS_PRO_ENDPOINT="http://127.0.0.1:9", WH_ETL_BATCH_ENDPOINT="http://127.0.0.1:9",
+                  INIT_ADMIN_PASSWORD_HASH="pbkdf2_sha256$100000$d08ef6c2826b1edc9dc90b321eea092d$e5fe10db63818165f3fef39c3d8bfb37a2ad54a29c96b4de42ca5605f964d73d")
+for v in ("GOVERNANCE_REQUIRE_AUTH", "JWT_SECRET_KEY", "DKW_SECRETS_DIR", "LLM_USAGE_DAYS", "OPENAI_API_KEY", "GEMINI_API_KEY",
+          "ANTHROPIC_API_KEY", "OLLAMA_HOST", "LMSTUDIO_HOST", "LM_STUDIO_HOST"):
+    os.environ.pop(v, None)
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+sys.path.insert(0, ROOT)
+
+FAIL = []
+def check(n, c, d=""):
+    print(f"  [{'PASS' if c else 'FAIL'}] {n}" + (f" -> {str(d)[:400]}" if d != "" and not c else ""), flush=True)
+    if not c: FAIL.append(n)
+
+
+def rows():
+    c = sqlite3.connect(os.path.join(WH, ".metadata", "llm_usage.db"))
+    c.row_factory = sqlite3.Row
+    try:
+        return [dict(r) for r in c.execute("SELECT * FROM llm_calls ORDER BY rowid")]
+    finally:
+        c.close()
+
+
+def clear():
+    c = sqlite3.connect(os.path.join(WH, ".metadata", "llm_usage.db"))
+    c.execute("DELETE FROM llm_calls"); c.commit(); c.close()
+
+
+U = {"username": "ursula", "role": "user"}
+P = {"username": "pete", "role": "power_user"}
+A = {"username": "admin", "role": "admin"}
+
+print("1. the gateway: limits and the record", flush=True)
+from web import llm_gateway as gw, llm_settings
+gw.init_llm_usage_db()
+check("fresh limits are the defaults", gw.limits() == gw.DEFAULT_LIMITS, gw.limits())
+check("defaults: user without the cloud providers", gw.DEFAULT_LIMITS["roles"]["user"] ==
+      {"calls_per_minute": 20, "tokens_per_day": 200000, "providers": ["ollama", "lmstudio"]})
+check("defaults: power user 60 / 2,000,000 / all", gw.DEFAULT_LIMITS["roles"]["power_user"]["calls_per_minute"] == 60
+      and gw.DEFAULT_LIMITS["roles"]["power_user"]["tokens_per_day"] == 2000000
+      and set(gw.DEFAULT_LIMITS["roles"]["power_user"]["providers"]) == set(gw.PROVIDERS))
+for bad, why in (({"roles": {"user": {"calls_per_minute": -1}}}, "negative"), ({"roles": {"boss": {}}}, "unknown role"),
+                 ({"roles": {"user": {"providers": ["skynet"]}}}, "unknown provider"), ({"feature_models": {"chess": ["a"]}}, "unknown feature")):
+    try:
+        gw.clean_limits(bad); check(f"clean_limits refuses {why}", False)
+    except ValueError:
+        check(f"clean_limits refuses {why}", True)
+
+
+def set_limits(**roles_over):
+    lim = json.loads(json.dumps(gw.DEFAULT_LIMITS))
+    fm = roles_over.pop("feature_models", None)
+    for role, over in roles_over.items():
+        lim["roles"][role].update(over)
+    if fm is not None:
+        lim["feature_models"].update(fm)
+    llm_settings.save_llm_config({"llm_limits": lim}, updated_by="test")
+
+
+def refused(user, feature, provider, model):
+    try:
+        with gw.guard(user, feature, provider, model) as t:
+            t.usage(1, 1, 0, 0)
+        return None
+    except gw.LlmLimitError as e:
+        return e
+
+
+e = refused(U, "copilot", "openai", "m")
+check("a plain user may not use a cloud provider, with the exact message", e is not None and e.reason == "provider"
+      and str(e) == "Your role may not use openai; an administrator can allow it in Platform Settings > AI.", e)
+check("...and the refusal is recorded", rows()[-1]["outcome"] == "refused" and rows()[-1]["reason"] == "provider", rows()[-1:])
+check("LlmLimitError is a RuntimeError (callers show str(e))", issubclass(gw.LlmLimitError, RuntimeError))
+clear()
+set_limits(feature_models={"copilot": ["good"]})
+e = refused(U, "copilot", "ollama", "bad")
+check("a model not on the feature's list is refused", e is not None and e.reason == "model" and str(e) == "The model bad is not allowed for copilot.", e)
+check("...a listed one passes", refused(U, "copilot", "ollama", "good") is None)
+clear()
+set_limits(user={"calls_per_minute": 3})
+got = [refused(U, "copilot", "ollama", "m") for _ in range(4)]
+check("rate: 3 interactive calls pass, the 4th is refused", got[:3] == [None] * 3 and got[3] is not None and got[3].reason == "rate"
+      and str(got[3]) == "You have reached 3 AI requests a minute; try again in a minute.", got)
+check("...sql calls are not counted per minute", all(refused(U, "sql", "ollama", "m") is None for _ in range(10)))
+clear()
+set_limits(user={"tokens_per_day": 100})
+with gw.guard(U, "sql", "ollama", "m") as t:
+    t.usage(60, 50, 0, 0)
+e = refused(U, "sql", "ollama", "m")
+check("tokens: 110 used of 100, the next call is refused with the exact message", e is not None and e.reason == "tokens"
+      and str(e) == "You have used your 100 tokens for today; this resets at midnight (server time).", e)
+check("tokens_today counts them", gw.tokens_today("ursula") >= 110, gw.tokens_today("ursula"))
+clear()
+with gw.guard(U, "sql", "ollama", "m") as t:
+    t.usage(None, None, 400, 0)
+check("unreported tokens are estimated as characters / 4 and marked", rows()[-1]["tokens_in"] == 100 and rows()[-1]["estimated"] == 1, rows()[-1:])
+check("...and count toward the day", refused(U, "sql", "ollama", "m") is not None)
+clear()
+set_limits()
+check("0 = no limit: an admin's 300 interactive calls pass", all(refused(A, "copilot", "openai", "m") is None for _ in range(300)))
+clear()
+try:
+    with gw.guard(P, "copilot", "ollama", "m"):
+        raise RuntimeError("secret text 123 from http://10.9.8.7:1234")
+except RuntimeError:
+    pass
+r = rows()[-1]
+check("an error inside the guard is recorded with its class only", r["outcome"] == "error" and r["reason"] == "RuntimeError", r)
+check("...no row holds any text of it", not any("secret" in json.dumps(x) or "10.9.8.7" in json.dumps(x) for x in rows()))
+check("a row has user, role, feature, provider, model, seconds", r["user"] == "pete" and r["role"] == "power_user" and r["feature"] == "copilot"
+      and r["provider"] == "ollama" and r["model"] == "m" and r["seconds"] is not None, r)
+clear()
+set_limits()
+
+
+def worker():
+    for _ in range(10):
+        with gw.guard(P, "sql", "local", "m") as t:
+            t.usage(1, 1, 0, 0)
+threads = [threading.Thread(target=worker) for _ in range(20)]
+[t.start() for t in threads]; [t.join() for t in threads]
+check("20 threads x 10 calls: 200 rows, none lost", len(rows()) == 200, len(rows()))
+clear()
+with gw.guard(U, "copilot", "ollama", "m") as t: t.usage(5, 5, 0, 0)
+with gw.guard(P, "copilot", "ollama", "m") as t: t.usage(7, 7, 0, 0)
+mine = gw.usage("ursula", 7)
+check("usage(user) holds only that user's rows", {x["user"] for x in mine["rows"]} == {"ursula"} and mine["totals"]["calls"] == 1, mine)
+check("usage(None) holds everyone", {x["user"] for x in gw.usage(None, 7)["rows"]} == {"ursula", "pete"})
+c = sqlite3.connect(os.path.join(WH, ".metadata", "llm_usage.db"))
+old = (datetime.datetime.now() - datetime.timedelta(days=100)).strftime("%Y-%m-%d %H:%M:%S")
+c.execute("INSERT INTO llm_calls (at, user, role, feature, provider, model, tokens_in, tokens_out, estimated, seconds, outcome, reason) "
+          "VALUES (?, 'old', 'user', 'sql', 'local', 'm', 1, 1, 0, 0.1, 'ok', '')", (old,)); c.commit(); c.close()
+gone = gw.prune()
+check("prune removes rows older than 90 days, keeps today's", gone == 1 and len(rows()) == 2, (gone, len(rows())))
+real = gw._db_path
+gw._db_path = lambda: TMP            # a directory: the store cannot be opened
+e = refused(U, "copilot", "ollama", "m")
+gw._db_path = real
+check("a store that cannot be opened refuses (fail closed)", e is not None and e.reason == "store", e)
+
+print("\n" + ("ALL TESTS PASSED" if not FAIL else f"FAILED ({len(FAIL)}): {FAIL}"), flush=True)
+sys.exit(1 if FAIL else 0)

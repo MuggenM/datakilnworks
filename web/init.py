@@ -128,6 +128,7 @@ def _database_steps() -> List[tuple]:
             ("metric views", "web.metric_views:init_metric_views_db"),
             ("download links", "web.volume_links:init_volume_links_db"),
             ("delivery history", "web.deliveries:init_deliveries_db"),
+            ("LLM usage", "web.llm_gateway:init_llm_usage_db"),
             ("data quality checks", "web.quality:init_quality_db")]
 
 
