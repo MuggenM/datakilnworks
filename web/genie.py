@@ -131,7 +131,7 @@ def call_model(alias: str, messages: List[Dict[str, str]], budget=None, user=Non
         raise RuntimeError(f"the model {entry.alias} is not available to your role")
     cloud = {"cloud_openai": call_openai, "cloud_gemini": call_gemini, "cloud_anthropic": call_anthropic}.get(entry.server["type"])
     if cloud:
-        return cloud(entry.model_id, messages, raw=raw, user=user, feature=feature)
+        return cloud(entry.model_id, messages, raw=raw, user=user, feature=feature, alias=entry.alias)   # the gateway sees the alias
     return call_local(entry.alias, messages, budget, user=user, feature=feature, raw=raw, max_input=max_input)
 
 
@@ -582,7 +582,7 @@ def call_lmstudio(host: str, model: str, messages: List[Dict[str, str]], raw: bo
     return {"_raw": content} if raw else extract_json_from_text(content)
 
 def call_openai(model: str, messages: List[Dict[str, str]], raw: bool = False, user: Optional[Dict[str, Any]] = None,
-                feature: str = "ask_data") -> Dict[str, Any]:
+                feature: str = "ask_data", alias: Optional[str] = None) -> Dict[str, Any]:
     key = os.environ.get("OPENAI_API_KEY")
     if not key:
         raise ValueError("OPENAI_API_KEY environment variable not set")
@@ -594,14 +594,14 @@ def call_openai(model: str, messages: List[Dict[str, str]], raw: bool = False, u
         "temperature": 0.1,
         "response_format": {"type": "json_object"}
     }
-    res, data = _guarded_post(user, feature, "openai", payload["model"], messages, url,
+    res, data = _guarded_post(user, feature, "openai", alias or payload["model"], messages, url,
                               lambda d: ((d.get("usage") or {}).get("prompt_tokens"), (d.get("usage") or {}).get("completion_tokens")),
                               json=payload, headers=headers, timeout=30)
     content = data["choices"][0]["message"]["content"]
     return {"_raw": content} if raw else extract_json_from_text(content)
 
 def call_gemini(model: str, messages: List[Dict[str, str]], raw: bool = False, user: Optional[Dict[str, Any]] = None,
-                feature: str = "ask_data") -> Dict[str, Any]:
+                feature: str = "ask_data", alias: Optional[str] = None) -> Dict[str, Any]:
     key = os.environ.get("GEMINI_API_KEY")
     if not key:
         raise ValueError("GEMINI_API_KEY environment variable not set")
@@ -623,14 +623,14 @@ def call_gemini(model: str, messages: List[Dict[str, str]], raw: bool = False, u
             "responseMimeType": "application/json"
         }
     }
-    res, data = _guarded_post(user, feature, "gemini", model_name, messages, url,
+    res, data = _guarded_post(user, feature, "gemini", alias or model_name, messages, url,
                               lambda d: ((d.get("usageMetadata") or {}).get("promptTokenCount"),
                                          (d.get("usageMetadata") or {}).get("candidatesTokenCount")), json=payload, timeout=30)
     text = data["candidates"][0]["content"]["parts"][0]["text"]
     return {"_raw": text} if raw else extract_json_from_text(text)
 
 def call_anthropic(model: str, messages: List[Dict[str, str]], raw: bool = False, user: Optional[Dict[str, Any]] = None,
-                feature: str = "ask_data") -> Dict[str, Any]:
+                feature: str = "ask_data", alias: Optional[str] = None) -> Dict[str, Any]:
     key = os.environ.get("ANTHROPIC_API_KEY")
     if not key:
         raise ValueError("ANTHROPIC_API_KEY environment variable not set")
@@ -654,7 +654,7 @@ def call_anthropic(model: str, messages: List[Dict[str, str]], raw: bool = False
     }
     if sys_msgs:
         payload["system"] = "\n\n".join(sys_msgs)
-    res, data = _guarded_post(user, feature, "anthropic", model_name, messages, url,
+    res, data = _guarded_post(user, feature, "anthropic", alias or model_name, messages, url,
                               lambda d: ((d.get("usage") or {}).get("input_tokens"), (d.get("usage") or {}).get("output_tokens")),
                               json=payload, headers=headers, timeout=30)
     text = "".join([block.get("text", "") for block in data.get("content", [])])

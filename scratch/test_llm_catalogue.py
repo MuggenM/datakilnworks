@@ -351,5 +351,28 @@ check("refreshing an unknown server = 404", r.status_code == 404)
 r = CA.post(f"/api/llm/servers/{lem['id']}/refresh")
 check("refreshing a server lists its models now", r.status_code == 200 and r.json().get("reachable") and any(m.get("alias") == "LEM_B" for m in r.json().get("models", [])), r.text[:300])
 
+print("6. the gateway's per-feature model lists (final review)")
+from unittest import mock
+from web import llm_gateway
+lim = llm_gateway.limits(); lim["feature_models"]["copilot"] = ["Qwen"]          # saved before the upgrade: a bare id
+llm_settings.save_llm_config({"llm_limits": lim})
+b6 = ai_llm.new_budget(); b6.user = POWER
+got = raises(lambda: ai_llm.chat("LEM_Qwen", "hi", b6, user=POWER, feature="copilot"))
+check("a feature limited to an old bare id still allows that model by its alias", got is None, got)
+srv6 = [dict(x) for x in cat.servers()] + [{"name": "OpenAI", "type": "cloud_openai", "models": [{"id": "gpt-4o-mini", "kind": "chat", "ticked": True}]}]
+llm_settings.save_llm_config({"openai_api_key": "k-test", "llm_servers": srv6})
+lim = llm_gateway.limits(); lim["feature_models"]["ask_data"] = ["OAI_gpt-4o-mini"]; llm_settings.save_llm_config({"llm_limits": lim})
+class _R:
+    status_code = 200
+    def json(self):
+        return {"choices": [{"message": {"content": '{"sql": "SELECT 1", "explanation": "x"}'}}], "usage": {"prompt_tokens": 5, "completion_tokens": 2}}
+with mock.patch.object(genie.requests, "post", lambda *a, **k: _R()):
+    got = raises(lambda: genie.call_model("OAI_gpt-4o-mini", [{"role": "user", "content": "q"}], user=ADMIN, feature="ask_data"))
+check("a feature limited to a cloud alias allows that cloud model", got is None, got)
+c = sqlite3.connect(os.path.join(WH, ".metadata", "llm_usage.db"))
+row = c.execute("SELECT provider, model, outcome FROM llm_calls WHERE feature = 'ask_data' ORDER BY rowid DESC LIMIT 1").fetchone(); c.close()
+check("...and the call is recorded by its alias, like a local one", row == ("openai", "OAI_gpt-4o-mini", "ok"), row)
+lim = llm_gateway.limits(); lim["feature_models"] = {k: [] for k in lim["feature_models"]}; llm_settings.save_llm_config({"llm_limits": lim})
+
 print("\n" + ("ALL TESTS PASSED" if not FAIL else f"FAILED ({len(FAIL)}): {FAIL}"), flush=True)
 os._exit(1 if FAIL else 0)
