@@ -41,3 +41,4 @@ scikit-learn>=1.5
 xgboost-cpu>=2.1
 lightgbm>=4.5
 shap>=0.54          # ai_explain: SHAP contributions of tree models, computed in the model runner's worker only
+matplotlib>=3.10    # scheduled reports: charts drawn as PNG on the server (web/report_charts.py, Agg backend)

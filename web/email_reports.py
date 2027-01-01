@@ -12,11 +12,14 @@ import ssl
 import time
 from email.utils import formataddr
 from html import escape as _esc
+from urllib.parse import quote
+import re
 from email.mime.multipart import MIMEMultipart
+from email.mime.image import MIMEImage
 from email.mime.text import MIMEText
 from email.mime.base import MIMEBase
 from email import encoders
-from typing import Dict, Any, List, Optional
+from typing import Tuple, Dict, Any, List, Optional
 from datetime import datetime
 
 WAREHOUSE_DIR = os.getenv("WAREHOUSE_DIR", "/workspace/warehouse")
@@ -276,9 +279,11 @@ def send_email(
     attachments: Optional[List[str]] = None,
     cc: Optional[List[str]] = None,
     bcc: Optional[List[str]] = None,
-    delivery: Optional[Dict[str, Any]] = None
+    delivery: Optional[Dict[str, Any]] = None,
+    inline_images: Optional[List[Tuple[str, str]]] = None
 ) -> Dict[str, Any]:
-    """Send an email with optional attachments. Every attempt is one entry of the delivery history (web/deliveries.py): `delivery`
+    """Send an email with optional attachments. `inline_images` = [(content id, PNG path)], shown in the HTML as <img src="cid:...">
+    (multipart/related). Every attempt is one entry of the delivery history (web/deliveries.py): `delivery`
     says what it is for ({source, source_id, owner}); the subject and the text are never recorded."""
     from web import deliveries
     target = ", ".join(list(recipients or []) + list(cc or []) + list(bcc or []))
@@ -301,7 +306,20 @@ def send_email(
 
     try:
         # Create message
-        msg = MIMEMultipart('alternative')
+        body = MIMEMultipart('alternative')
+        if inline_images:
+            msg = MIMEMultipart('mixed')
+            related = MIMEMultipart('related')
+            related.attach(body)
+            for cid, path in inline_images:
+                with open(path, 'rb') as f:
+                    img = MIMEImage(f.read(), 'png')
+                img.add_header('Content-ID', f'<{cid}>')
+                img.add_header('Content-Disposition', 'inline', filename=os.path.basename(path))
+                related.attach(img)
+            msg.attach(related)
+        else:
+            msg = body
         msg['From'] = formataddr((sender_name(EMAIL_CONFIG), EMAIL_CONFIG['sender_email']))
         msg['To'] = ', '.join(recipients)
         msg['Subject'] = subject
@@ -312,8 +330,8 @@ def send_email(
 
         # Add text and HTML parts
         if body_text:
-            msg.attach(MIMEText(body_text, 'plain'))
-        msg.attach(MIMEText(body_html, 'html'))
+            body.attach(MIMEText(body_text, 'plain'))
+        body.attach(MIMEText(body_html, 'html'))
 
         # Add attachments
         if attachments:
@@ -355,10 +373,16 @@ def send_dashboard_report(
     cc: Optional[List[str]] = None,
     bcc: Optional[List[str]] = None,
     attachments: Optional[List[str]] = None,
-    delivery: Optional[Dict[str, Any]] = None
+    delivery: Optional[Dict[str, Any]] = None,
+    charts: Optional[List[Dict[str, Any]]] = None,
+    not_shown: Optional[List[str]] = None,
+    failed: Optional[List[str]] = None,
+    accent: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Send a dashboard report email. Files: `attachments`, else every file in `export_dir`. The name and the message are escaped in
-    the HTML (they are users' text); the mail mentions attachments only when there are some."""
+    the HTML (they are users' text); the mail mentions attachments only when there are some. `charts` = [{title, path, caption}] in the
+    dashboard's order: shown inline (cid) and attached; `not_shown` / `failed` = widget titles listed below them; `accent` = the
+    dashboard's colour (#rrggbb) for the header. A link to the dashboard when STUDIO_PUBLIC_URL is set."""
     files = list(attachments or [])
     if include_attachments and not files and export_dir and os.path.exists(export_dir):
         files = [os.path.join(export_dir, f) for f in sorted(os.listdir(export_dir)) if os.path.isfile(os.path.join(export_dir, f))]
@@ -368,6 +392,25 @@ def send_dashboard_report(
     name_html = _esc(dashboard_name or "Dashboard")
     message_html = _esc(custom_message).replace("\n", "<br>") if custom_message else ""
     fmt = _esc((attachment_format or "").upper())
+    head = accent if isinstance(accent, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", accent) else "#6366f1"
+    base = (os.getenv("STUDIO_PUBLIC_URL") or "").strip().rstrip("/")
+    link = f"{base}/?dashboard={quote(str(dashboard_id or ''), safe='')}" if base and dashboard_id else ""
+    inline = [(f"chart{i}@dkw", c["path"]) for i, c in enumerate(charts or []) if c.get("path")]
+    chart_html = "".join(
+        f'<div class="chart"><h3>{_esc(c.get("title") or "Chart")}</h3><img src="cid:{cid}" alt="{_esc(c.get("title") or "Chart")}" '
+        f'width="600" style="max-width:100%;height:auto;border:1px solid #e2e8f0;border-radius:6px">'
+        + (f'<p class="caption">{_esc(c["caption"])}</p>' if c.get("caption") else "") + "</div>"
+        for (cid, _), c in zip(inline, [c for c in (charts or []) if c.get("path")]))
+    lists_html = ""
+    if not_shown:
+        lists_html += ('<div class="info-box"><strong>These widgets are not shown in e-mail</strong> (open the dashboard to see them): '
+                       + ", ".join(_esc(t) for t in not_shown) + "</div>")
+    if failed:
+        lists_html += ('<div class="info-box"><strong>These widgets could not run:</strong> '
+                       + ", ".join(_esc(t) for t in failed) + "</div>")
+    link_html = f'<p><a href="{_esc(link)}">Open the dashboard</a></p>' if link else ""
+    if charts is not None:
+        files = list(dict.fromkeys(files + [c["path"] for c in charts if c.get("path")]))
 
     subject = f"Dashboard Report: {dashboard_name}"
 
@@ -390,7 +433,7 @@ def send_dashboard_report(
                 padding: 20px;
             }}
             .header {{
-                background: linear-gradient(135deg, #FF3621 0%, #FF6B4A 100%);
+                background: {head};
                 color: white;
                 padding: 30px 20px;
                 border-radius: 8px 8px 0 0;
@@ -436,6 +479,8 @@ def send_dashboard_report(
                 font-size: 14px;
                 margin: 10px 0;
             }}
+            .chart h3 {{ margin: 20px 0 6px; font-size: 15px; color: #1e293b; }}
+            .caption {{ color: #64748b; font-size: 12px; margin: 4px 0 0; }}
             a {{
                 color: #6366f1;
                 text-decoration: none;
@@ -451,7 +496,10 @@ def send_dashboard_report(
                 <h2 style="margin-top: 0; color: #1e293b;">{name_html}</h2>
                 <p class="timestamp">Generated: {generated}</p>
 
+                {link_html}
                 {f'<div class="message">{message_html}</div>' if message_html else ''}
+                {chart_html}
+                {lists_html}
 
                 {f'''<div class="info-box">
                     <strong>📎 Data files:</strong> {len(files)} widget(s) in {fmt} format
@@ -473,6 +521,9 @@ Generated: {generated}
 {custom_message if custom_message else ''}
 
 {f'Data files: {len(files)} widget(s) in {(attachment_format or "").upper()} format' if files else ''}
+{('Open the dashboard: ' + link) if link else ''}
+{('These widgets are not shown in e-mail: ' + ', '.join(not_shown)) if not_shown else ''}
+{('These widgets could not run: ' + ', '.join(failed)) if failed else ''}
 
 ---
 Sent from Data Kiln Works
@@ -486,7 +537,8 @@ Sent from Data Kiln Works
         attachments=files or None,
         cc=cc,
         bcc=bcc,
-        delivery=delivery
+        delivery=delivery,
+        inline_images=inline or None
     )
 
 

@@ -960,6 +960,15 @@ SELECT name, region FROM warehouse.hr.employees;
           </table>
         </div>
 
+        <h4 id="scheduled-reports">Scheduled reports by e-mail</h4>
+        <p>A dashboard's <strong>Schedules</strong> button sends its widgets on a schedule (daily, weekly, monthly or a cron line). The format is CSV or Parquet (one file per widget, attached), or <strong>Charts in the mail</strong>: the studio draws the widgets as pictures in the mail, under their titles and in the dashboard's order, and attaches them too.</p>
+        <ul>
+          <li>Drawn: bar, line, area, pie / donut, scatter, KPI and table widgets, in the dashboard's colours. A chart shows at most 50 categories or 2,000 points, a table 20 rows and 8 columns; the caption under the picture says what was left out. Values that are not numbers are left out, never drawn as 0.</li>
+          <li>Every other widget type (maps, gauges, Gantt charts, …) is listed as <em>not shown in e-mail</em>, and the mail has an <em>Open the dashboard</em> link (needs <code>STUDIO_PUBLIC_URL</code>).</li>
+          <li>Every widget runs as the schedule's creator, with their rights, masks and row filters. A widget that could not run is named in the mail (without the error text, which can quote data) and in the schedule list ("1 of 3 widgets could not run: …"); the run is <em>success</em>, <em>partial</em> or <em>failed</em>.</li>
+          <li>Only administrators and power users may switch on e-mail for a schedule (see Notifications). Slack and Teams are not offered for reports.</li>
+        </ul>
+
         <h4 id="per-widget-export">Per-Widget Export & Sharing</h4>
         <p>
           Every dashboard widget includes an export menu supporting 6 file formats:

@@ -264,6 +264,9 @@
    "name": "idle_endpoints"
   },
   {
+   "name": "report_charts"
+  },
+  {
    "name": "ai_query_llm"
   },
   {
@@ -715,6 +718,9 @@
   },
   {
    "name": "idle_endpoints_ui"
+  },
+  {
+   "name": "report_charts_ui"
   },
   {
    "name": "time_travel_ui"
