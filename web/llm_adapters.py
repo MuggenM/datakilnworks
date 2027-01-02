@@ -198,7 +198,9 @@ class Unsloth(Adapter):
             folder = self._cached_folder(body["model_path"])       # which refuses a repository that is gone or private)
             if folder:
                 body["model_path"] = folder
-        data = self._req("POST", f"{self.root}/api/inference/load", {**body, "require_idle": True}, timeout=timeout)
+        # use_saved_settings: what the request leaves unset comes from the model's settings saved in Unsloth (a Context Length
+        # set there; without it a model that is not GGUF got 2048 tokens, too few for the copilot's prompt)
+        data = self._req("POST", f"{self.root}/api/inference/load", {**body, "require_idle": True, "use_saved_settings": True}, timeout=timeout)
         # A load that takes more than 15 s gets its HTTP 200 sent at once (spaces keep the connection open) and a failure
         # after that arrives as {"_deferred_error": {"status_code", "detail"}} in the body (hand test N86: taken as loaded).
         late = data.get("_deferred_error") if isinstance(data, dict) else None

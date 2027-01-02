@@ -13,6 +13,7 @@ class FakeServer:
         self.models = [(m, k) for m, k in models]
         self.loaded, self.pinned = set(loaded), set(pinned)
         self.requests, self.delay, self.fail_load, self.busy = [], 0.0, False, False
+        self.context = None          # a context window in tokens (~4 characters each): a longer chat answers 400 with the reason
         self.cached = {}             # Unsloth: folder of a cached model (/api/models/cached-model-path), for models that are not GGUF
         self.tasks = {}              # Unsloth: 'task' of a model that is no chat model (text-to-image, text-to-speech)
         self.quants = {}             # Unsloth: the downloaded GGUF variant its list names per model
@@ -59,6 +60,9 @@ class FakeServer:
         m = (body or {}).get("model")
         if m not in dict(self.models):
             return h._send(404, {"error": {"message": f"model {m} not found"}})
+        if self.context and len(json.dumps(body.get("messages"))) // 4 > self.context:
+            return h._send(400, {"error": {"message": f"Message too long: {len(json.dumps(body.get('messages'))) // 4} tokens exceeds the "
+                                                      f"{self.context}-token context window.", "code": "context_length_exceeded"}})
         if self.typ in ("lemonade", "unsloth") and m not in self.loaded:
             return h._send(409, {"error": {"message": f"model {m} is not loaded"}})
         self.loaded.add(m)                      # LM Studio / Ollama / plain: they load on demand
