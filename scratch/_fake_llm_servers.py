@@ -13,6 +13,7 @@ class FakeServer:
         self.models = [(m, k) for m, k in models]
         self.loaded, self.pinned = set(loaded), set(pinned)
         self.requests, self.delay, self.fail_load, self.busy = [], 0.0, False, False
+        self.max_pos = {}            # Unsloth: max_position_embeddings its config route reads from a cached folder
         self.context = None          # a context window in tokens (~4 characters each): a longer chat answers 400 with the reason
         self.cached = {}             # Unsloth: folder of a cached model (/api/models/cached-model-path), for models that are not GGUF
         self.tasks = {}              # Unsloth: 'task' of a model that is no chat model (text-to-image, text-to-speech)
@@ -112,6 +113,10 @@ class FakeServer:
             if path == "/v1/models":
                 return h._send(200, {"data": [{"id": m, "loaded": m in self.loaded, **({"quant": self.quants[m]} if m in self.quants else {}),
                                               **({"task": self.tasks[m]} if m in self.tasks else {})} for m, _ in self.models]})   # Unsloth: local models carry "loaded"
+            if path.startswith("/api/models/config/"):
+                from urllib.parse import unquote
+                folder = unquote(path[len("/api/models/config/"):])
+                return h._send(200, {"is_gguf": False, "max_position_embeddings": self.max_pos.get(folder)})
             if path == "/api/models/cached-model-path":
                 from urllib.parse import urlparse, parse_qs
                 rid = (parse_qs(urlparse(h.path).query).get("repo_id") or [""])[0]

@@ -15,6 +15,8 @@ MAX_ANSWER = 2 * 1024 * 1024
 TIMEOUT = 10
 
 
+MAX_CONTEXT = 1_048_576         # the largest window the studio asks a server for
+
 class AdapterError(RuntimeError):
     pass
 
@@ -167,6 +169,16 @@ class Unsloth(Adapter):
         path = r.get("path") if isinstance(r, dict) else None
         return path if r.get("is_dir") is True and isinstance(path, str) and path.startswith("/") else None
 
+    def _native_context(self, folder):
+        """The context window the model's own config.json declares (Unsloth's config route reads it from the folder)."""
+        from urllib.parse import quote
+        try:
+            r = self._req("GET", f"{self.root}/api/models/config/{quote(folder, safe='/')}")
+        except AdapterError:
+            return None
+        n = r.get("max_position_embeddings") if isinstance(r, dict) else None
+        return n if isinstance(n, int) and not isinstance(n, bool) and 512 <= n <= MAX_CONTEXT else None
+
     def _body(self, model_id):
         model, variant = _pinned(model_id)
         return {"model_path": model, **({"gguf_variant": variant} if variant else {})}
@@ -198,6 +210,9 @@ class Unsloth(Adapter):
             folder = self._cached_folder(body["model_path"])       # which refuses a repository that is gone or private)
             if folder:
                 body["model_path"] = folder
+                window = self._native_context(folder)   # Unsloth's default for such a model is 2048 tokens, too few for the copilot
+                if window:
+                    body["max_seq_length"] = window
         # use_saved_settings: what the request leaves unset comes from the model's settings saved in Unsloth (a Context Length
         # set there; without it a model that is not GGUF got 2048 tokens, too few for the copilot's prompt)
         data = self._req("POST", f"{self.root}/api/inference/load", {**body, "require_idle": True, "use_saved_settings": True}, timeout=timeout)
