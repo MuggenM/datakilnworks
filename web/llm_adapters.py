@@ -158,6 +158,15 @@ class Unsloth(Adapter):
         kinds = {str(m["id"]): _task_kind(m) for m in rows}
         return [(i, kinds[i]) for i in self._offered(rows) if kinds.get(i)]
 
+    def _cached_folder(self, repo_id):
+        from urllib.parse import quote
+        try:
+            r = self._req("GET", f"{self.root}/api/models/cached-model-path?repo_id={quote(str(repo_id), safe='/')}")
+        except AdapterError:                # not cached (404) or an older Unsloth: by its name, as before
+            return None
+        path = r.get("path") if isinstance(r, dict) else None
+        return path if r.get("is_dir") is True and isinstance(path, str) and path.startswith("/") else None
+
     def _body(self, model_id):
         model, variant = _pinned(model_id)
         return {"model_path": model, **({"gguf_variant": variant} if variant else {})}
@@ -185,6 +194,10 @@ class Unsloth(Adapter):
             quant = next((m.get("quant") for m in self._rows() if str(m["id"]) == str(model_id)), None)
             if isinstance(quant, str) and quant and ":" not in quant and "/" not in quant:
                 body["gguf_variant"] = quant
+        if "gguf_variant" not in body:      # not GGUF: by its cached folder, like Unsloth's own screen (by name it asks Hugging Face,
+            folder = self._cached_folder(body["model_path"])       # which refuses a repository that is gone or private)
+            if folder:
+                body["model_path"] = folder
         data = self._req("POST", f"{self.root}/api/inference/load", {**body, "require_idle": True}, timeout=timeout)
         # A load that takes more than 15 s gets its HTTP 200 sent at once (spaces keep the connection open) and a failure
         # after that arrives as {"_deferred_error": {"status_code", "detail"}} in the body (hand test N86: taken as loaded).
