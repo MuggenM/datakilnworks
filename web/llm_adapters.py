@@ -127,6 +127,18 @@ def _pinned(model_id):
     return (base, variant) if sep and base and variant and "/" not in variant else (str(model_id), None)
 
 
+# Unsloth's 'task' of a model: chat models carry none (or one of these); image, speech, audio models are left out
+_CHAT_TASKS = {"text-generation", "text2text-generation", "image-text-to-text", "conversational", "chat"}
+_EMBEDDING_TASKS = {"feature-extraction", "sentence-similarity", "embedding", "embeddings"}
+
+
+def _task_kind(row):
+    task = str(row.get("task") or "").strip().lower()
+    if not task or task in _CHAT_TASKS:
+        return "chat"
+    return "embedding" if task in _EMBEDDING_TASKS else None
+
+
 class Unsloth(Adapter):
     can_unload = True
     loads_itself = False
@@ -142,7 +154,9 @@ class Unsloth(Adapter):
         return [i for i in ids if _pinned(i)[1] or i not in with_variants]
 
     def _list(self):
-        return [(i, "chat") for i in self._offered(self._rows())]
+        rows = self._rows()
+        kinds = {str(m["id"]): _task_kind(m) for m in rows}
+        return [(i, kinds[i]) for i in self._offered(rows) if kinds.get(i)]
 
     def _body(self, model_id):
         model, variant = _pinned(model_id)

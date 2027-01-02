@@ -158,6 +158,11 @@ check("...and reports the pinned variant as loaded", "NC:Q4" in [m["id"] for m i
 uv.unload("NC:Q4")
 check("...and unloads it by the same two fields", [b for m, p, b, _ in UV.requests if p == "/api/inference/unload"] == [{"model_path": "NC", "gguf_variant": "Q4"}],
       UV.requests)
+UV.models += [("IMG", "chat"), ("TTS", "chat"), ("VIS", "chat"), ("EMB", "chat")]
+UV.tasks = {"IMG": "text-to-image", "TTS": "text-to-speech", "VIS": "image-text-to-text", "EMB": "feature-extraction"}
+listed = {m["id"]: m["kind"] for m in uv.models()}
+check("Unsloth's image and speech models are not offered (its list marks them with 'task')", "IMG" not in listed and "TTS" not in listed, listed)
+check("...a vision chat model still is, and an embedding model is offered as one", listed.get("VIS") == "chat" and listed.get("EMB") == "embedding", listed)
 UV.stop()
 # hand test N86: a load past 15 s that then fails answers HTTP 200, padding and {"_deferred_error": ...}; it was taken as loaded
 F["unsloth"].late_fail = "ValueError: richardyoung/deepseek-coder is not a local folder and is not a valid model identifier"
