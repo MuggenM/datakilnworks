@@ -162,9 +162,10 @@ check("...and unloads it by the same two fields", [b for m, p, b, _ in UV.reques
 # from Hugging Face; Unsloth's own screen loads such a model by its cached folder, and so does the studio now
 UV.models += [("org/SAFE", "chat")]
 UV.cached = {"org/SAFE": "/cache/models--org--SAFE/snapshots/abc"}
+UV.max_pos = {"/cache/models--org--SAFE/snapshots/abc": 16384}     # loaded with 2048 tokens otherwise (hand test: deepseek, copilot 400)
 UV.clear(); uv.load("org/SAFE", 10); uv.load("PL", 10)
-check("a cached model that is not GGUF loads by the folder Unsloth names for it (one that is not cached by its name)",
-      [b for m, p, b, _ in UV.requests if p == "/api/inference/load"] == [{"model_path": "/cache/models--org--SAFE/snapshots/abc", "require_idle": True, "use_saved_settings": True},
+check("a cached model that is not GGUF loads by the folder Unsloth names for it, with its own maximum context (one that is not cached by its name)",
+      [b for m, p, b, _ in UV.requests if p == "/api/inference/load"] == [{"model_path": "/cache/models--org--SAFE/snapshots/abc", "max_seq_length": 16384, "require_idle": True, "use_saved_settings": True},
                                                                         {"model_path": "PL", "require_idle": True, "use_saved_settings": True}], UV.requests)
 UV.models += [("IMG", "chat"), ("TTS", "chat"), ("VIS", "chat"), ("EMB", "chat")]
 UV.tasks = {"IMG": "text-to-image", "TTS": "text-to-speech", "VIS": "image-text-to-text", "EMB": "feature-extraction"}
