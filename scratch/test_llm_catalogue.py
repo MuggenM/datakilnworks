@@ -139,7 +139,7 @@ u = ad.adapter(S("unsloth", key="k"))
 check("Unsloth lists its models with the key", [m["id"] for m in u.models()] == ["UQ", "UR"] and [m["id"] for m in u.loaded()] == ["UQ"])
 F["unsloth"].clear(); u.unload("UQ"); u.load("UR", 10)
 check("Unsloth unload / load: model_path, require_idle, Bearer key",
-      [(m, p, b) for m, p, b, _ in F["unsloth"].requests if m == "POST"] == [("POST", "/api/inference/unload", {"model_path": "UQ"}), ("POST", "/api/inference/load", {"model_path": "UR", "require_idle": True})]
+      [(m, p, b) for m, p, b, _ in F["unsloth"].requests if m == "POST"] == [("POST", "/api/inference/unload", {"model_path": "UQ"}), ("POST", "/api/inference/load", {"model_path": "UR", "require_idle": True, "use_saved_settings": True})]
       and all(h == "Bearer k" for _, _, _, h in F["unsloth"].requests), F["unsloth"].requests)
 # hand test N86: a bare name made Unsloth pick a variant itself and download it from Hugging Face although one was on disk;
 # its own list also names each downloaded GGUF variant as "<model>:<variant>": the studio offers and loads those
@@ -150,9 +150,9 @@ check("Unsloth offers the pinned variants, not the bare name of a model that has
       [m["id"] for m in uv.models()])
 UV.clear(); uv.load("NC:Q4", 10); uv.load("DS", 10); uv.load("PL", 10)
 check("...and loads a pinned variant as model_path + gguf_variant, a bare GGUF name with the variant its list names, a plain model as before",
-      [b for m, p, b, _ in UV.requests if p == "/api/inference/load"] == [{"model_path": "NC", "gguf_variant": "Q4", "require_idle": True},
-                                                                        {"model_path": "DS", "gguf_variant": "Q6", "require_idle": True},
-                                                                        {"model_path": "PL", "require_idle": True}], UV.requests)
+      [b for m, p, b, _ in UV.requests if p == "/api/inference/load"] == [{"model_path": "NC", "gguf_variant": "Q4", "require_idle": True, "use_saved_settings": True},
+                                                                        {"model_path": "DS", "gguf_variant": "Q6", "require_idle": True, "use_saved_settings": True},
+                                                                        {"model_path": "PL", "require_idle": True, "use_saved_settings": True}], UV.requests)
 check("...and reports the pinned variant as loaded", "NC:Q4" in [m["id"] for m in uv.loaded()] and "NC" not in [m["id"] for m in uv.loaded()],
       uv.loaded())
 uv.unload("NC:Q4")
@@ -164,8 +164,8 @@ UV.models += [("org/SAFE", "chat")]
 UV.cached = {"org/SAFE": "/cache/models--org--SAFE/snapshots/abc"}
 UV.clear(); uv.load("org/SAFE", 10); uv.load("PL", 10)
 check("a cached model that is not GGUF loads by the folder Unsloth names for it (one that is not cached by its name)",
-      [b for m, p, b, _ in UV.requests if p == "/api/inference/load"] == [{"model_path": "/cache/models--org--SAFE/snapshots/abc", "require_idle": True},
-                                                                        {"model_path": "PL", "require_idle": True}], UV.requests)
+      [b for m, p, b, _ in UV.requests if p == "/api/inference/load"] == [{"model_path": "/cache/models--org--SAFE/snapshots/abc", "require_idle": True, "use_saved_settings": True},
+                                                                        {"model_path": "PL", "require_idle": True, "use_saved_settings": True}], UV.requests)
 UV.models += [("IMG", "chat"), ("TTS", "chat"), ("VIS", "chat"), ("EMB", "chat")]
 UV.tasks = {"IMG": "text-to-image", "TTS": "text-to-speech", "VIS": "image-text-to-text", "EMB": "feature-extraction"}
 listed = {m["id"]: m["kind"] for m in uv.models()}
@@ -296,6 +296,10 @@ b = ai_llm.new_budget(); b.user = POWER
 check("ai_query with an alias answers", ai_llm.chat("LM_google/gemma-4-12b", "hi", b) is not None)
 check("ai_query with the old bare name still answers (Review Focus 5)", ai_llm.chat("Qwen", "hi", b) is not None)
 check("...and ai_sql treats both as LLMs", ai_sql._is_llm_name("Qwen") and ai_sql._is_llm_name("LM_google/gemma-4-12b") and not ai_sql._is_llm_name("OLL_nope"))
+S4.context = 5        # hand test: a too-long prompt was reported as a bare "the LLM server answered HTTP 400"
+got = raises(lambda: ai_llm.chat("LM_google/gemma-4-12b", "hi " * 50, b), ai_llm.AiQueryError)
+check("an HTTP error names the server's own reason", got and got.startswith("the LLM server answered HTTP 400: Message too long:") and "context window" in got, got)
+S4.context = None
 check("an unknown name: not allowed for ai_query", raises(lambda: ai_llm.chat("OLL_unknown", "x", b), ai_llm.AiQueryError) == "model 'OLL_unknown' is not allowed for ai_query")
 check("the text functions default to the studio's default model", ai_sql._default_llm() == "LEM_Qwen")
 L4.clear()

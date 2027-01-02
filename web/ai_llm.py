@@ -202,6 +202,21 @@ def _usage_of(data) -> tuple:
     return u.get("prompt_tokens"), u.get("completion_tokens")
 
 
+
+def _server_reason(raw: bytes) -> str:
+    """The short reason in an OpenAI-style error answer ({"error": {"message"}} or {"detail"}), one line, at most 300 characters."""
+    import json
+    try:
+        data = json.loads(raw[:8192] or b"{}")
+    except ValueError:
+        return ""
+    err = data.get("error") if isinstance(data, dict) else None
+    text = err.get("message") if isinstance(err, dict) else (err if isinstance(err, str) else (data.get("detail") if isinstance(data, dict) else None))
+    if not isinstance(text, str):
+        return ""
+    line = "".join(ch for ch in text.strip().splitlines()[0] if ch.isprintable()) if text.strip() else ""
+    return line[:300]
+
 def _post(url: str, body: dict, headers: dict, wait: float, budget: Budget, max_bytes: int = 0) -> tuple:
     """One chat completion: (the model's text, prompt tokens, completion tokens); a count the server did not report is None."""
     raw = _post_raw(url, body, headers, wait, budget, max_bytes or MAX_ANSWER_BYTES)
@@ -226,7 +241,7 @@ def _post_raw(url: str, body: dict, headers: dict, wait: float, budget: Budget, 
                 session.trust_env = False          # no HTTP(S)_PROXY / netrc: values go to the checked address and nowhere else
                 with session.post(url, json=body, headers=headers, timeout=(min(5.0, wait), wait), allow_redirects=False, stream=True) as r:
                     box["status"] = r.status_code
-                    box["raw"] = r.raw.read(max_bytes + 1, decode_content=True) if r.status_code == 200 else b""
+                    box["raw"] = r.raw.read(max_bytes + 1 if r.status_code == 200 else 8192, decode_content=True)
         except BaseException as e:          # handed to the caller
             box["error"] = e
         finally:
@@ -247,7 +262,8 @@ def _post_raw(url: str, body: dict, headers: dict, wait: float, budget: Budget, 
     if 300 <= status < 400:
         raise AiQueryError("the LLM server answered with a redirect, which is not followed")
     if status != 200:
-        raise AiQueryError(f"the LLM server answered HTTP {status}")
+        reason = _server_reason(box.get("raw") or b"") if 400 <= status < 500 else ""
+        raise AiQueryError(f"the LLM server answered HTTP {status}" + (f": {reason}" if reason else ""))
     raw = box["raw"]
     if len(raw) > max_bytes:
         raise AiQueryError(f"the model's answer is larger than {max_bytes // 1024} KB")
