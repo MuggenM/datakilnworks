@@ -13,6 +13,7 @@ class FakeServer:
         self.models = [(m, k) for m, k in models]
         self.loaded, self.pinned = set(loaded), set(pinned)
         self.requests, self.delay, self.fail_load, self.busy = [], 0.0, False, False
+        self.cached = {}             # Unsloth: folder of a cached model (/api/models/cached-model-path), for models that are not GGUF
         self.tasks = {}              # Unsloth: 'task' of a model that is no chat model (text-to-image, text-to-speech)
         self.quants = {}             # Unsloth: the downloaded GGUF variant its list names per model
         self.late_fail = None       # Unsloth: a slow load that fails answers 200, spaces, then {"_deferred_error": ...}
@@ -107,6 +108,12 @@ class FakeServer:
             if path == "/v1/models":
                 return h._send(200, {"data": [{"id": m, "loaded": m in self.loaded, **({"quant": self.quants[m]} if m in self.quants else {}),
                                               **({"task": self.tasks[m]} if m in self.tasks else {})} for m, _ in self.models]})   # Unsloth: local models carry "loaded"
+            if path == "/api/models/cached-model-path":
+                from urllib.parse import urlparse, parse_qs
+                rid = (parse_qs(urlparse(h.path).query).get("repo_id") or [""])[0]
+                if rid not in self.cached:
+                    return h._send(404, {"detail": "not cached"})
+                return h._send(200, {"path": self.cached[rid], "is_dir": True})
             if path == "/api/inference/status":
                 return h._send(200, {"loaded": sorted(self.loaded), "active_model": next(iter(sorted(self.loaded)), None),
                                      "load_in_flight": False})
